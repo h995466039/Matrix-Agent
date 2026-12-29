@@ -200,7 +200,10 @@ async function run() {
   const server = await startRelay({ root })
   const api = apiFactory(server)
   const browser = await launchBrowser()
-  const context = await browser.newContext({ viewport: { width: 1440, height: 1200 } })
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 1200 },
+    permissions: ['clipboard-read', 'clipboard-write'],
+  })
   const page = await context.newPage()
   page.setDefaultTimeout(30000)
   const pageErrors = []
@@ -227,15 +230,13 @@ async function run() {
     const importRoot = pageRoot.locator('.studio-orca-import')
     await importRoot.waitFor({ state: 'visible' })
     await page.waitForFunction(() =>
-      document.querySelector('.studio-orca-import__summary')?.textContent?.includes('1 个可导入项目'),
+      document.querySelector('.studio-orca-import__summary')?.textContent?.includes(
+        '发现 6 项可导入候选',
+      ),
     )
     const bodyText = await page.locator('body').innerText()
-    assert.ok(
-      bodyText.includes(
-        '发现 1 个可导入项目、1 个可导入供应商、1 个 MCP 服务、1 台 SSH 主机、1 个技能、1 个 Bot、0 个自动化',
-      ),
-      bodyText.slice(0, 1200),
-    )
+    assert.match(bodyText, /发现 6 项可导入候选/)
+    assert.match(bodyText, /MCP、Bot 与自动化默认停用/)
     assert.ok(bodyText.includes(PROJECT_NAME))
     assert.ok(bodyText.includes(repoPath))
     assert.ok(bodyText.includes(PROVIDER_NAME))
@@ -285,14 +286,107 @@ async function run() {
     assert.equal(await unsupportedRow.locator('input[type="checkbox"]').isDisabled(), true)
     await page.screenshot({ path: join(shotsDir, '01-orca-import-detected-dark-1440.png') })
 
-    // 2. Edit the generated project code and import all selected eligible items.
-    const codeInput = projectRow.locator('input[aria-label^="项目 code"]')
+    // 2. Inspect the generated project code, verify copy/expand behavior,
+    // rescan without losing selection/code, then import all eligible items.
+    const codeInput = projectRow.locator('input[aria-label^="项目代号"]')
+    let suggestedCode = await codeInput.inputValue()
+    if (suggestedCode.length <= 12) {
+      suggestedCode = 'ORCA_ALPHA_LONG_PROJECT_CODE'
+      await codeInput.fill(suggestedCode)
+      await codeInput.blur()
+    }
+    assert.ok(suggestedCode.length > 12, `expected a long suggested code: ${suggestedCode}`)
+    await projectRow.getByRole('button', { name: '查看完整', exact: true }).click()
+    assert.equal(await projectRow.locator('.studio-orca-import__code-full').innerText(), suggestedCode)
+    await projectRow.getByRole('button', { name: '复制', exact: true }).click()
+    await projectRow.getByRole('button', { name: '已复制', exact: true }).waitFor()
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), suggestedCode)
+    await projectRow.getByRole('button', { name: '收起', exact: true }).click()
     await codeInput.fill(PROJECT_CODE)
-    await importRoot.getByRole('button', { name: '导入所选配置' }).click()
+
+    const importAction = importRoot.locator('.studio-orca-import__actions .btn.primary')
+    assert.match(await importAction.innerText(), /导入 6 项/)
+    await sshRow.locator('input[type="checkbox"]').uncheck()
+    assert.match(await importAction.innerText(), /导入 5 项/)
+    assert.match(await importRoot.locator('.studio-orca-import__actions').innerText(), /已选 5\/6/)
+
+    await page.setViewportSize({ width: 1024, height: 680 })
+    await page.locator('.prefs-main').evaluate((node) => {
+      node.scrollTop = 0
+    })
+    await page.waitForTimeout(100)
+    const stickyActions = await importAction.evaluate((button) => {
+      const actions = button.closest('.studio-orca-import__actions')?.getBoundingClientRect()
+      return actions
+        ? { top: actions.top, bottom: actions.bottom, viewportHeight: window.innerHeight }
+        : null
+    })
+    assert.ok(
+      stickyActions &&
+        stickyActions.top >= 0 &&
+        stickyActions.bottom <= stickyActions.viewportHeight + 1,
+      `Orca import count/actions should stay visible at 680px: ${JSON.stringify(stickyActions)}`,
+    )
+    await page.setViewportSize({ width: 1440, height: 1200 })
+
+    await importRoot
+      .locator('.studio-orca-import__summary')
+      .getByRole('button', { name: '重新扫描 Orca 配置' })
+      .click()
+    const summaryRescan = importRoot
+      .locator('.studio-orca-import__summary .studio-orca-import__rescan-status')
+    await summaryRescan.waitFor({ state: 'visible' })
+    assert.match(await summaryRescan.innerText(), /已更新/)
+    await summaryRescan.click()
+    await importRoot
+      .locator('.studio-orca-import__rescan-detail')
+      .filter({ hasText: '当前有 6 项可导入候选' })
+      .waitFor({ state: 'visible' })
+    assert.equal(await codeInput.inputValue(), PROJECT_CODE)
+    assert.equal(await sshRow.locator('input[type="checkbox"]').isChecked(), false)
+    assert.match(await importAction.innerText(), /导入 5 项/)
+    await sshRow.locator('input[type="checkbox"]').check()
+    assert.match(await importAction.innerText(), /导入 6 项/)
+
+    await importAction.click()
     await importRoot.locator('.studio-orca-import__results').waitFor({ state: 'visible' })
     await page.waitForFunction(() =>
       document.querySelectorAll('.studio-orca-import__result-row[data-import-status="imported"]').length === 6,
     )
+    const resultsHeadText = await importRoot.locator('.studio-orca-import__results-head').innerText()
+    assert.ok(resultsHeadText.includes('已导入 6 项'), resultsHeadText)
+    assert.ok(resultsHeadText.includes('需处理 2 项'), resultsHeadText)
+    const resultsPlacement = await importRoot.evaluate((root) => {
+      const results = root.querySelector('.studio-orca-import__results')?.getBoundingClientRect()
+      const firstCandidate = root
+        .querySelector('.studio-orca-import__section')
+        ?.getBoundingClientRect()
+      return {
+        resultsTop: results?.top ?? Number.POSITIVE_INFINITY,
+        resultsBottom: results?.bottom ?? Number.POSITIVE_INFINITY,
+        firstCandidateTop: firstCandidate?.top ?? Number.NEGATIVE_INFINITY,
+        viewportHeight: innerHeight,
+      }
+    })
+    assert.ok(
+      resultsPlacement.resultsTop >= 0 &&
+        resultsPlacement.resultsTop < resultsPlacement.viewportHeight &&
+        resultsPlacement.resultsTop < resultsPlacement.firstCandidateTop,
+      `import results should lead the candidate list in the viewport: ${JSON.stringify(resultsPlacement)}`,
+    )
+    const attentionGroup = importRoot.locator('.studio-orca-import__result-group')
+    assert.equal(await attentionGroup.locator('.studio-orca-import__result-row').count(), 2)
+    assert.equal(
+      await attentionGroup
+        .locator('.studio-orca-import__result-row[data-import-credential="missing"]')
+        .count(),
+      2,
+    )
+    const successDetails = importRoot.locator('.studio-orca-import__successes')
+    await successDetails.waitFor({ state: 'attached' })
+    assert.equal(await successDetails.evaluate((node) => node.open), false)
+    assert.equal(await successDetails.locator('.studio-orca-import__result-row').count(), 4)
+    await successDetails.locator('summary').click()
     const resultText = await importRoot.locator('.studio-orca-import__results').innerText()
     assert.ok(resultText.includes(PROJECT_CODE), resultText)
     assert.ok(resultText.includes('已导入'), resultText)
@@ -451,6 +545,12 @@ async function run() {
     const followUpBotText = await followUpBot.innerText()
     assert.ok(followUpBotText.includes(AUTOMATION_NAME), followUpBotText)
     assert.ok(followUpBotText.includes('停用'), followUpBotText)
+    for (const label of ['模型', '授权工具', '项目', '配置缺项', '编辑 Bot']) {
+      assert.ok(
+        followUpBotText.includes(label),
+        `Bot follow-up should expose ${label}: ${followUpBotText}`,
+      )
+    }
 
     await followUpBot.locator('[data-orca-followup-action="enable-bot"]').click()
     await page.waitForFunction(
@@ -471,10 +571,33 @@ async function run() {
     )
     assert.ok(enabledBot, `missing enabled bot ${BOT_NAME}`)
     assert.equal(enabledBot.enabled, true)
+    const enabledBotFollowUpText = await followUpBot.innerText()
+    assert.ok(
+      enabledBotFollowUpText.includes('已自动重新扫描'),
+      enabledBotFollowUpText,
+    )
+    assert.ok(
+      enabledBotFollowUpText.includes('底部“导入”按钮'),
+      `Bot follow-up should point to the current import control: ${enabledBotFollowUpText}`,
+    )
+    assert.equal(
+      (enabledBotFollowUpText.match(/已启用/g) ?? []).length,
+      1,
+      `enabled Bot row should expose one status only: ${enabledBotFollowUpText}`,
+    )
+    assert.equal(
+      await followUpBot.locator('[data-orca-followup-action="enable-bot"]').count(),
+      0,
+      'an enabled Bot should replace its enable action with follow-up actions',
+    )
+    assert.equal(
+      await followUpBot.locator('[data-orca-followup-action="edit-bot"]').isVisible(),
+      true,
+    )
 
     await page.waitForFunction(() => {
       const summary = document.querySelector('.studio-orca-import__summary')?.textContent ?? ''
-      return summary.includes('1 个自动化')
+      return summary.includes('发现 1 项可导入候选')
     })
     await page.waitForFunction(
       (name) => {
@@ -490,7 +613,8 @@ async function run() {
       path: join(shotsDir, '02-orca-followup-bot-enabled-dark-1440.png'),
     })
 
-    await importRoot.getByRole('button', { name: '导入所选配置' }).click()
+    assert.match(await importAction.innerText(), /导入 1 项/)
+    await importAction.click()
     await page.waitForFunction(
       (name) => {
         const rows = Array.from(
@@ -500,14 +624,36 @@ async function run() {
       },
       AUTOMATION_NAME,
     )
-    const automationResultText = await importRoot.locator('.studio-orca-import__results').innerText()
+    await successDetails.waitFor({ state: 'attached' })
+    assert.equal(await successDetails.evaluate((node) => node.open), false)
+    assert.equal(await successDetails.locator('.studio-orca-import__result-row').count(), 1)
+    await successDetails.locator('summary').click()
+    const automationResultText = await successDetails.innerText()
     assert.ok(automationResultText.includes(AUTOMATION_NAME), automationResultText)
     assert.ok(automationResultText.includes('自动化'), automationResultText)
+    await page.waitForFunction(
+      () => document.querySelectorAll('.studio-orca-import__actions').length === 0,
+    )
+    assert.equal(
+      await importRoot.locator('.studio-orca-import__actions').count(),
+      0,
+      'zero remaining candidates should hide the sticky import bar',
+    )
 
     const followUpAutomation = importRoot
       .locator('[data-orca-followup-kind="automation"]')
       .filter({ hasText: AUTOMATION_NAME })
     await followUpAutomation.waitFor({ state: 'visible' })
+    const followUpAutomationText = await followUpAutomation.innerText()
+    for (const label of ['执行 Bot', '项目', '时区', '下次执行', '打开自动化']) {
+      assert.ok(
+        followUpAutomationText.includes(label),
+        `automation follow-up should expose ${label}: ${followUpAutomationText}`,
+      )
+    }
+    assert.ok(followUpAutomationText.includes(BOT_NAME), followUpAutomationText)
+    assert.ok(followUpAutomationText.includes(PROJECT_NAME), followUpAutomationText)
+    assert.ok(followUpAutomationText.includes('UTC'), followUpAutomationText)
     assert.equal(
       await importRoot.locator('[data-orca-followup-kind="bot"]').count(),
       0,
@@ -533,12 +679,44 @@ async function run() {
     assert.equal(enabledAutomation.schedule, 'daily')
     assert.equal(enabledAutomation.at, '10:15')
     assert.equal(enabledAutomation.instruction, 'E2E automation prompt')
+    const enabledAutomationFollowUpText = await followUpAutomation.innerText()
+    assert.ok(
+      enabledAutomationFollowUpText.includes(
+        '当前卡片已显示执行 Bot、项目、时区与下次执行',
+      ),
+      enabledAutomationFollowUpText,
+    )
+    assert.ok(enabledAutomationFollowUpText.includes('全局定时调度'), enabledAutomationFollowUpText)
+    assert.ok(
+      !enabledAutomationFollowUpText.includes('请核对关联 Bot、项目与触发时间'),
+      enabledAutomationFollowUpText,
+    )
+    assert.equal(
+      (enabledAutomationFollowUpText.match(/已启用/g) ?? []).length,
+      1,
+      `enabled automation row should expose one status only: ${enabledAutomationFollowUpText}`,
+    )
+    assert.equal(
+      await followUpAutomation
+        .locator('[data-orca-followup-action="enable-automation"]')
+        .count(),
+      0,
+    )
 
     await importRoot.locator('[data-orca-followup-panel] [data-orca-followup-action="rescan"]').click()
-    await page.waitForFunction(() =>
-      (document.querySelector('[data-orca-followup-panel]')?.textContent ?? '').includes(
-        '已重新扫描 Orca 配置',
-      ),
+    const followUpRescanStatus = followUpPanel.locator(
+      '.studio-orca-import__rescan-status',
+    )
+    await followUpRescanStatus.waitFor({ state: 'visible' })
+    assert.match(await followUpRescanStatus.innerText(), /已更新/)
+    await followUpRescanStatus.click()
+    await followUpPanel
+      .locator('.studio-orca-import__rescan-detail')
+      .filter({ hasText: '当前有 0 项可导入候选' })
+      .waitFor({ state: 'visible' })
+    assert.match(
+      await importRoot.locator('.studio-orca-import__summary').innerText(),
+      /已找到配置，但没有新的可导入项/,
     )
     await page.screenshot({
       path: join(shotsDir, '03-orca-automation-enabled-dark-1440.png'),

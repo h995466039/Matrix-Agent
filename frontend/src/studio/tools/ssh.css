@@ -45,6 +45,42 @@
   line-height: 1.5;
 }
 
+.mt-settings .mt-field[data-invalid='true'] > small:first-child {
+  color: var(--mt-danger, #b52d3f);
+}
+
+.mt-settings .mt-input[aria-invalid='true'] {
+  border-color: color-mix(in srgb, var(--mt-danger, #b52d3f) 58%, var(--line, #dde2e8));
+  background: color-mix(in srgb, var(--mt-danger, #b52d3f) 4%, var(--panel, #fff));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--mt-danger, #b52d3f) 10%, transparent);
+}
+
+.mt-settings .mt-input[aria-invalid='true']:focus {
+  border-color: var(--mt-danger, #b52d3f);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mt-danger, #b52d3f) 16%, transparent);
+}
+
+.ssh-field-error {
+  display: flex;
+  align-items: flex-start;
+  min-width: 0;
+  margin: 0;
+  color: var(--mt-danger, #b52d3f);
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.ssh-form-error-focus {
+  border-radius: 9px;
+}
+
+.ssh-form-error-focus:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--mt-danger, #b52d3f) 65%, transparent);
+  outline-offset: 2px;
+}
+
 .ssh-form-hint {
   display: flex;
   align-items: flex-start;
@@ -68,6 +104,95 @@
 
 .mt-settings .ssh-host {
   gap: 8px;
+  transition:
+    border-color 180ms var(--ease, ease),
+    background-color 180ms var(--ease, ease),
+    box-shadow 180ms var(--ease, ease);
+}
+
+.mt-settings .ssh-host:focus-visible {
+  outline: 2px solid var(--accent, #4c7a1f);
+  outline-offset: 2px;
+}
+
+.mt-settings .ssh-host[data-recent='true'] {
+  border-color: color-mix(in srgb, var(--accent, #4c7a1f) 48%, var(--line, #dde2e8));
+  background: color-mix(in srgb, var(--accent, #4c7a1f) 5%, var(--panel, #fff));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, #4c7a1f) 11%, transparent);
+}
+
+.mt-settings .mt-btn.mt-btn-danger {
+  border-color: color-mix(in srgb, var(--mt-danger, #b52d3f) 34%, var(--line, #dde2e8));
+  background: color-mix(in srgb, var(--mt-danger, #b52d3f) 5%, var(--panel, #fff));
+  color: var(--mt-danger, #b52d3f);
+}
+
+.mt-settings .mt-btn.mt-btn-danger:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--mt-danger, #b52d3f) 48%, var(--line, #dde2e8));
+  background: color-mix(in srgb, var(--mt-danger, #b52d3f) 10%, var(--panel, #fff));
+  color: var(--mt-danger, #b52d3f);
+}
+
+.ssh-delete-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid color-mix(in srgb, var(--mt-danger, #b52d3f) 30%, var(--line, #dde2e8));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--mt-danger, #b52d3f) 6%, var(--panel, #fff));
+}
+
+.ssh-delete-confirm__copy {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+}
+
+.ssh-delete-confirm__copy > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--mt-danger, #b52d3f);
+}
+
+.ssh-delete-confirm__copy > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ssh-delete-confirm__copy strong {
+  color: var(--fg, #1f2933);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.ssh-delete-confirm__copy small {
+  color: var(--muted, #6b7684);
+  font-size: 11.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.ssh-delete-confirm__error {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--mt-danger, #b52d3f) 9%, var(--panel, #fff));
+  color: var(--mt-danger, #b52d3f);
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.ssh-delete-confirm__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
 }
 
 .mt-settings .ssh-host[data-ssh-state='blocked'] {
@@ -1470,4 +1595,18 @@ textarea.ssh-task-prompt {
   .ssh-workbench .mt-spin {
     animation: none;
   }
+
+  .mt-settings .ssh-host,
+  .mt-settings .mt-input {
+    transition: none;
+  }
+}
+
+:root[data-reduce-motion] .ssh-workbench .mt-spin {
+  animation: none;
+}
+
+:root[data-reduce-motion] .mt-settings .ssh-host,
+:root[data-reduce-motion] .mt-settings .mt-input {
+  transition: none;
 }

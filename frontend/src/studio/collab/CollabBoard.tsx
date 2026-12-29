@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   CirclePause,
@@ -6,6 +6,7 @@ import {
   ListChecks,
   Loader2,
   MessageSquare,
+  MoreHorizontal,
   Power,
   RefreshCw,
   RotateCcw,
@@ -22,7 +23,6 @@ import {
   CfField,
   CfLoading,
   CfPill,
-  CfSpinner,
   ConfirmDialog,
 } from '../components/ui'
 import { collabStore, useCollabStore } from './collabStore'
@@ -34,19 +34,25 @@ import {
   activeDispatches,
   computeRunCounts,
   computeTaskStats,
-  runIsClosed,
+  runCanOperate,
   runStateLabel,
   runStateTone,
 } from './collabModel'
 
 type BoardTab = 'tasks' | 'messages' | 'workers'
 
-export default function CollabBoard({ runId }: { runId: string }) {
+export default function CollabBoard({
+  runId,
+  workspaceName,
+}: {
+  runId: string
+  workspaceName?: string
+}) {
   const actions = useStudioActions()
   const store = useCollabStore((state) => state)
   const [tab, setTab] = useState<BoardTab>('tasks')
   const [asideOpen, setAsideOpen] = useState(false)
-  const [actionBusy, setActionBusy] = useState<'pause' | 'resume' | null>(null)
+  const [actionBusy, setActionBusy] = useState<'start' | 'pause' | 'resume' | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [closeOpen, setCloseOpen] = useState(false)
   const [closeTargetState, setCloseTargetState] = useState<'completed' | 'canceled'>('completed')
@@ -55,6 +61,7 @@ export default function CollabBoard({ runId }: { runId: string }) {
   const [resetOpen, setResetOpen] = useState(false)
   const [resetBusy, setResetBusy] = useState(false)
   const [resetError, setResetError] = useState<string | null>(null)
+  const moreMenuRef = useRef<HTMLDetailsElement>(null)
 
   useEffect(() => {
     setTab('tasks')
@@ -70,9 +77,33 @@ export default function CollabBoard({ runId }: { runId: string }) {
     }
   }, [runId])
 
+  useEffect(() => {
+    const closeMenu = (event: PointerEvent) => {
+      const menu = moreMenuRef.current
+      if (menu?.open && event.target instanceof Node && !menu.contains(event.target)) {
+        menu.open = false
+      }
+    }
+    const closeOnEscape = (event: KeyboardEvent) => {
+      const menu = moreMenuRef.current
+      if (event.key === 'Escape' && menu?.open) {
+        event.preventDefault()
+        event.stopPropagation()
+        menu.open = false
+        menu.querySelector<HTMLElement>('summary')?.focus({ preventScroll: true })
+      }
+    }
+    document.addEventListener('pointerdown', closeMenu)
+    document.addEventListener('keydown', closeOnEscape)
+    return () => {
+      document.removeEventListener('pointerdown', closeMenu)
+      document.removeEventListener('keydown', closeOnEscape)
+    }
+  }, [])
+
   const refresh = useCallback(
     (quiet = true) => {
-      void collabStore.resyncRun(runId, { quiet })
+      void collabStore.resyncRun(runId, { quiet, activity: !quiet })
     },
     [runId],
   )
@@ -80,11 +111,21 @@ export default function CollabBoard({ runId }: { runId: string }) {
   const detail = store.detail && store.detail.run.id === runId ? store.detail : null
   const run = detail?.run ?? null
   const participants = detail?.participants ?? []
-  const counts = useMemo(() => (detail ? computeRunCounts(detail) : null), [detail])
+  const counts = useMemo(
+    () => (detail ? computeRunCounts(detail, store.messages) : null),
+    [detail, store.messages],
+  )
   const taskStats = useMemo(() => computeTaskStats(store.tasks), [store.tasks])
   const activeDispatchCount = useMemo(
     () => activeDispatches(store.dispatches).length,
     [store.dispatches],
+  )
+  const activeWorkerCount = useMemo(
+    () =>
+      store.workers.filter((worker) =>
+        ['starting', 'running', 'stopping'].includes(worker.state),
+      ).length,
+    [store.workers],
   )
   const openGatesCount = useMemo(
     () => store.gates.filter((gate) => gate.state === 'open').length,
@@ -135,8 +176,9 @@ export default function CollabBoard({ runId }: { runId: string }) {
     )
   }
 
-  const closed = runIsClosed(run.state)
+  const closed = !runCanOperate(run.state)
   const paused = run.state === 'paused'
+  const mutationBusy = actionBusy != null || closeBusy || resetBusy
 
   const pauseRun = async () => {
     if (actionBusy) return
@@ -154,13 +196,13 @@ export default function CollabBoard({ runId }: { runId: string }) {
     }
   }
 
-  const resumeRun = async () => {
+  const resumeRun = async (mode: 'start' | 'resume' = run.state === 'open' ? 'start' : 'resume') => {
     if (actionBusy) return
-    setActionBusy('resume')
+    setActionBusy(mode)
     setActionError(null)
     try {
       await collabStore.resumeRun(run.id)
-      actions.showToast('Run 已恢复为进行中', run.title, 'ok')
+      actions.showToast(mode === 'start' ? '协作 Run 已启动' : '协作 Run 已恢复', run.title, 'ok')
     } catch (caught) {
       const message = studioErrorText(caught)
       setActionError(message)
@@ -194,9 +236,13 @@ export default function CollabBoard({ runId }: { runId: string }) {
     setResetBusy(true)
     setResetError(null)
     try {
-      await collabStore.resetRun(run.id)
+      const result = await collabStore.resetRun(run.id)
       setResetOpen(false)
-      actions.showToast('Run 已重置', '活动任务/派发已取消，历史记录保留。', 'ok')
+      actions.showToast(
+        '活动项已取消',
+        `已取消 ${result.canceledTasks} 项任务、${result.canceledDispatches} 个派发；列表与详情已更新。`,
+        'ok',
+      )
     } catch (caught) {
       setResetError(studioErrorText(caught))
     } finally {
@@ -205,7 +251,10 @@ export default function CollabBoard({ runId }: { runId: string }) {
   }
 
   return (
-    <div className="cf-board-page">
+    <div
+      className="cf-board-page"
+      aria-busy={store.detailLoading || store.detailRefreshing}
+    >
       <header className="cf-run-header">
         <div className="cf-run-head-top">
           <div className="cf-run-title-block">
@@ -221,10 +270,16 @@ export default function CollabBoard({ runId }: { runId: string }) {
               </button>
               <h3>{run.title}</h3>
               <CfPill tone={runStateTone(run.state)}>{runStateLabel(run.state)}</CfPill>
-              <CfPill tone={store.connected ? 'ok' : 'warn'}>
-                {store.connected ? '实时' : '轮询中'}
+              <CfPill
+                tone={store.connected ? 'ok' : 'warn'}
+                title={
+                  store.connected
+                    ? '已连接实时事件流，变更会主动推送到此视图'
+                    : '实时连接不可用，当前通过定时同步保持数据更新'
+                }
+              >
+                {store.connected ? '实时连接' : '轮询兜底'}
               </CfPill>
-              <small className="cf-mono cf-muted">{run.id}</small>
             </div>
             {run.goal ? <p className="cf-run-goal">{run.goal}</p> : null}
             <div className="cf-row-wrap cf-run-meta">
@@ -232,92 +287,133 @@ export default function CollabBoard({ runId }: { runId: string }) {
                 工作区：
                 <button
                   type="button"
-                  className="cf-link-btn cf-mono"
+                  className={`cf-link-btn ${workspaceName ? '' : 'cf-mono'}`.trim()}
                   onClick={() => actions.openWorkspace(run.spaceId)}
+                  title={`打开工作区 · ${run.spaceId}`}
                 >
-                  {run.spaceId}
+                  {workspaceName || run.spaceId}
                 </button>
               </span>
-              <span className="cf-meta-item">
-                协调者：
-                {run.coordinatorSessionId ? (
-                  <button
-                    type="button"
-                    className="cf-link-btn cf-mono"
-                    onClick={() => actions.openAgentSession(run.coordinatorSessionId)}
-                  >
-                    {run.coordinatorSessionId}
-                  </button>
-                ) : (
-                  <span className="cf-muted">未指定</span>
-                )}
-              </span>
-              <span className="cf-meta-item">
+              <span
+                className="cf-meta-item"
+                title={run.updatedAt || run.createdAt || undefined}
+              >
                 更新于 {formatRelativeTime(run.updatedAt || run.createdAt)}
               </span>
-              {store.lastSyncedAt ? (
-                <span className="cf-meta-item cf-muted">
-                  上次同步 {formatRelativeTime(store.lastSyncedAt)}
-                </span>
-              ) : null}
+              <span className="cf-meta-item cf-muted cf-sync-freshness">
+                {store.detailRefreshing ? (
+                  <>
+                    <Loader2 size={11} className="page-spin" aria-hidden="true" />
+                    正在同步详情…
+                  </>
+                ) : store.lastSyncedAt ? (
+                  `数据同步于 ${formatRelativeTime(store.lastSyncedAt)}`
+                ) : (
+                  '尚未成功同步数据'
+                )}
+              </span>
               <span className="cf-row-wrap">
-                <CfPill tone="muted">{taskStats.total} 任务</CfPill>
-                <CfPill tone={taskStats.open > 0 ? 'info' : 'muted'}>{taskStats.open} 待处理</CfPill>
+                <CfPill tone={taskStats.open > 0 ? 'info' : 'muted'}>
+                  任务 {taskStats.total} · 未完成 {taskStats.open} · 已完成 {taskStats.done}
+                  {taskStats.canceled > 0 ? ` · 已取消 ${taskStats.canceled}` : ''}
+                </CfPill>
                 <CfPill tone={activeDispatchCount > 0 ? 'ok' : 'muted'}>
                   {activeDispatchCount} 活动派发
                 </CfPill>
                 <CfPill tone={openGatesCount > 0 ? 'warn' : 'muted'}>
                   {openGatesCount} 待裁决门
                 </CfPill>
-                <CfPill tone={(counts?.unread ?? 0) > 0 ? 'warn' : 'muted'}>
-                  {counts?.unread ?? 0} 未读
+                <CfPill
+                  tone={(counts?.unread ?? 0) > 0 ? 'warn' : 'muted'}
+                  title="我未读：需要操作员查看的入站消息"
+                >
+                  {counts?.unread ?? 0} 条我未读
                 </CfPill>
               </span>
+              <details className="cf-run-tech-details">
+                <summary>Run 详情</summary>
+                <div className="cf-run-tech-grid">
+                  <span>
+                    Run ID <code>{run.id}</code>
+                  </span>
+                  <span>
+                    协调者：
+                    {run.coordinatorSessionId ? (
+                      <button
+                        type="button"
+                        className="cf-link-btn cf-mono"
+                        onClick={() => actions.openAgentSession(run.coordinatorSessionId)}
+                      >
+                        {run.coordinatorSessionId}
+                      </button>
+                    ) : (
+                      <span className="cf-muted">未指定</span>
+                    )}
+                  </span>
+                </div>
+              </details>
             </div>
           </div>
           <div className="cf-row-wrap cf-run-actions">
-            {store.detailLoading ? <CfSpinner label="同步中" /> : null}
             <button
               type="button"
               className="btn cf-btn-sm"
               onClick={() => refresh(false)}
-              disabled={store.detailLoading}
+              disabled={store.detailLoading || store.detailRefreshing}
+              aria-label={store.detailRefreshing ? '正在同步 Run 详情' : '刷新 Run 详情'}
             >
               <RefreshCw
                 size={13}
-                className={store.detailLoading ? 'page-spin' : undefined}
+                className={
+                  store.detailLoading || store.detailRefreshing ? 'page-spin' : undefined
+                }
                 aria-hidden="true"
               />
-              刷新
+              {store.detailRefreshing ? '同步中…' : '刷新'}
             </button>
-            {!closed && (paused || run.state === 'open') ? (
+            {!closed && run.state === 'open' ? (
               <button
                 type="button"
                 className="btn cf-btn-sm primary"
-                onClick={() => void resumeRun()}
-                disabled={actionBusy != null}
+                onClick={() => void resumeRun('start')}
+                disabled={mutationBusy}
               >
-                {actionBusy === 'resume' ? (
+                {actionBusy === 'start' ? (
                   <Loader2 size={13} className="page-spin" aria-hidden="true" />
                 ) : (
                   <CirclePlay size={13} aria-hidden="true" />
                 )}
-                {paused ? '恢复' : '启动'}
+                {actionBusy === 'start' ? '启动中…' : '启动'}
               </button>
             ) : null}
-            {!closed && !paused ? (
+            {!closed && run.state === 'active' ? (
               <button
                 type="button"
                 className="btn cf-btn-sm"
                 onClick={() => void pauseRun()}
-                disabled={actionBusy != null}
+                disabled={mutationBusy}
               >
                 {actionBusy === 'pause' ? (
                   <Loader2 size={13} className="page-spin" aria-hidden="true" />
                 ) : (
                   <CirclePause size={13} aria-hidden="true" />
                 )}
-                暂停
+                {actionBusy === 'pause' ? '暂停中…' : '暂停'}
+              </button>
+            ) : null}
+            {!closed && paused ? (
+              <button
+                type="button"
+                className="btn cf-btn-sm primary"
+                onClick={() => void resumeRun('resume')}
+                disabled={mutationBusy}
+              >
+                {actionBusy === 'resume' ? (
+                  <Loader2 size={13} className="page-spin" aria-hidden="true" />
+                ) : (
+                  <CirclePlay size={13} aria-hidden="true" />
+                )}
+                {actionBusy === 'resume' ? '恢复中…' : '恢复'}
               </button>
             ) : null}
             {!closed ? (
@@ -329,38 +425,78 @@ export default function CollabBoard({ runId }: { runId: string }) {
                   setCloseError(null)
                   setCloseOpen(true)
                 }}
+                disabled={mutationBusy}
               >
                 <Power size={13} aria-hidden="true" />
                 关闭 Run
               </button>
             ) : null}
-            <button
-              type="button"
-              className="btn cf-btn-sm cf-btn-danger-outline"
-              onClick={() => {
-                setResetError(null)
-                setResetOpen(true)
-              }}
-              title="operator 重置活动任务/派发/参与者（保留历史）"
-            >
-              <RotateCcw size={13} aria-hidden="true" />
-              重置
-            </button>
+            {!closed ? (
+              <details ref={moreMenuRef} className="cf-run-more">
+                <summary
+                  className="btn cf-btn-sm"
+                  aria-label="更多 Run 操作"
+                  aria-disabled={mutationBusy}
+                  onClick={(event) => {
+                    if (mutationBusy) event.preventDefault()
+                  }}
+                >
+                  <MoreHorizontal size={14} aria-hidden="true" />
+                  更多
+                </summary>
+                <div className="cf-run-more-menu" role="menu">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="cf-run-more-danger"
+                    disabled={mutationBusy}
+                    onClick={() => {
+                      setResetError(null)
+                      setResetOpen(true)
+                      if (moreMenuRef.current) moreMenuRef.current.open = false
+                    }}
+                  >
+                    <RotateCcw size={13} aria-hidden="true" />
+                    <span>
+                      <b>重置活动项…</b>
+                      <small>取消未完成任务与活动派发</small>
+                    </span>
+                  </button>
+                </div>
+              </details>
+            ) : null}
           </div>
         </div>
-        {actionError ? <CfError message={actionError} /> : null}
+        {actionError ? (
+          <div className="cf-run-feedback" aria-live="polite">
+            <CfError message={actionError} />
+          </div>
+        ) : null}
         {store.detailError ? (
-          <p className="cf-notice cf-notice--warn">
-            刷新 Run 详情失败：{store.detailError}（显示上次同步结果，可点击“刷新”重试）
-          </p>
+          <div className="cf-inline-alert cf-inline-alert--error" role="alert">
+            <span>
+              刷新详情失败：{store.detailError}。当前显示上次成功同步的数据。
+            </span>
+            <button
+              type="button"
+              className="btn cf-btn-sm"
+              onClick={() => refresh(false)}
+              disabled={store.detailRefreshing}
+            >
+              <RefreshCw size={12} aria-hidden="true" />
+              重试
+            </button>
+          </div>
         ) : null}
         {paused ? (
           <p className="cf-notice cf-notice--warn">
-            Run 已暂停：不能新建派发或启动 Worker；可继续查看消息/任务并由操作员恢复。
+            协作 Run 已暂停：不能新建派发或启动 Worker。仍可查看任务与消息，确认后点击“恢复”。
           </p>
         ) : null}
         {closed ? (
-          <p className="cf-notice cf-notice--warn">Run 已{runStateLabel(run.state)}，当前为只读历史视图。</p>
+          <p className="cf-notice cf-notice--warn">
+            协作 Run 已{runStateLabel(run.state)}，当前只读；历史任务、消息和裁决结果会继续保留。
+          </p>
         ) : null}
       </header>
 
@@ -376,7 +512,9 @@ export default function CollabBoard({ runId }: { runId: string }) {
             <ListChecks size={14} aria-hidden="true" />
             任务板
             <small>
-              {taskStats.open}/{taskStats.total}
+              未完成 {taskStats.open} · 已完成 {taskStats.done}/
+              {Math.max(0, taskStats.total - taskStats.canceled)}
+              {taskStats.canceled > 0 ? ` · 已取消 ${taskStats.canceled}` : ''}
             </small>
           </button>
           <button
@@ -389,7 +527,9 @@ export default function CollabBoard({ runId }: { runId: string }) {
             <MessageSquare size={14} aria-hidden="true" />
             消息
             {(counts?.unread ?? 0) > 0 ? (
-              <small className="cf-tab-badge">{counts?.unread}</small>
+              <small className="cf-tab-badge" title="我未读：需要操作员查看的入站消息">
+                {counts?.unread}
+              </small>
             ) : null}
           </button>
           <button
@@ -410,9 +550,10 @@ export default function CollabBoard({ runId }: { runId: string }) {
           <button
             type="button"
             className="btn cf-btn-sm"
-            aria-pressed={asideOpen}
+            aria-expanded={asideOpen}
+            aria-controls="cf-collab-aside"
             onClick={() => setAsideOpen((open) => !open)}
-            title="查看决策门（窄屏抽屉）"
+            title="展开或收起决策门与参与者侧栏"
           >
             <Shield size={13} aria-hidden="true" />
             决策门 {openGatesCount > 0 ? `(${openGatesCount})` : ''}
@@ -420,9 +561,10 @@ export default function CollabBoard({ runId }: { runId: string }) {
           <button
             type="button"
             className="btn cf-btn-sm"
-            aria-pressed={asideOpen}
+            aria-expanded={asideOpen}
+            aria-controls="cf-collab-aside"
             onClick={() => setAsideOpen((open) => !open)}
-            title="查看参与者（窄屏抽屉）"
+            title="展开或收起决策门与参与者侧栏"
           >
             <Users size={13} aria-hidden="true" />
             参与者 {participants.length > 0 ? `(${participants.length})` : ''}
@@ -455,7 +597,12 @@ export default function CollabBoard({ runId }: { runId: string }) {
             />
           ) : null}
         </div>
-        <aside className="cf-collab-aside" data-open={asideOpen} aria-label="决策门与参与者">
+        <aside
+          id="cf-collab-aside"
+          className="cf-collab-aside"
+          data-open={asideOpen}
+          aria-label="决策门与参与者"
+        >
           <GatePanel run={run} gates={store.gates} tasks={store.tasks} participants={participants} />
           <ParticipantsPanel run={run} participants={participants} />
         </aside>
@@ -463,14 +610,15 @@ export default function CollabBoard({ runId }: { runId: string }) {
 
       {closeOpen ? (
         <ConfirmDialog
-          title="关闭协作 Run"
+          title={`关闭协作 Run「${run.title}」`}
           tone="danger"
+          cancelLabel="返回"
           confirmLabel={
             closeBusy
-              ? '提交中…'
+              ? '处理中…'
               : closeTargetState === 'completed'
-                ? '确认标记完成并关闭'
-                : '确认取消并关闭'
+                ? '将运行标记为已完成'
+                : '将运行标记为已取消'
           }
           busy={closeBusy}
           error={closeError}
@@ -481,7 +629,7 @@ export default function CollabBoard({ runId }: { runId: string }) {
           message={
             <div className="stack">
               <p>
-                关闭 Run 后不能再新增任务、派发或发送消息；历史任务、消息、Worker 与决策门会保留供查看。
+                关闭后不能继续新增任务、派发、发送消息或提交裁决；现有历史记录会保留。
               </p>
               <CfField label="关闭后的状态">
                 <select
@@ -494,11 +642,32 @@ export default function CollabBoard({ runId }: { runId: string }) {
                   }
                   disabled={closeBusy}
                 >
-                  <option value="completed">已完成（completed）</option>
-                  <option value="canceled">已取消（canceled）</option>
+                  <option value="completed">已完成</option>
+                  <option value="canceled">已取消</option>
                 </select>
               </CfField>
-              <p className="cf-muted">关闭不会自动终止正在运行的 Worker 进程；如需停止请先在 Workers 页签操作。</p>
+              {activeWorkerCount > 0 || activeDispatchCount > 0 ? (
+                <div className="cf-close-warning">
+                  <p>
+                    当前仍有 <b>{activeWorkerCount}</b> 个活动 Worker、<b>{activeDispatchCount}</b>{' '}
+                    个活动派发。关闭只标记运行状态，不会终止进程。
+                  </p>
+                  <button
+                    type="button"
+                    className="btn cf-btn-sm"
+                    disabled={closeBusy}
+                    onClick={() => {
+                      setCloseOpen(false)
+                      setTab('workers')
+                      setAsideOpen(false)
+                    }}
+                  >
+                    查看 Workers 并停止
+                  </button>
+                </div>
+              ) : (
+                <p className="cf-muted">当前没有活动 Worker 或派发，可以安全归档。</p>
+              )}
             </div>
           }
         />
@@ -506,9 +675,10 @@ export default function CollabBoard({ runId }: { runId: string }) {
 
       {resetOpen ? (
         <ConfirmDialog
-          title="重置协作 Run"
+          title={`重置协作 Run「${run.title}」`}
           tone="danger"
-          confirmLabel={resetBusy ? '重置中…' : '确认重置 Run'}
+          cancelLabel="返回"
+          confirmLabel={resetBusy ? '处理中…' : '将活动项标记为已取消'}
           busy={resetBusy}
           error={resetError}
           onClose={() => {
@@ -518,11 +688,10 @@ export default function CollabBoard({ runId }: { runId: string }) {
           message={
             <div className="stack">
               <p>
-                重置会取消所有活动任务与活动派发，并将当前参与者标记为已离开；历史消息与记录会保留。
-                此操作由 operator 显式确认后执行，无法撤销。
+                此操作会取消未完成任务与活动派发，并让当前参与者离开协作；已完成任务、历史消息和记录会保留，且无法撤销。
               </p>
               <p className="cf-muted">
-                当前：{taskStats.open} 个待处理任务 · {activeDispatchCount} 个活动派发 ·{' '}
+                当前：{taskStats.open} 个未完成任务 · {activeDispatchCount} 个活动派发 ·{' '}
                 {counts?.participantActive ?? 0} 个活跃参与者
               </p>
             </div>

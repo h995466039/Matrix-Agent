@@ -1,5 +1,33 @@
 /* Matrix Studio code editor panel: toolbar, lazy Monaco area, file tree, tabs. */
 
+/* Monaco portals fixed menus into a shadow root on the window container.
+   The theme variables on .monaco-editor alone do not reach that root. */
+body:has(.ide) {
+  --vscode-menu-background: #fff;
+  --vscode-menu-foreground: #19212b;
+  --vscode-list-hoverBackground: #d7e8c8;
+  --vscode-list-hoverForeground: #19212b;
+  --vscode-menu-border: #c4cbd3;
+  --vscode-menu-separatorBackground: #d5dce3;
+  --vscode-cornerRadius-large: 8px;
+  --vscode-strokeThickness: 1px;
+}
+
+:root[data-theme='dark'] body:has(.ide) {
+  --vscode-menu-background: #20252a;
+  --vscode-menu-foreground: #ecf0f4;
+  --vscode-list-hoverBackground: #3b4d2a;
+  --vscode-list-hoverForeground: #fff;
+  --vscode-menu-border: #454e57;
+  --vscode-menu-separatorBackground: #454e57;
+}
+
+.monaco-menu-container .monaco-menu {
+  color: var(--vscode-menu-foreground);
+  background: var(--vscode-menu-background);
+  box-shadow: 0 8px 26px rgb(0 0 0 / 20%);
+}
+
 .ide {
   --ide-danger: light-dark(#b52d3f, #ff8d8d);
   --ide-danger-soft: color-mix(in srgb, var(--ide-danger) 10%, transparent);
@@ -157,6 +185,10 @@
   background: color-mix(in srgb, var(--panel) 72%, var(--dark));
 }
 
+.ide .ide-sidebar[hidden] {
+  display: none;
+}
+
 .ide .ide-search {
   display: flex;
   align-items: center;
@@ -190,7 +222,8 @@
   border: 0;
   background: transparent;
   color: var(--fg);
-  font: 12px/1.4 inherit;
+  font: inherit;
+  font-size: 12.5px;
 }
 
 .ide .ide-search input::placeholder {
@@ -469,6 +502,7 @@
 /* -------------------------------------------------------------------------- */
 
 .ide .ide-main {
+  container: ide-pane / inline-size;
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
@@ -790,13 +824,13 @@
   align-items: center;
   gap: 10px;
   flex: none;
-  height: 25px;
-  min-height: 25px;
+  height: 29px;
+  min-height: 29px;
   padding: 0 10px;
   border-top: 1px solid var(--line);
   background: var(--dark);
   color: var(--muted);
-  font: 11px/1 var(--mono);
+  font: 12px/1.3 var(--mono);
   white-space: nowrap;
   overflow: hidden;
 }
@@ -816,6 +850,7 @@
 .ide .ide-status__state {
   flex: none;
   color: var(--ok);
+  font-weight: 550;
 }
 
 .ide .ide-status__state.is-dirty {
@@ -831,8 +866,12 @@
 /* -------------------------------------------------------------------------- */
 
 @container mt (max-width: 460px) {
-  .ide {
+  .ide .ide-body {
     --ide-sidebar-width: 136px;
+  }
+
+  .ide .ide-search-kbd {
+    display: none;
   }
 
   .ide .ide-workspace-chip {
@@ -905,7 +944,7 @@
 }
 
 @container mt (max-width: 360px) {
-  .ide {
+  .ide .ide-body {
     --ide-sidebar-width: 124px;
   }
 
@@ -1141,7 +1180,8 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 42px;
   max-width: 240px;
   padding: 1px 3px 1px 7px;
   border: 1px solid var(--line);
@@ -1328,7 +1368,7 @@
 .ide .ide-modal__text {
   margin: 0;
   color: var(--text);
-  font-size: 11.5px;
+  font-size: 13px;
   line-height: 1.55;
   overflow-wrap: anywhere;
 }
@@ -1343,7 +1383,7 @@
   border-radius: 7px;
   background: var(--ide-warn-soft);
   color: var(--warn);
-  font-size: 11.5px;
+  font-size: 13px;
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
@@ -1365,7 +1405,7 @@
   align-items: flex-start;
   gap: 6px;
   color: var(--text);
-  font-size: 11.5px;
+  font-size: 13px;
   line-height: 1.45;
   cursor: pointer;
 }
@@ -1373,7 +1413,36 @@
 .ide .ide-modal__check input {
   margin: 2px 0 0;
   flex: none;
+  width: 16px;
+  min-width: 16px;
+  height: 16px;
+  min-height: 16px;
+  padding: 0;
   accent-color: var(--ide-danger);
+}
+
+.ide .ide-modal__check span {
+  min-width: 0;
+  white-space: normal;
+}
+
+.ide-file-dialog .cf-dialog-titles p {
+  overflow-wrap: anywhere;
+}
+
+.ide-file-dialog .ide-compare-head {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 6px 10px;
+  color: var(--fg);
+  background: var(--hover);
+}
+
+.ide-file-dialog pre {
+  max-height: 48vh;
+  overflow: auto;
+  white-space: pre-wrap;
 }
 
 .ide .ide-modal__actions {
@@ -1385,11 +1454,11 @@
 }
 
 .ide .ide-modal__actions .mt-btn {
-  min-height: 28px;
-  height: 28px;
+  min-height: 32px;
+  height: 32px;
   padding: 3px 10px;
   gap: 5px;
-  font-size: 11.5px;
+  font-size: 13px;
 }
 
 .ide .ide-danger-btn {
@@ -1988,9 +2057,40 @@
   }
 }
 
-/* -------------------------------------------------------------------------- */
-/* Motion: entrance is opt-in and fully disabled under reduced motion           */
-/* -------------------------------------------------------------------------- */
+@container ide-pane (max-width: 520px) {
+  .ide .ide-status {
+    gap: 6px;
+    padding-inline: 7px;
+  }
+
+  .ide .ide-status__optional {
+    display: none;
+  }
+
+  .ide .ide-status__path {
+    direction: rtl;
+    text-align: left;
+  }
+}
+
+@container ide-pane (max-width: 310px) {
+  .ide .ide-lsp-pill__label,
+  .ide .ide-status__path {
+    display: none;
+  }
+
+  .ide .ide-status__state {
+    order: -1;
+  }
+}
+
+@container ide-pane (max-width: 218px) {
+  .ide .ide-status {
+    height: auto;
+    padding-block: 4px;
+    flex-wrap: wrap;
+  }
+}
 
 @keyframes ide-notice-in {
   from {

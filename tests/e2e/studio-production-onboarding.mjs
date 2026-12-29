@@ -63,15 +63,18 @@ async function main() {
   await fresh.getByRole('heading', { level: 1, name: '从哪里开始？' }).waitFor({ state: 'visible' })
 
   // 1. Default new draft uses the built-in real HTTP model, never demo mode.
-  const defaultBanner = fresh.locator('.conv-source-banner[data-source="real"]')
-  await defaultBanner.waitFor({ state: 'visible' })
-  assert.match(await defaultBanner.innerText(), /Magpie OpenCode Go/)
+  const defaultBadge = fresh.locator('.conv-recipient .conv-source-badge[data-source="real"]')
+  await defaultBadge.waitFor({ state: 'visible' })
+  assert.match(
+    `${await defaultBadge.innerText()} ${(await fresh.locator('.recipient').getAttribute('title')) ?? ''}`,
+    /Magpie OpenCode Go/,
+  )
   assert.match(
     (await fresh.locator('.recipient').getAttribute('aria-label')) ?? '',
     /DeepSeek V4\.1 Flash（Magpie）/,
   )
   assert.equal(await fresh.locator('.conv-onboarding[data-onboarding="target"]').count(), 0)
-  assert.equal(await fresh.locator('.conv-source-banner[data-source="demo"]').count(), 0)
+  assert.equal(await fresh.locator('.conv-source-banner').count(), 0)
 
   // 1b. Dynamic Orca quick actions and picker: never show Agent/Bot/Team entry
   // points when the catalog has no targets of that kind.
@@ -185,12 +188,12 @@ async function main() {
     await onboarding.innerText(),
     /已检测到本机 OpenCode CLI，可直接使用 DeepSeek V4\.1 Flash/,
   )
-  assert.equal(await fresh.locator('.conv-source-banner[data-source="demo"]').count(), 0)
+  assert.equal(await fresh.locator('.conv-source-banner').count(), 0)
   const bodyText = await page.locator('body').innerText()
   for (const forbidden of ['演示模式', '演示模型', '演示数据', '图文对话', '发布简报', '青禾']) {
     assert.ok(!bodyText.includes(forbidden), `onboarding fallback must not show "${forbidden}"`)
   }
-  assert.equal(await page.locator('.studio-model-source').innerText(), '未配置模型')
+  assert.equal(await page.locator('.studio-model-source').count(), 0)
   assert.equal(await onboarding.locator('button').count(), 3)
   assert.match(await onboarding.innerText(), /使用 DeepSeek V4\.1 Flash/)
   assert.match(await onboarding.innerText(), /配置其他模型/)
@@ -226,11 +229,12 @@ async function main() {
   // 4. One-click local OpenCode CLI target remains available explicitly, not demo mode.
   await onboarding.getByRole('button', { name: '使用 DeepSeek V4.1 Flash' }).click()
   await onboarding.waitFor({ state: 'hidden' })
-  const goBanner = fresh.locator('.conv-source-banner[data-source="opencode-go"]')
-  await goBanner.waitFor({ state: 'visible' })
-  const goText = await goBanner.innerText()
-  assert.match(goText, /来源：OpenCode Go/)
-  assert.match(goText, /发送将发往云端生成/)
+  const goBadge = fresh.locator('.conv-recipient .conv-source-badge[data-source="opencode-go"]')
+  await goBadge.waitFor({ state: 'visible' })
+  const goText = `${await goBadge.innerText()} ${(await goBadge.getAttribute('title')) ?? ''}`
+  assert.match(goText, /OpenCode Go/)
+  assert.match(goText, /云端生成/)
+  assert.equal(await fresh.locator('.conv-source-banner').count(), 0)
   assert.match((await fresh.locator('.recipient').getAttribute('aria-label')) ?? '', /DeepSeek V4\.1 Flash/)
   assert.ok(!(await page.locator('body').innerText()).includes('演示模式'))
   await page.waitForTimeout(350)

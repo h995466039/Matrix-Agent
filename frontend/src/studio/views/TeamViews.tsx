@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, type CSSProperties } from 'react'
+import { Fragment, useCallback, useEffect, useRef, type CSSProperties } from 'react'
 import {
   Activity,
   AlertTriangle,
@@ -37,9 +37,12 @@ import type {
 import { targetInitials } from '../types'
 import type { StudioConversationView, StudioLens } from '../types'
 import { useProjects, useStudio, useStudioActions } from '../store'
+import { requestBenchFocus } from '../bench/benchFocus'
+import { requestDiffFocus } from '../reviewNotesApi'
 import {
   DecisionsSection,
   EmptyCard,
+  LocalTime,
   ProjectChip,
   RunControls,
   SectionCard,
@@ -59,14 +62,13 @@ import {
   activeAttempts,
   activeDelivery,
   attemptDuration,
-  attemptIsReadOnly,
-  attemptKindLabel,
   attemptOutcomeLabel,
   attemptOutcomeTone,
-  attemptStep,
+  attemptTitle,
   attemptsForNode,
   authorLabel,
   bindingForProject,
+  changeEvidenceForAttempt,
   decisionActionLabel,
   deliveryGateBlockers,
   formatClock,
@@ -298,9 +300,11 @@ export function LensTabs({
           </button>
         ))}
       </div>
-      <small className="ev-lenses-count">
-        {projectCount} 个项目 · {agentCount} Agents
-      </small>
+      {projectCount > 0 ? (
+        <small className="ev-lenses-count">
+          {projectCount} 个项目 · {agentCount} 个智能体
+        </small>
+      ) : null}
     </div>
   )
 }
@@ -319,7 +323,7 @@ export default function TeamView({ view, lens, projection, conversationId, onCha
   const lookup: Partial<ProjectLookup> = { codeOf, nameOf }
   const nodes = projection ? projectNodes(projection, lookup) : []
   const cid = conversationId ?? projection?.conversation.id ?? null
-  const activeLens: StudioLens = lens || 'star'
+  const activeLens: StudioLens = lens || (view === 'swarm' ? 'swarm' : 'star')
   const agentCount = projection ? projection.members.length + (projection.members.length > 1 ? 1 : 0) : 0
 
   useEffect(() => {
@@ -402,6 +406,8 @@ function StarLens({
   const gate = gateDisplay(projection)
   const bridge = bridgeDisplay(projection)
   const live = activeAttempts(projection).length > 0
+  const extraProjects = statuses.slice(2)
+  const extraContracts = bridge.contracts.slice(1)
   const motionKey = `${projection.conversation.id}:${live ? 'live' : 'idle'}`
   const selectedKey =
     selection?.conversationId === projection.conversation.id ? selection.nodeKey : null
@@ -409,7 +415,7 @@ function StarLens({
   return (
     <div className="ev-star-wrap">
       <StarPanorama
-        nodes={statuses.map((entry, index) => ({
+        nodes={statuses.slice(0, 2).map((entry, index) => ({
           node: entry.node,
           status: {
             tone: entry.status.tone,
@@ -439,10 +445,50 @@ function StarLens({
         selectedKey={selectedKey}
         onSelect={inspect}
         onOpenTrace={() => {
+          const selected = statuses.find(({ node }) => projectNodeKey(node.projectId) === selectedKey)
+          if (selected) {
+            requestBenchFocus({
+              kind: 'trace',
+              conversationId: projection.conversation.id,
+              projectId: selected.node.projectId,
+              attemptId: selected.status.latestAttempt?.id,
+            })
+          }
           clearTeamSelection()
           actions.setBenchTab('trace')
         }}
       />
+      {extraProjects.length || extraContracts.length ? (
+        <div className="ev-star-extra" role="group" aria-label="其余项目与依赖">
+          {extraProjects.map(({ node, status }) => (
+            <button
+              key={node.key}
+              type="button"
+              className="ev-star-extra-chip"
+              aria-pressed={selectedKey === projectNodeKey(node.projectId)}
+              onClick={() => inspect(projectNodeKey(node.projectId))}
+              title={`${node.projectCode} · ${node.projectName} · ${node.displayName} · ${status.detail}`}
+            >
+              <b>{node.projectCode}</b>
+              <span className="ellipsis">{node.displayName} · {node.roleLabel}</span>
+              <span className={`ev-tone-text--${status.tone}`}>{status.label}</span>
+              <ChevronRight size={13} />
+            </button>
+          ))}
+          {extraContracts.map((contract) => {
+            const state = contractStateLabel(contract.state)
+            return (
+              <button key={contract.id} type="button" onClick={() => inspect('contract')} title={contract.topic}>
+                <LinkIcon size={13} />
+                <b>{contract.fromProjectCode} → {contract.toProjectCode}</b>
+                <span className="ellipsis">{contract.topic}</span>
+                <span className={`ev-tone-text--${state.tone}`}>{state.label}</span>
+                <ChevronRight size={13} />
+              </button>
+            )
+          })}
+        </div>
+      ) : null}
       {nodes.length === 0 ? (
         <p className="ev-star-empty-tip">
           <Info size={13} />
@@ -466,6 +512,22 @@ export function TeamNodeInspector({
   onClose: () => void
   onOpenTab: (tab: 'diff' | 'file' | 'trace' | 'checks') => void
 }) {
+  const selection = useTeamSelection()
+  const actions = useStudioActions()
+  const benchOpen = useStudio((state) => state.benchOpen)
+  const closeRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (benchOpen) closeRef.current?.focus()
+  }, [selection, benchOpen])
+
+  const close = () => {
+    const trigger = selection?.trigger
+    onClose()
+    if (!trigger?.isConnected) return
+    if (trigger.closest('[inert]')) actions.toggleBench(false)
+    requestAnimationFrame(() => trigger.focus({ preventScroll: true }))
+  }
+
   const { codeOf, nameOf } = useProjects()
   const lookup: Partial<ProjectLookup> = { codeOf, nameOf }
   const nodes = projectNodes(projection, lookup)
@@ -481,7 +543,7 @@ export function TeamNodeInspector({
     projection.coordinatorInfo?.name ??
     projection.coordinator?.coordinator?.name ??
     'Matrix'
-  let title = `协调员 ${coordinatorName}`
+  let title = coordinatorName
   let eyebrow = '协调员'
   let tone: Tone = 'idle'
   let statusLabel = projection.phaseLabel || projection.phase
@@ -490,7 +552,6 @@ export function TeamNodeInspector({
   let avatarText = coordinatorName.slice(0, 1).toUpperCase() || 'M'
   let avatarClass = ''
   let node: ProjectNode | null = null
-  let ownerProjectId: string | null = null
   let runs: RunAttempt[] = []
   const nodeSteps: WorkConversationPlanStep[] = []
   let binding: HarnessBinding | null = null
@@ -503,45 +564,64 @@ export function TeamNodeInspector({
       node = found.node
       const { status } = found
       title = `${node.displayName} · ${node.projectCode}`
-      eyebrow = node.projectCode
+      eyebrow = '项目成员'
       tone = status.tone
       statusLabel = status.label
       detail = status.detail
       const steps = status.steps
       const projectBinding = bindingForProject(projection.bindings, node.projectId)
-      meta = `${node.projectName} · ${node.roleLabel}${projectBinding?.harness ? ` · harness ${projectBinding.harness}` : ''}`
+      meta = `${node.projectName} · ${node.roleLabel}`
       avatarText = targetInitials(node.displayName || node.projectCode)
       avatarClass = `ev-avatar--${statuses.indexOf(found) % 2 === 0 ? 'blue' : 'lilac'}`
-      ownerProjectId = node.projectId
       runs = sortedAttempts(attemptsForNode(node, projection.attempts, steps))
       nodeSteps.push(...steps)
       binding = projectBinding
     }
   } else if (nodeKey === 'contract') {
-    eyebrow = bridge.label
+    eyebrow = '项目协作'
     title = bridge.label || '协作分工'
     tone = bridge.tone
     statusLabel = bridge.status
-    detail = bridge.detail
+    detail = contracts.length ? '' : bridge.detail
     contracts = bridge.contracts
     meta = contracts.length ? `${contracts.length} 个跨项目契约` : '跨项目交接与协作边界'
     avatarText = '契'
   } else if (nodeKey === 'gate') {
-    eyebrow = '交付门禁'
+    eyebrow = '交付检查'
     title = '交付门禁'
     tone = gate.tone
     statusLabel = gate.label
-    detail = gate.detail
-    meta = gateBlockers.length
-      ? `${gateBlockers.length} 项门禁阻塞`
-      : projection.currentDelivery
-        ? `交付 v${projection.currentDelivery.revision} · 报告 #${projection.currentDelivery.reportSeq ?? '—'}`
-        : '等待交付修订'
+    detail = gateBlockers.length ? '' : gate.detail
+    meta = projection.currentDelivery
+      ? `交付 v${projection.currentDelivery.revision} · 报告 #${projection.currentDelivery.reportSeq ?? '—'}`
+      : '等待交付修订'
     avatarText = '门'
   }
 
+  const latestRun = runs[0]
+  const diffRun = runs.find((run) => changeEvidenceForAttempt(projection, run.id))
+  const openRun = (tab: 'diff' | 'trace', attempt?: RunAttempt) => {
+    if (!attempt) return
+    const target = {
+      conversationId: projection.conversation.id,
+      projectId: attempt.projectId,
+      attemptId: attempt.id,
+    }
+    if (tab === 'diff') requestDiffFocus(target)
+    else requestBenchFocus({ kind: 'trace', ...target })
+    onOpenTab(tab)
+  }
+
   return (
-    <section className="inspector ev-team-inspector" aria-label={`${title} 详情`}>
+    <section
+      className="inspector ev-team-inspector"
+      aria-label={`${title} 详情`}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return
+        event.preventDefault()
+        close()
+      }}
+    >
       <header className="ev-inspector-head">
         <div className="ev-inspector-title">
           <span className={`ev-avatar ${avatarClass}`} aria-hidden="true">
@@ -555,7 +635,8 @@ export function TeamNodeInspector({
         <button
           type="button"
           className="icon ev-inspector-close"
-          onClick={onClose}
+          ref={closeRef}
+          onClick={close}
           title="关闭详情"
           aria-label="关闭详情"
         >
@@ -568,7 +649,7 @@ export function TeamNodeInspector({
         <i className={`ev-status-dot is-${tone === 'error' ? 'error' : tone === 'ok' ? 'ok' : tone === 'warn' ? 'warn' : tone === 'active' ? 'active' : 'idle'}`} />
         {statusLabel}
       </span>
-      <p className="ev-inspector-desc">{detail}</p>
+      {detail ? <p className="ev-inspector-desc">{detail}</p> : null}
 
       {node ? (
         <div className="ev-inspector-facts">
@@ -578,9 +659,11 @@ export function TeamNodeInspector({
               <span className="ev-row ev-wrap">
                 <GitBranch size={13} aria-hidden="true" />
                 <code>{binding.branch || '—'}</code>
-                <ToneBadge tone={binding.state === 'active' ? 'ok' : 'warn'}>{binding.state}</ToneBadge>
-                <small className="ev-muted">{shortHash(binding.baseCommit)} → {shortHash(binding.headCommit)}</small>
+                <ToneBadge tone={binding.state === 'active' ? 'ok' : 'warn'}>
+                  {{ active: '使用中', retired: '已停用', incompatible: '不兼容', lost: '已失联' }[binding.state]}
+                </ToneBadge>
               </span>
+              <small className="ev-muted">{binding.harness} · {shortHash(binding.baseCommit)} → {shortHash(binding.headCommit)}</small>
             </div>
           ) : null}
           {nodeSteps.length > 0 ? (
@@ -664,13 +747,18 @@ export function TeamNodeInspector({
           <h3>执行记录</h3>
           <ul className="ev-inspector-runs">
             {runs.slice(0, 5).map((attempt) => {
-              const step = attemptStep(attempt, plan)
+              const runTitle = attemptTitle(attempt, projection)
               const running = attempt.outcome === 'pending' || activeIds.has(attempt.id)
               return (
                 <li key={attempt.id}>
-                  <button type="button" className="ev-result" onClick={() => onOpenTab('trace')}>
+                  <button
+                    type="button"
+                    className="ev-result"
+                    onClick={() => openRun('trace', attempt)}
+                    title={`查看 ${node?.projectCode} #${attempt.attemptNo} 执行轨迹 · ${runTitle}`}
+                  >
                     <span className="ev-mono">#{attempt.attemptNo}</span>
-                    <span className="ev-result-main">{step?.title || attemptKindLabel(attempt)}</span>
+                    <span className="ev-result-main">{runTitle}</span>
                     <ToneBadge tone={running ? 'active' : attemptOutcomeTone(attempt.outcome)}>
                       {running ? '运行中' : attemptOutcomeLabel(attempt.outcome)}
                     </ToneBadge>
@@ -714,15 +802,27 @@ export function TeamNodeInspector({
             查看检查
           </button>
         ) : null}
-        {ownerProjectId ? (
+        {node ? (
           <>
-            <button type="button" className="btn" onClick={() => onOpenTab('diff')}>
+            <button
+              type="button"
+              className="btn"
+              disabled={!diffRun}
+              title={diffRun ? `${node.projectCode} 最近有改动的执行记录 #${diffRun.attemptNo}` : '该项目暂无差异'}
+              onClick={() => openRun('diff', diffRun)}
+            >
               <GitCompare size={14} aria-hidden="true" />
-              查看 Diff
+              {diffRun ? `查看 Diff · #${diffRun.attemptNo}` : '暂无差异'}
             </button>
-            <button type="button" className="btn" onClick={() => onOpenTab('trace')}>
+            <button
+              type="button"
+              className="btn"
+              disabled={!latestRun}
+              title={latestRun ? `${node.projectCode} 最近的执行记录 #${latestRun.attemptNo}` : '该项目尚未执行'}
+              onClick={() => openRun('trace', latestRun)}
+            >
               <Activity size={14} aria-hidden="true" />
-              执行轨迹
+              {latestRun ? `执行轨迹 · #${latestRun.attemptNo}` : '尚未执行'}
             </button>
           </>
         ) : null}
@@ -768,11 +868,9 @@ function SwarmLens({ projection, nodes }: { projection: ConversationProjection; 
   }
 
   const laneOptions = Math.max(starts.length, 1)
-  const firstExtra = nodes[1]
-    ? sortedAttempts(attemptsForNode(nodes[1], projection.attempts, stepsForProject(projection.plan, nodes[1].projectId))).find(
-        (attempt) => attempt.startedAt,
-      )
-    : null
+  const firstExtra = nodes[1] && sortedAttempts(
+    attemptsForNode(nodes[1], usableAttempts, stepsForProject(projection.plan, nodes[1].projectId)),
+  ).at(-1)
   const dependencyStart = (() => {
     if (!firstExtra?.startedAt) return 2
     const startMs = new Date(firstExtra.startedAt).getTime()
@@ -790,7 +888,7 @@ function SwarmLens({ projection, nodes }: { projection: ConversationProjection; 
         aria-label="蜂群执行泳道"
       >
         <div className="mx-axis" role="presentation">
-          <span>执行成员</span>
+          <span>执行成员 · 按开始顺序</span>
           {starts.length > 0 ? (
             starts.map((startMs) => (
               <time key={startMs} dateTime={new Date(startMs).toISOString()}>
@@ -805,16 +903,9 @@ function SwarmLens({ projection, nodes }: { projection: ConversationProjection; 
         {nodes.map((node, index) => {
           const status = projectNodeStatus(node, projection, activeIds)
           const steps = status.steps
-          const nodeAttempts = sortedAttempts(attemptsForNode(node, projection.attempts, steps)).filter((attempt) => {
-            const time = attempt.startedAt ? new Date(attempt.startedAt).getTime() : NaN
-            return Number.isFinite(time)
-          })
+          const nodeAttempts = sortedAttempts(attemptsForNode(node, usableAttempts, steps)).toReversed()
           const ink = inkClass(index)
-          const laneStatus = projectNodeStatus(node, projection, activeIds)
-          const laneAttempts = sortedAttempts(attemptsForNode(node, projection.attempts, laneStatus.steps))
-          const laneLive =
-            laneStatus.tone === 'active' ||
-            laneAttempts.some((attempt) => attempt.outcome === 'pending' || activeIds.has(attempt.id))
+          const laneLive = status.tone === 'active'
           return (
             <Fragment key={node.key}>
               <div
@@ -838,7 +929,7 @@ function SwarmLens({ projection, nodes }: { projection: ConversationProjection; 
                     </strong>
                   </span>
                   <small className={`ev-tone-text--${status.tone}`}>{status.label}</small>
-                  <code title={status.detail}>{status.detail}</code>
+                  <span className="ev-owner-detail" title={status.detail}>{status.detail}</span>
                 </button>
 
                 {nodeAttempts.length > 0 ? (
@@ -855,12 +946,7 @@ function SwarmLens({ projection, nodes }: { projection: ConversationProjection; 
                       : attempt.outcome === 'failed'
                         ? 'mx-warn'
                         : 'mx-past'
-                    const step = attemptStep(attempt, projection.plan)
-                    const title =
-                      step?.title ||
-                      (attempt.outcome === 'pending' && !attemptIsReadOnly(attempt)
-                        ? '执行中'
-                        : attemptKindLabel(attempt))
+                    const title = attemptTitle(attempt, projection)
                     return (
                       <button
                         key={attempt.id}
@@ -869,23 +955,27 @@ function SwarmLens({ projection, nodes }: { projection: ConversationProjection; 
                         data-ink={ink}
                         data-live={running ? 'true' : undefined}
                         style={{ gridColumn: `${columnOf(startMs)} / span ${span}` }}
-                        title={`${node.projectCode} #${attempt.attemptNo} · ${attemptOutcomeLabel(attempt.outcome)}`}
+                        title={`${node.projectCode} #${attempt.attemptNo} · ${title} · ${attemptOutcomeLabel(attempt.outcome)} · ${formatDateTime(attempt.startedAt)}${attempt.endedAt ? ` → ${formatDateTime(attempt.endedAt)}` : ''}`}
                         onClick={() => {
+                          requestBenchFocus({
+                            kind: 'trace',
+                            conversationId: projection.conversation.id,
+                            projectId: node.projectId,
+                            attemptId: attempt.id,
+                          })
                           clearTeamSelection()
                           actions.setBenchTab('trace')
                         }}
                       >
                         <span>
-                          <code>#{attempt.attemptNo}</code> {title}
+                          <code>#{attempt.attemptNo}</code>
+                          <span className="ev-run-title">{title}</span>
                         </span>
                         <span>
                           {running ? '执行中' : attemptOutcomeLabel(attempt.outcome)}
                           <ChevronRight size={13} aria-hidden="true" />
                         </span>
-                        <small>
-                          {formatClock(attempt.startedAt)}
-                          {attempt.endedAt ? ` → ${formatClock(attempt.endedAt)}` : ''}
-                        </small>
+                        <small>{formatClock(attempt.startedAt)} · {attemptDuration(attempt)}</small>
                       </button>
                     )
                   })
@@ -950,7 +1040,7 @@ function CommunicationLens({
 }) {
   const items = [...(projection.items ?? [])]
     .filter((item) => (item.body ?? '').trim().length > 0)
-    .reverse()
+    .toReversed()
     .slice(0, 80)
   const deliveryDecisions = sortedDeliveryDecisions(projection)
 
@@ -978,7 +1068,7 @@ function CommunicationLens({
                       <strong>{authorLabel(item.authorRef, projection.members)}</strong>
                       <ToneBadge tone={itemKindTone(item.kind)}>{itemKindLabel(item.kind)}</ToneBadge>
                       {code ? <ProjectChip code={code} /> : null}
-                      <time className="ev-muted">{formatDateTime(item.createdAt)}</time>
+                      <LocalTime value={item.createdAt} />
                     </div>
                     <p>{item.body}</p>
                   </div>
@@ -1012,7 +1102,7 @@ function CommunicationLens({
                     {decisionActionLabel(decision.action)}
                   </ToneBadge>
                   {decision.stepId ? <code className="ev-muted">{shortId(decision.stepId, 12)}</code> : null}
-                  <time className="ev-muted">{formatDateTime(decision.createdAt)}</time>
+                  <LocalTime value={decision.createdAt} />
                 </div>
                 <p>{decision.reason || '（无说明）'}</p>
                 <small className="ev-muted">
@@ -1188,7 +1278,7 @@ function ListLens({
                 (entry) => entry.id === attempt.memberId || entry.projectId === attempt.projectId,
               )
               const code = member?.projectCode || lookup.codeOf?.(attempt.projectId) || shortId(attempt.projectId, 6)
-              const step = attemptStep(attempt, projection.plan)
+              const title = attemptTitle(attempt, projection)
               const running = attempt.outcome === 'pending' || activeIds.has(attempt.id)
               return (
                 <li key={attempt.id} className="ev-attempt-row">
@@ -1198,11 +1288,11 @@ function ListLens({
                     <ToneBadge tone={running ? 'active' : attemptOutcomeTone(attempt.outcome)}>
                       {running ? '运行中' : attemptOutcomeLabel(attempt.outcome)}
                     </ToneBadge>
-                    <span className="ev-attempt-step ellipsis">{step?.title || attemptKindLabel(attempt)}</span>
+                    <span className="ev-attempt-step ellipsis" title={title}>{title}</span>
                   </div>
                   <div className="ev-attempt-meta">
                     <span>{member ? `${member.displayName} · ${member.roleLabel}` : '未分配成员'}</span>
-                    <span>harness {attempt.harness || '—'}</span>
+                    <span>执行器 {attempt.harness || '—'}</span>
                     <span>
                       {formatDateTime(attempt.startedAt) || '—'}
                       {attempt.endedAt ? ` → ${formatDateTime(attempt.endedAt)}` : ''}
@@ -1585,8 +1675,13 @@ function TeamSummary({
         </button>
       </div>
       <div className="team-brief">
-        <span className="ellipsis">{topic}</span>
-        <small>{brief || '尚无成员分工。'}</small>
+        <span title={topic}>{topic}</span>
+        {brief ? (
+          <details>
+            <summary><ChevronRight size={12} aria-hidden="true" />成员分工 · {members.length}</summary>
+            <small>{brief}</small>
+          </details>
+        ) : null}
       </div>
     </section>
   )

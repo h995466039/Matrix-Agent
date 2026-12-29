@@ -1001,35 +1001,29 @@ async function selectModelThroughUi(page, modelInfo) {
   assert.notEqual(await badge.getAttribute('data-source'), 'demo', 'selected model must not be demo')
   const badgeText = (await badge.innerText()).trim()
   assert.ok(!/演示|demo|fixture/i.test(badgeText), `selected model badge shows demo: ${badgeText}`)
-  assert.equal(await page.locator('.conv-source-banner[data-source="demo"]').count(), 0)
-  const realBanner = page
-    .locator(
-      '.conv-source-banner--real, .conv-source-banner[data-source="real"], .conv-source-banner[data-source="opencode-go"]',
-    )
-    .first()
-  await realBanner.waitFor({ state: 'visible' })
-  const bannerSource = await realBanner.getAttribute('data-source')
-  assert.ok(
-    bannerSource === 'opencode-go' || bannerSource === 'real',
-    `unexpected real model source banner: ${bannerSource}`,
+  assert.equal(
+    await page.locator('.conv-source-banner:not(.conv-source-banner--unavailable)').count(),
+    0,
+    'normal model source should live in the selector, not a second banner',
   )
-  const bannerText = (await realBanner.innerText()).trim()
-  assert.ok(/来源/.test(bannerText), `real source banner missing source text: ${bannerText}`)
+  const badgeTitle = (await badge.getAttribute('title')) ?? ''
+  const recipientTitle = (await recipient.getAttribute('title')) ?? ''
+  const sourceText = `${badgeText} ${badgeTitle} ${recipientTitle}`
   const providerName = modelInfo.catalogModel?.provider ?? ''
   if (providerName) {
     assert.ok(
-      textMentionsProvider(bannerText, providerName) || textMentionsProvider(badgeText, providerName),
-      `real model UI should show provider ${providerName}; banner=${bannerText}, badge=${badgeText}`,
+      textMentionsProvider(sourceText, providerName),
+      `real model UI should show provider ${providerName}; source=${sourceText}`,
     )
   }
   assert.ok(
-    /opencode/i.test(`${bannerText} ${badgeText}`) ||
+    /opencode/i.test(sourceText) ||
       /opencode/i.test(
         `${modelInfo.catalogModel?.provider ?? ''} ${modelInfo.catalogModel?.providerId ?? ''} ${modelInfo.target.bio ?? ''}`,
       ),
-    `selected model UI should identify OpenCode Go; banner=${bannerText}, badge=${badgeText}`,
+    `selected model UI should identify OpenCode Go; source=${sourceText}`,
   )
-  return { badgeText, bannerText }
+  return { badgeText, sourceText }
 }
 
 async function assertComposerUsesDirectOpenCodeGo(page, where) {
@@ -1075,30 +1069,30 @@ async function assertComposerUsesDirectOpenCodeGo(page, where) {
     `${where}: composer source badge must identify OpenCode Go: ${badgeText}`,
   )
   assert.equal(
-    await page.locator('.conv-source-banner[data-source="demo"]').count(),
+    await page.locator('.conv-source-banner:not(.conv-source-banner--unavailable)').count(),
     0,
-    `${where}: demo source banner must not appear in the composer`,
+    `${where}: normal model source must not repeat as a banner`,
   )
-  const banner = page.locator('.conv-source-banner[data-source="opencode-go"]').first()
-  await banner.waitFor({ state: 'visible' })
-  const bannerText = (await banner.innerText()).trim()
+  const badgeTitle = (await badge.getAttribute('title')) ?? ''
+  const recipientTitle = (await recipient.getAttribute('title')) ?? ''
+  const sourceText = `${badgeText} ${badgeTitle} ${recipientTitle}`
   assert.ok(
-    textMentionsProvider(bannerText, 'OpenCode Go'),
-    `${where}: composer source banner must identify OpenCode Go: ${bannerText}`,
-  )
-  assert.ok(
-    bannerText.includes(MODEL_NAME),
-    `${where}: composer source banner must show ${MODEL_NAME}: ${bannerText}`,
+    textMentionsProvider(sourceText, 'OpenCode Go'),
+    `${where}: composer source controls must identify OpenCode Go: ${sourceText}`,
   )
   assert.ok(
-    /发往云端|已明确选择/.test(bannerText),
-    `${where}: composer source banner should show the direct cloud model selection: ${bannerText}`,
+    `${ariaLabel} ${sourceText}`.includes(MODEL_NAME),
+    `${where}: composer source controls must show ${MODEL_NAME}: ${ariaLabel} / ${sourceText}`,
   )
   assert.ok(
-    !/演示模式|演示模型|本地离线演示|本地演示/i.test(bannerText),
-    `${where}: composer source banner must not be demo: ${bannerText}`,
+    /云端生成|本机登录/.test(sourceText),
+    `${where}: composer source controls should show the direct cloud model selection: ${sourceText}`,
   )
-  return { recipientText, badgeText, bannerText }
+  assert.ok(
+    !/演示模式|演示模型|本地离线演示|本地演示/i.test(sourceText),
+    `${where}: composer source controls must not be demo: ${sourceText}`,
+  )
+  return { recipientText, badgeText, sourceText }
 }
 
 async function waitForTurnCompleted(api, page, conversationId, previousGenerationId, label) {
@@ -1201,7 +1195,9 @@ async function assertUiShowsBothTurns(page, q1, q2, expectedIntegers, modelInfo)
       providerName,
       { timeout: 15_000 },
     )
-    const sourceTexts = await replySources.allInnerTexts()
+    const sourceTexts = await replySources.evaluateAll((nodes) =>
+      nodes.map((node) => `${node.textContent ?? ''} ${node.getAttribute('title') ?? ''}`),
+    )
     assert.ok(
       sourceTexts.some((text) => textMentionsProvider(text, providerName)),
       `reply source badges should include provider ${providerName}: ${sourceTexts.join(' | ')}`,

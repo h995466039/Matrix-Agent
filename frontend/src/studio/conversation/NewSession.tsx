@@ -69,6 +69,7 @@ export default function NewSession({ tabKey }: NewSessionProps) {
   const appliedStarterText =
     appliedStarter &&
     appliedStarter.tabKey === tabKey &&
+    draft?.body?.split('\n').at(-1) === appliedStarter.text &&
     starters.some((starter) => starter.text === appliedStarter.text)
       ? appliedStarter.text
       : null
@@ -85,6 +86,10 @@ export default function NewSession({ tabKey }: NewSessionProps) {
   }
 
   const applyStarter = (starter: StarterPrompt) => {
+    if (starter.text === appliedStarterText) {
+      composerRef.current?.focus()
+      return
+    }
     composerRef.current?.prefill(starter.text)
     setAppliedStarter({ tabKey, text: starter.text })
   }
@@ -96,10 +101,10 @@ export default function NewSession({ tabKey }: NewSessionProps) {
       </div>
       <div className="brand-art">
         <span aria-hidden="true">
-          <MessageCircle size={17} />
+          <MessageCircle size={21} />
         </span>
         <h1>从哪里开始？</h1>
-        <p className="brand-sub">随心输入，@ 引用文件，/ 使用命令</p>
+        <p className="brand-sub">输入任务，按 <kbd>@</kbd> 引用文件，按 <kbd>/</kbd> 使用命令</p>
       </div>
 
       <Composer
@@ -158,7 +163,7 @@ export default function NewSession({ tabKey }: NewSessionProps) {
                 title={`填入输入框：${starter.text}`}
                 onClick={() => applyStarter(starter)}
               >
-                <Sparkles size={12} aria-hidden="true" />
+                {applied ? <Check size={14} aria-hidden="true" /> : <Sparkles size={14} aria-hidden="true" />}
                 <span>{starter.text}</span>
               </button>
             )

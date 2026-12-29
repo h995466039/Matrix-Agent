@@ -361,24 +361,20 @@
   -webkit-overflow-scrolling: touch;
 }
 
-.conv-rt .conv-code-body.is-collapsed pre.conv-code-block {
-  max-height: 19.5rem;
-  overflow-y: hidden;
+.conv-rt pre.conv-code-block > code {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+  overflow: clip;
+  font: inherit;
 }
 
-.conv-rt .conv-code-fade {
-  position: absolute;
-  right: 1px;
-  bottom: 1px;
-  left: 1px;
-  height: 3.4rem;
-  border-radius: 0 0 7px 7px;
-  pointer-events: none;
-  background: linear-gradient(
-    to bottom,
-    transparent,
-    light-dark(#f3f5f8, #101317) 88%
-  );
+.conv-search-active .conv-rt pre.conv-code-block > code {
+  max-height: none !important;
+}
+
+.conv-search-active .conv-rt .conv-code-toggle {
+  display: none;
 }
 
 .conv-rt .conv-code-toggle {
@@ -389,9 +385,9 @@
   padding: 3px 8px;
   border: 1px solid var(--line);
   border-radius: 6px;
-  background: light-dark(#ffffff, #14181c);
-  color: var(--muted);
-  font-size: 11.5px;
+  background: var(--base);
+  color: var(--text);
+  font-size: 12px;
   line-height: 1.5;
   white-space: nowrap;
   cursor: pointer;

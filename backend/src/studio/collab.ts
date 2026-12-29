@@ -1003,7 +1003,8 @@ export class CollabService {
     const unreadRow = this.db
       .prepare(
         `SELECT COUNT(*) AS count FROM studio_collab_messages
-         WHERE run_id = ? AND state IN ('delivered','queued') AND from_kind != 'operator'`,
+         WHERE run_id = ? AND state IN ('delivered','queued')
+           AND from_kind != 'operator' AND read_at IS NULL`,
       )
       .get(runId) as any
     const pendingRow = this.db

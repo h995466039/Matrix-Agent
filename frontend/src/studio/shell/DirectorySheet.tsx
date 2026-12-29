@@ -28,7 +28,7 @@ import type {
   WorkConversationListItem,
 } from '../../types'
 import { reveal } from './motion'
-import { firstLine } from './utils'
+import { draftTitle, firstLine } from './utils'
 import { conversationMatchesTarget } from '../conversation/targetIdentity'
 
 export type NavDirectoryRequest =
@@ -259,8 +259,8 @@ export default function DirectorySheet({ request, onClose, onAddProject }: Direc
       const projectNames = draft.projectIds
         .map((id) => projects.find((entry) => entry.id === id)?.name || '')
         .filter(Boolean)
-      const title = firstLine(draft.body) || '新会话'
-      const detail = [target?.name, projectNames.join(' + '), '草稿'].filter(Boolean).join(' · ')
+      const title = draftTitle(tab, draft, tabs)
+      const detail = [target?.name, projectNames.join(' + ')].filter(Boolean).join(' · ')
       rows.push({
         key: `draft:${tab}`,
         title,
@@ -357,19 +357,19 @@ export default function DirectorySheet({ request, onClose, onAddProject }: Direc
       firstColon >= 0 && lastColon > firstColon
         ? view.targetKey.slice(firstColon + 1, lastColon)
         : ''
-    for (const tab of tabs) {
+    for (const tab of tabs.toReversed()) {
       if (!isDraftKey(tab)) continue
       const draft = drafts[tab]
       if (!draft || draft.targetKey !== view.targetKey) continue
-      const title = firstLine(draft.body) || '新会话'
+      const title = draftTitle(tab, draft, tabs)
       const projectNames = draft.projectIds
         .map((id) => projects.find((entry) => entry.id === id)?.name || '')
         .filter(Boolean)
       rows.push({
         key: `draft:${tab}`,
         title,
-        detail: [projectNames.join(' + '), '草稿'].filter(Boolean).join(' · '),
-        tail: tab === activeTab ? '当前' : '草稿',
+        detail: projectNames.join(' + '),
+        tail: '草稿',
         mark: <PenLine size={16} aria-hidden="true" />,
         current: tab === activeTab,
         run: () => actions.setActiveTab(tab),
@@ -429,7 +429,7 @@ export default function DirectorySheet({ request, onClose, onAddProject }: Direc
   }, [view, project])
 
   const placeholder = useMemo(() => {
-    if (view.kind === 'projects') return '搜索项目名称、code 或路径'
+    if (view.kind === 'projects') return '搜索项目名、代号或路径'
     if (view.kind === 'chats') return '搜索会话或目标'
     if (view.kind === 'bots') return '搜索 Bot 名称或描述'
     return '搜索该 Bot 的会话'
@@ -570,7 +570,6 @@ export default function DirectorySheet({ request, onClose, onAddProject }: Direc
             <p className="pp-empty">{botTargets.length === 0 ? '还没有配置 Bot' : '没有匹配的 Bot'}</p>
           ) : (
             <section aria-label="全部 Bots">
-              <h3>全部 Bots</h3>
               {botRows.map((row) => (
                 <button
                   key={row.key}
@@ -600,7 +599,6 @@ export default function DirectorySheet({ request, onClose, onAddProject }: Direc
             <p className="pp-empty">{projects.length === 0 ? '还没有项目' : '没有匹配的项目'}</p>
           ) : (
             <section aria-label="全部项目">
-              <h3>全部项目</h3>
               {projectRows.map((row) => {
                 const selected = activeProjectFilter === row.project.code
                 return (
@@ -652,20 +650,19 @@ export default function DirectorySheet({ request, onClose, onAddProject }: Direc
             <p className="pp-empty">{query.trim() ? '没有匹配的会话' : '这个范围内还没有会话'}</p>
           ) : (
             <section aria-label={title}>
-              <h3>{title}</h3>
               {chatRows.map((row) => (
                 <button
                   key={row.key}
                   type="button"
                   className="modal-row"
                   aria-current={row.current || undefined}
-                  title={`${row.title} · ${row.detail}${row.tail ? ` · ${row.tail}` : ''}`}
+                  title={[row.title, row.detail, row.tail].filter(Boolean).join(' · ')}
                   onClick={() => openConversation(row.run)}
                 >
                   {row.mark}
                   <span className="stack flex">
                     <b className="ellipsis">{row.title}</b>
-                    <small className="ellipsis">{row.detail}</small>
+                    {row.detail ? <small className="ellipsis">{row.detail}</small> : null}
                   </span>
                   {row.tail ? <span className="tail">{row.tail}</span> : null}
                 </button>
@@ -679,20 +676,19 @@ export default function DirectorySheet({ request, onClose, onAddProject }: Direc
             <p className="pp-empty">{query.trim() ? '没有匹配的会话' : '这个 Bot 还没有会话'}</p>
           ) : (
             <section aria-label={title}>
-              <h3>{title}</h3>
               {threadRows.map((row) => (
                 <button
                   key={row.key}
                   type="button"
                   className="modal-row"
                   aria-current={row.current || undefined}
-                  title={`${row.title} · ${row.detail}`}
+                  title={[row.title, row.detail].filter(Boolean).join(' · ')}
                   onClick={() => openConversation(row.run)}
                 >
                   {row.mark}
                   <span className="stack flex">
                     <b className="ellipsis">{row.title}</b>
-                    <small className="ellipsis">{row.detail}</small>
+                    {row.detail ? <small className="ellipsis">{row.detail}</small> : null}
                   </span>
                   <span className="tail">{row.tail}</span>
                 </button>

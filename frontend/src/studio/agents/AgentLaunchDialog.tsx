@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Bot, Loader2, Play, RefreshCw } from 'lucide-react'
 import { studioErrorText } from '../apiCore'
 import { useStudio, useStudioActions } from '../store'
@@ -52,7 +52,12 @@ export default function AgentLaunchDialog({ initialAgentId, onClose, onLaunched 
   const [title, setTitle] = useState('')
   const [prompt, setPrompt] = useState('')
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [targetError, setTargetError] = useState<string | null>(null)
+  const [worktreeError, setWorktreeError] = useState<string | null>(null)
+  const [submitError, setSubmitError] = useState<string | null>(null)
+  const agentSelectRef = useRef<HTMLSelectElement>(null)
+  const projectSelectRef = useRef<HTMLSelectElement>(null)
+  const worktreePathRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -151,34 +156,41 @@ export default function AgentLaunchDialog({ initialAgentId, onClose, onLaunched 
     Boolean(selectedRuntime) &&
     Boolean(selectedRuntime?.installed) &&
     Boolean(selectedRuntime?.enabled) &&
-    modeSupported &&
-    (Boolean(spaceId) || Boolean(projectId))
+    modeSupported
 
   const submit = async (event?: FormEvent) => {
     event?.preventDefault()
     if (busy) return
+    setTargetError(null)
+    setWorktreeError(null)
+    setSubmitError(null)
     if (!selectedRuntime) {
-      setError('请选择 Agent 运行时。')
+      setSubmitError('请选择 Agent 运行时。')
+      agentSelectRef.current?.focus()
       return
     }
     if (!status?.available) {
-      setError(status?.detail || '所选 Agent 当前不可用，请先安装/启用后重新探测。')
+      setSubmitError(status?.detail || '所选 Agent 当前不可用，请先安装/启用后重新探测。')
+      agentSelectRef.current?.focus()
       return
     }
     if (!spaceId && !projectId) {
-      setError('至少需要选择工作区（spaceId）或项目（projectId）之一。')
+      setTargetError('至少需要选择工作区（spaceId）或项目（projectId）之一。')
+      projectSelectRef.current?.focus()
       return
     }
     if (spaceId && dedicatedWorktree && !projectId) {
-      setError('在当前工作区创建独立工作树需要选择项目（projectId）。')
+      setTargetError('在当前工作区创建独立工作树需要选择项目（projectId）。')
+      projectSelectRef.current?.focus()
       return
     }
     if (!dedicatedWorktree && spaceId && worktreePath.trim() && !/^([a-zA-Z]:[\\/]|\/)/.test(worktreePath.trim())) {
-      setError('工作树路径必须是绝对路径。')
+      setWorktreeError('工作树路径必须是绝对路径。')
+      worktreePathRef.current?.focus()
       return
     }
     setBusy(true)
-    setError(null)
+    setSubmitError(null)
     try {
       const session = await agentStore.launch({
         agentId,
@@ -215,7 +227,7 @@ export default function AgentLaunchDialog({ initialAgentId, onClose, onLaunched 
       onLaunched(session)
       onClose()
     } catch (caught) {
-      setError(studioErrorText(caught))
+      setSubmitError(studioErrorText(caught))
     } finally {
       setBusy(false)
     }
@@ -249,13 +261,25 @@ export default function AgentLaunchDialog({ initialAgentId, onClose, onLaunched 
         </>
       }
     >
-      <form id="cf-agent-launch-form" className="cf-form" onSubmit={(event) => void submit(event)}>
+      <form
+        id="cf-agent-launch-form"
+        className="cf-form"
+        noValidate
+        onSubmit={(event) => void submit(event)}
+      >
         <div className="cf-form-grid">
-          <CfField label="Agent 运行时">
+          <CfField label="Agent 运行时" htmlFor="cf-agent-launch-runtime">
             <select
+              id="cf-agent-launch-runtime"
+              ref={agentSelectRef}
               className="cf-select"
               value={agentId}
-              onChange={(event) => setAgentId(event.target.value)}
+              onChange={(event) => {
+                setAgentId(event.target.value)
+                setTargetError(null)
+                setWorktreeError(null)
+                setSubmitError(null)
+              }}
               disabled={busy || store.runtimesLoading}
             >
               {store.runtimes.length === 0 ? <option value="">（暂无探测结果）</option> : null}
@@ -267,11 +291,17 @@ export default function AgentLaunchDialog({ initialAgentId, onClose, onLaunched 
               ))}
             </select>
           </CfField>
-          <CfField label="运行形态">
+          <CfField label="运行形态" htmlFor="cf-agent-launch-mode">
             <select
+              id="cf-agent-launch-mode"
               className="cf-select"
               value={mode}
-              onChange={(event) => setMode(event.target.value === 'terminal' ? 'terminal' : 'chat')}
+              onChange={(event) => {
+                setMode(event.target.value === 'terminal' ? 'terminal' : 'chat')
+                setTargetError(null)
+                setWorktreeError(null)
+                setSubmitError(null)
+              }}
               disabled={busy}
             >
               <option value="chat">Chat（结构化或 PTY-backed 聊天）</option>
@@ -333,14 +363,22 @@ export default function AgentLaunchDialog({ initialAgentId, onClose, onLaunched 
         {store.runtimesError ? <CfError message={`加载 Agent 目录失败：${store.runtimesError}`} /> : null}
 
         <div className="cf-form-grid">
-          <CfField label="工作区（可选）" hint="选择工作区后可为该 Agent 创建独立受控工作树。">
+          <CfField
+            label="工作区（可选）"
+            htmlFor="cf-agent-launch-space"
+            hint="选择工作区后可为该 Agent 创建独立受控工作树。"
+          >
             <select
+              id="cf-agent-launch-space"
               className="cf-select"
               value={spaceId}
               onChange={(event) => {
                 const next = event.target.value
                 setSpaceId(next)
                 setProjectId('')
+                setTargetError(null)
+                setWorktreeError(null)
+                setSubmitError(null)
               }}
               disabled={busy}
             >
@@ -352,12 +390,26 @@ export default function AgentLaunchDialog({ initialAgentId, onClose, onLaunched 
               ))}
             </select>
           </CfField>
-          <CfField label="项目（工作区模式下必选，否则必选其一）">
+          <CfField
+            label="项目（工作区模式下必选，否则必选其一）"
+            htmlFor="cf-agent-launch-project"
+            error={targetError}
+            errorId="cf-agent-launch-project-error"
+          >
             <select
+              id="cf-agent-launch-project"
+              ref={projectSelectRef}
               className="cf-select"
               value={projectId}
-              onChange={(event) => setProjectId(event.target.value)}
+              onChange={(event) => {
+                setProjectId(event.target.value)
+                setTargetError(null)
+                setWorktreeError(null)
+                setSubmitError(null)
+              }}
               disabled={busy}
+              aria-invalid={Boolean(targetError)}
+              aria-describedby="cf-agent-launch-project-error"
             >
               <option value="">请选择项目</option>
               {projectOptions.map((project) => (
@@ -376,7 +428,12 @@ export default function AgentLaunchDialog({ initialAgentId, onClose, onLaunched 
                 <input
                   type="checkbox"
                   checked={dedicatedWorktree}
-                  onChange={(event) => setDedicatedWorktree(event.target.checked)}
+                  onChange={(event) => {
+                    setDedicatedWorktree(event.target.checked)
+                    setTargetError(null)
+                    setWorktreeError(null)
+                    setSubmitError(null)
+                  }}
                   disabled={busy}
                 />
                 为该 Agent 创建独立工作树（dedicatedWorktree，默认推荐；共享工作树可能冲突）
@@ -408,13 +465,26 @@ export default function AgentLaunchDialog({ initialAgentId, onClose, onLaunched 
                 label="复用工作树路径（可选，绝对路径）"
                 hint="必须位于项目根或工作区受控 worktree 内，否则返回 403 PATH_NOT_ALLOWED。"
                 className="cf-span-2"
+                htmlFor="cf-agent-launch-worktree-path"
+                error={worktreeError ?? undefined}
+                errorId="cf-agent-launch-worktree-path-error"
               >
                 <input
+                  id="cf-agent-launch-worktree-path"
+                  ref={worktreePathRef}
                   className="cf-input cf-mono"
                   value={worktreePath}
-                  onChange={(event) => setWorktreePath(event.target.value)}
+                  onChange={(event) => {
+                    setWorktreePath(event.target.value)
+                    setWorktreeError(null)
+                    setSubmitError(null)
+                  }}
                   placeholder="留空使用工作区成员默认工作树/项目根目录"
                   disabled={busy}
+                  aria-invalid={Boolean(worktreeError)}
+                  aria-describedby={
+                    worktreeError ? 'cf-agent-launch-worktree-path-error' : undefined
+                  }
                 />
               </CfField>
             )}
@@ -423,13 +493,26 @@ export default function AgentLaunchDialog({ initialAgentId, onClose, onLaunched 
           <CfField
             label="工作树路径（可选，绝对路径）"
             hint="不选择工作区时，留空将使用项目根目录或其受控 worktree。"
+            htmlFor="cf-agent-launch-worktree-path"
+            error={worktreeError ?? undefined}
+            errorId="cf-agent-launch-worktree-path-error"
           >
             <input
+              id="cf-agent-launch-worktree-path"
+              ref={worktreePathRef}
               className="cf-input cf-mono"
               value={worktreePath}
-              onChange={(event) => setWorktreePath(event.target.value)}
+              onChange={(event) => {
+                setWorktreePath(event.target.value)
+                setWorktreeError(null)
+                setSubmitError(null)
+              }}
               placeholder="/abs/path/to/repo"
               disabled={busy}
+              aria-invalid={Boolean(worktreeError)}
+              aria-describedby={
+                worktreeError ? 'cf-agent-launch-worktree-path-error' : undefined
+              }
             />
           </CfField>
         )}
@@ -506,7 +589,9 @@ export default function AgentLaunchDialog({ initialAgentId, onClose, onLaunched 
             disabled={busy}
           />
         </CfField>
-        <CfError message={error} />
+        <div className="cf-form-feedback">
+          <CfError message={submitError} />
+        </div>
       </form>
     </ModalDialog>
   )

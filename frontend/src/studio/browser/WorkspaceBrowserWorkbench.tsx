@@ -174,6 +174,7 @@ export default function WorkspaceBrowserWorkbench({
   const [panelTab, setPanelTab] = useState<PanelTab>('snapshot')
   const [confirmClose, setConfirmClose] = useState(false)
   const [keepProfileOnClose, setKeepProfileOnClose] = useState(true)
+  const [closeError, setCloseError] = useState<string | null>(null)
 
   const [frameUrl, setFrameUrl] = useState<string | null>(null)
   const [frameLoading, setFrameLoading] = useState(false)
@@ -249,6 +250,10 @@ export default function WorkspaceBrowserWorkbench({
   const snapshotSeqRef = useRef(0)
   const errorSeqRef = useRef(0)
   const frameImgRef = useRef<HTMLImageElement | null>(null)
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null)
+  const closeConfirmRef = useRef<HTMLDivElement | null>(null)
+  const closeRetryRef = useRef<HTMLButtonElement | null>(null)
+  const confirmCloseRef = useRef(false)
   const clickTimerRef = useRef<number | null>(null)
   const wheelTimerRef = useRef<number | null>(null)
   const wheelAccumRef = useRef({ dx: 0, dy: 0, x: 0, y: 0, has: false })
@@ -320,8 +325,25 @@ export default function WorkspaceBrowserWorkbench({
     if (!mountedRef.current) return
     setSession(view)
     if (!addressFocusedRef.current) setAddress(view.url || 'about:blank')
-    if (view.profile.persistent) setKeepProfileOnClose(view.profile.keepOnClose)
+    // Once the close confirmation is open, its retention choice belongs to
+    // this pending close. Background polling must not overwrite it.
+    if (view.profile.persistent && !confirmCloseRef.current) {
+      setKeepProfileOnClose(view.profile.keepOnClose)
+    }
   }, [])
+
+  useEffect(() => {
+    if (!confirmClose) return
+    const target =
+      closeConfirmRef.current?.querySelector<HTMLElement>(
+        'input[type="checkbox"], button:not(:disabled)',
+      ) ?? null
+    if (target && !closeError) target.focus({ preventScroll: true })
+  }, [confirmClose, closeError])
+
+  useEffect(() => {
+    if (closeError) closeRetryRef.current?.focus({ preventScroll: true })
+  }, [closeError])
 
   const updateStreamState = useCallback((next: StreamState) => {
     streamStateRef.current = next
@@ -1246,6 +1268,7 @@ export default function WorkspaceBrowserWorkbench({
       setBusyAction('关闭浏览器')
       setTopError(null)
       setNotice(null)
+      setCloseError(null)
     }
     try {
       const result = await workspaceBrowserApi.close(
@@ -1254,17 +1277,43 @@ export default function WorkspaceBrowserWorkbench({
       )
       if (!mountedRef.current) return
       applyView(result.browser)
+      confirmCloseRef.current = false
       setConfirmClose(false)
+      setCloseError(null)
       setConfirmClearProfile(false)
-      setNotice('浏览器会话已关闭。')
+      setNotice(
+        current.profile.persistent
+          ? keepProfileOnClose
+            ? '浏览器会话已结束 · Profile 数据已保留'
+            : '浏览器会话已结束 · Profile 数据已清除'
+          : '浏览器会话已结束 · 临时 Profile 已清理',
+      )
       void loadActivityRef.current()
       onClosed?.()
     } catch (caught) {
-      reportError(caught, '关闭浏览器失败')
+      const message = reportError(caught, '关闭浏览器失败')
+      if (mountedRef.current) setCloseError(message)
     } finally {
       busyRef.current = false
       if (mountedRef.current) setBusyAction(null)
     }
+  }
+
+  const openCloseConfirm = () => {
+    const current = sessionRef.current
+    if (!current || current.state !== 'open' || busyRef.current) return
+    confirmCloseRef.current = true
+    setKeepProfileOnClose(current.profile.persistent ? current.profile.keepOnClose : true)
+    setCloseError(null)
+    setTopError(null)
+    setConfirmClose(true)
+  }
+
+  const cancelCloseConfirm = () => {
+    confirmCloseRef.current = false
+    setConfirmClose(false)
+    setCloseError(null)
+    window.requestAnimationFrame(() => closeButtonRef.current?.focus({ preventScroll: true }))
   }
 
   const handleRefreshAll = () => {
@@ -1621,10 +1670,13 @@ export default function WorkspaceBrowserWorkbench({
               刷新
             </button>
             <button
+              ref={closeButtonRef}
               type="button"
               className="wbw-btn wbw-btn--danger"
-              onClick={() => setConfirmClose(true)}
+              onClick={openCloseConfirm}
               disabled={actionBlocked}
+              aria-expanded={confirmClose}
+              aria-controls="wbw-close-confirm"
             >
               <Power size={13} aria-hidden="true" />
               关闭浏览器
@@ -1633,33 +1685,70 @@ export default function WorkspaceBrowserWorkbench({
         </div>
 
         {confirmClose ? (
-          <div className="wbw-confirm" role="group" aria-label="确认关闭浏览器">
-            <span>确认关闭此浏览器会话？所有标签页将结束。</span>
+          <div
+            ref={closeConfirmRef}
+            id="wbw-close-confirm"
+            className="wbw-confirm"
+            role="group"
+            aria-labelledby="wbw-close-confirm-title"
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && !busy) {
+                event.preventDefault()
+                event.stopPropagation()
+                cancelCloseConfirm()
+              }
+            }}
+          >
+            <strong id="wbw-close-confirm-title" className="wbw-confirm__title">
+              将结束当前浏览器的 {session.tabs.length} 个标签页
+            </strong>
             {session.profile.persistent ? (
-              <label className="wbw-check">
-                <input
-                  type="checkbox"
-                  checked={keepProfileOnClose}
-                  onChange={(event) => setKeepProfileOnClose(event.target.checked)}
-                  disabled={busy}
-                />
-                关闭时保留 Profile 数据（keepProfile）
-              </label>
+              <>
+                <span className="wbw-confirm__data">
+                  Profile · {profileLabel}
+                </span>
+                <label className="wbw-check wbw-confirm__check">
+                  <input
+                    type="checkbox"
+                    checked={keepProfileOnClose}
+                    onChange={(event) => setKeepProfileOnClose(event.target.checked)}
+                    disabled={busy}
+                  />
+                  保留此 Profile 的 Cookies、localStorage 与登录状态
+                </label>
+              </>
+            ) : (
+              <span className="wbw-confirm__data">临时 Profile 会随会话结束一起清理。</span>
+            )}
+            {closeError ? (
+              <div className="wbw-confirm__error" role="alert">
+                <CircleAlert size={14} aria-hidden="true" />
+                <span>{closeError}</span>
+              </div>
             ) : null}
-            <div className="wbw-row-wrap">
+            <div className="wbw-confirm__actions">
               <button
+                ref={closeRetryRef}
                 type="button"
                 className="wbw-btn wbw-btn--danger"
                 onClick={() => void handleCloseBrowser()}
                 disabled={busy}
               >
                 {busy ? <LoaderCircle size={13} className="wbw-spin" aria-hidden="true" /> : null}
-                确认关闭
+                {busy
+                  ? '正在结束…'
+                  : closeError
+                    ? '重试关闭'
+                    : session.profile.persistent
+                      ? keepProfileOnClose
+                        ? '结束并保留'
+                        : '结束并清除'
+                      : '结束会话'}
               </button>
               <button
                 type="button"
                 className="wbw-btn"
-                onClick={() => setConfirmClose(false)}
+                onClick={cancelCloseConfirm}
                 disabled={busy}
               >
                 取消

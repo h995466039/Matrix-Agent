@@ -7,8 +7,26 @@ import type {
 } from '../../types'
 import { isDraftKey, type DraftState } from '../types'
 import { cleanTitle } from '../titleText'
+import { restoredConversationTurn } from '../conversation/targetPolicy'
 
 export { cleanTitle }
+
+export function preserveComposerFocus(event: { preventDefault: () => void }) {
+  if (document.activeElement?.matches('.conv-compose textarea')) event.preventDefault()
+}
+
+// Native dialog.close() restores focus, but WebView can reset a textarea caret to zero.
+export function rememberTextSelection() {
+  const field = document.activeElement
+  if (!(field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement)) return
+  const { selectionStart, selectionEnd, selectionDirection, value } = field
+  if (selectionStart === null || selectionEnd === null) return
+  return () => {
+    if (field === document.activeElement && field.value === value) {
+      field.setSelectionRange(selectionStart, selectionEnd, selectionDirection ?? 'none')
+    }
+  }
+}
 
 export function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min
@@ -46,8 +64,11 @@ export function conversationTitle(
   return listed ? cleanTitle(listed) || listed : '新会话'
 }
 
-export function draftTitle(draft: DraftState | null | undefined): string {
-  return cleanTitle(draft?.body) || '新会话'
+export function draftTitle(key: string, draft: DraftState | undefined, tabs: string[]): string {
+  const summary = cleanTitle(draft?.body)
+  if (summary) return summary
+  const index = tabs.filter(isDraftKey).indexOf(key)
+  return index > 0 ? `新会话 ${index + 1}` : '新会话'
 }
 
 export function tabTitle(
@@ -55,9 +76,17 @@ export function tabTitle(
   projections: Record<string, ConversationProjection>,
   conversations: WorkConversationListItem[],
   drafts: Record<string, DraftState>,
+  tabs: string[],
 ): string {
-  if (isDraftKey(key)) return draftTitle(drafts[key])
+  if (isDraftKey(key)) return draftTitle(key, drafts[key], tabs)
   return conversationTitle(key, projections, conversations)
+}
+
+export function targetSummary(target: StudioTarget): string {
+  if (target.kind === 'model' && target.bio?.includes('fixture 适配器')) {
+    return target.defaultModelId === 'mdl-vision' ? '本地演示，可发送文字和图片' : '本地演示，可发送文字'
+  }
+  return target.bio ?? ''
 }
 
 export function targetKindLabel(kind: StudioTarget['kind']): string {
@@ -91,11 +120,10 @@ export function resolveScope(input: {
   conversations: WorkConversationListItem[]
   projects: Project[]
   spaces: Space[]
-  activeProjectFilter: string | null
 }): ScopeInfo {
-  const { activeTab, projections, drafts, conversations, projects, spaces, activeProjectFilter } = input
+  const { activeTab, projections, drafts, conversations, projects, spaces } = input
   const projection = activeTab && !isDraftKey(activeTab) ? projections[activeTab] ?? null : null
-  const draft = activeTab && isDraftKey(activeTab) ? drafts[activeTab] ?? null : null
+  const draft = activeTab ? drafts[activeTab] : null
   const listItem = activeTab && !isDraftKey(activeTab)
     ? conversations.find((item) => item.conversation.id === activeTab)
     : undefined
@@ -106,21 +134,16 @@ export function resolveScope(input: {
   const push = (id: string | null | undefined) => {
     if (id && !ids.includes(id)) ids.push(id)
   }
-  if (projection) {
-    push(conversation?.primaryProjectId)
+  const restored = !draft && projection ? restoredConversationTurn(projection) : null
+  if (draft && (isDraftKey(activeTab) || draft.projectScopeKnown !== false)) {
+    draft.projectIds.forEach(push)
+  } else if (restored?.projectScopeKnown) {
+    restored.projectIds.forEach(push)
+  } else if (projection) {
     projection.members.forEach((member) => push(member.projectId))
-    projection.bindings.forEach((binding) => push(binding.projectId))
-    projection.attempts.forEach((attempt) => push(attempt.projectId))
-  } else if (draft) {
-    draft.projectIds.forEach((id) => push(id))
   } else if (conversation) {
     push(conversation.primaryProjectId)
   }
-
-  const filterProject = activeProjectFilter
-    ? projects.find((project) => project.code === activeProjectFilter) ?? null
-    : null
-  if (!ids.length && filterProject) push(filterProject.id)
 
   const projectNames = ids
     .map((id) => {
@@ -130,7 +153,7 @@ export function resolveScope(input: {
     .filter((name): name is string => Boolean(name))
 
   return {
-    title: space?.name || projectNames.join(' × ') || filterProject?.name || '项目',
+    title: projectNames.join(' × ') || space?.name || '项目',
     spaceName: space?.name ?? null,
     projectIds: ids,
     projectNames,

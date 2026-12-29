@@ -9,7 +9,6 @@
  */
 
 export const MOTION_EASE = 'cubic-bezier(.22,1,.36,1)'
-export const NAV_MOTION_EASE = 'cubic-bezier(.16,1,.3,1)'
 const REDUCED_MOTION_KEY = 'matrix.studio.reducedMotion'
 
 export function prefersReducedMotion(): boolean {
@@ -99,9 +98,9 @@ function isAnimatingId(el: Element, id: string): boolean {
 /** Port of prototype `reveal(el, transform, delay, duration)`. */
 export function reveal(
   el: Element | null | undefined,
-  transform = 'translateY(8px)',
+  transform = 'translateY(4px)',
   delay = 0,
-  duration = 360,
+  duration = 180,
 ): Animation | null {
   if (!el || prefersReducedMotion()) return null
   return animateOnce(
@@ -162,8 +161,8 @@ export function playMiniForkDraw(root: ParentNode = document): Animation[] {
         { strokeDasharray: '1 1', strokeDashoffset: 0 },
       ],
       {
-        duration: 510,
-        delay: 190 + index * 70,
+        duration: 200,
+        delay: index * 20,
         fill: 'backwards',
         easing: MOTION_EASE,
       },
@@ -211,23 +210,15 @@ export function playSurfaceEntrance(root: ParentNode = document): Animation[] {
   for (const animation of playBrandDraw(root)) add(animation)
   for (const animation of playMiniForkDraw(root)) add(animation)
 
-  const pageChildren = Array.from(root.querySelectorAll<HTMLElement>('#page > *'))
-  const freshChildren = pageChildren.length
-    ? []
-    : Array.from(root.querySelectorAll<HTMLElement>('.new-thread > *'))
-  const targets = pageChildren.length ? pageChildren : freshChildren
-  targets.forEach((el, index) => {
-    if (hasRunningViewEntrance(el)) return
-    add(reveal(el, 'translateY(12px)', Math.min(index, 4) * 55))
-  })
-
-  const handoffs = root.querySelector<HTMLElement>('.handoffs')
-  if (handoffs && !targets.some((el) => el === handoffs || el.contains(handoffs))) {
-    add(reveal(handoffs, 'translateY(14px)', 220, 540))
+  // Keep live controls and the workbench stationary across tab changes.
+  const page = root.querySelector<HTMLElement>('#page')
+  if (page) {
+    if (!Array.from(page.children).some(hasRunningViewEntrance)) add(reveal(page, 'none'))
+  } else {
+    add(reveal(root.querySelector('.new-thread .brand-art'), 'translateY(4px)', 0, 200))
+    add(reveal(root.querySelector('.new-thread .ns-starters'), 'none'))
+    add(reveal(root.querySelector('.new-thread .quick-commands'), 'none'))
   }
-
-  const benchFirst = root.querySelector<HTMLElement>('#hBench:not([hidden]) > :first-child')
-  add(reveal(benchFirst, 'translateX(14px)', 55))
   return animations
 }
 
@@ -240,19 +231,19 @@ export function playPageEntrance(root: ParentNode = document): Animation | null 
   const panel = root.querySelector<HTMLElement>('dialog#panel[open]')
   if (!panel) return null
   if (panel.classList.contains('quick-switch') || panel.classList.contains('side-sheet')) return null
-  return reveal(panel, 'translateY(7px) scale(.994)', 0, 220)
+  return reveal(panel, 'none', 0, 180)
 }
 
-/** FLIP helper for the sidebar directory disclosure (prototype `toggleList`). */
+/** Fade in the opened list without sliding other click targets under the cursor. */
 export function animateNavList(list: Element | null | undefined): Animation | null {
   if (!list || prefersReducedMotion()) return null
   return animateOnce(
     list,
     'studio-nav-list',
     [
-      { opacity: 0, transform: 'translateY(-4px)' },
-      { opacity: 1, transform: 'none' },
+      { opacity: 0 },
+      { opacity: 1 },
     ],
-    { duration: 180, easing: NAV_MOTION_EASE },
+    { duration: 150, easing: MOTION_EASE },
   )
 }

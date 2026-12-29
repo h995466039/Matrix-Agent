@@ -7,16 +7,62 @@
 // Run after `npm run build`:
 //   node tests/e2e/studio-orca-shell-redesign.mjs
 import assert from 'node:assert/strict'
-import { launchBrowser, makeRoot, startRelay, stopRelay } from '../ui/lib/harness.mjs'
+import { apiFactory, launchBrowser, makeRepo, makeRoot, ok, removeRoot, startRelay, stopRelay } from '../ui/lib/harness.mjs'
 
-const root = makeRoot('relay-orca-shell-')
+const root = makeRoot()
 let server = null
 let browser = null
 let context = null
 const errors = []
 
+async function assertSidebarAlignment(page) {
+  const columns = await page.locator('#navTree').evaluate((tree) => {
+    const positions = (selector, measure) => Array.from(tree.querySelectorAll(selector))
+      .filter((node) => node.getClientRects().length)
+      .map((node) => measure(node.getBoundingClientRect(), getComputedStyle(node)))
+    const center = (rect) => rect.left + rect.width / 2
+    return {
+      icons: positions('.rail-label .bot-arrow, .avatar, .project [data-action="filter"] svg, .nav-search svg', center),
+      labels: positions('.rail-label > .flex, .nav-search span, .studio-empty, .bot-name b, .project span, #agentList .ellipsis',
+        (rect, style) => rect.left + parseFloat(style.paddingLeft)),
+      controls: positions('.rail-label > :last-child, .project .icon, .bot-row > :last-child', center),
+      details: positions('.nav-search kbd, .project small, .agent-status', (rect) => rect.right),
+    }
+  })
+  assert.ok(columns.controls.length >= 5)
+  for (const [name, values] of Object.entries(columns)) {
+    assert.ok(Math.max(...values) - Math.min(...values) <= 1, `sidebar ${name} out of line: ${values}`)
+  }
+}
+
+async function shortcutPositions(page) {
+  return page.locator('.shortcuts button:visible').evaluateAll((buttons) => buttons.map((button) => {
+    const icon = button.querySelector('svg').getBoundingClientRect()
+    return [button.dataset.name || button.dataset.action, icon.x + icon.width / 2, icon.y + icon.height / 2]
+  }))
+}
+
 async function main() {
   server = await startRelay({ root, demoCatalog: true, fakeHarnesses: true })
+  const api = apiFactory(server)
+  const projectA = ok(
+    await api('POST', '/projects', {
+      code: 'WEB',
+      name: '工作台',
+      path: makeRepo(root, 'WEB'),
+      allowedHarnesses: ['PI'],
+    }),
+    'register project A',
+  ).project
+  const projectB = ok(
+    await api('POST', '/projects', {
+      code: 'API',
+      name: '接口服务',
+      path: makeRepo(root, 'API'),
+      allowedHarnesses: ['PI'],
+    }),
+    'register project B',
+  ).project
   browser = await launchBrowser(false)
   context = await browser.newContext({
     baseURL: server.baseUrl,
@@ -53,7 +99,7 @@ async function main() {
     const shortcuts = document.querySelector('#hNav > .shortcuts')
     const bottom = document.querySelector('.new-thread #bottom')
     const compose = document.querySelector('.new-thread .compose')
-    const banner = document.querySelector('.new-thread .conv-source-banner')
+    const sourceBadge = document.querySelector('.new-thread .conv-recipient .conv-source-badge')
     return {
       navDisplay: nav ? getComputedStyle(nav).display : '',
       navColumns: nav ? getComputedStyle(nav).gridTemplateColumns : '',
@@ -64,7 +110,8 @@ async function main() {
       search: rect('#hNav .nav-search'),
       bottom: rect('.new-thread #bottom'),
       compose: rect('.new-thread .compose'),
-      bannerHeight: banner ? banner.getBoundingClientRect().height : null,
+      sourceBannerCount: document.querySelectorAll('.new-thread .conv-source-banner').length,
+      sourceBadgeSource: sourceBadge?.getAttribute('data-source') ?? null,
       desktopHeight: window.innerHeight,
       status: rect('#status'),
       createName: document.querySelector('#hNav .create')?.innerText.trim(),
@@ -83,17 +130,236 @@ async function main() {
   assert.ok(shell.bottom && shell.bottom.left > shell.nav.right + 40, 'home composer sits in the main column')
   assert.ok(shell.bottom.width <= 640 && shell.bottom.width >= 560, `home composer width: ${shell.bottom.width}`)
   assert.ok(shell.compose && shell.compose.height <= 150, `home composer should stay compact: ${JSON.stringify(shell.compose)}`)
-  assert.ok(shell.bannerHeight !== null && shell.bannerHeight <= 36, `source note should be a quiet footnote: ${shell.bannerHeight}`)
+  assert.equal(shell.sourceBannerCount, 0, 'normal model source must not repeat as a banner')
+  assert.equal(shell.sourceBadgeSource, 'demo', 'the model selector keeps the source badge')
   assert.ok(shell.bottom.bottom > shell.desktopHeight * 0.8, 'home composer is anchored near the bottom')
   assert.ok(shell.status && shell.status.height <= 24, 'status bar should stay slim')
+
+  const titleProjectFields = await page.locator('.title-project').evaluate((project) => {
+    const fields = project.querySelector('.title-project-fields')
+    const style = getComputedStyle(project)
+    return {
+      clientWidth: project.clientWidth,
+      scrollWidth: project.scrollWidth,
+      fieldsWidth: fields?.getBoundingClientRect().width ?? 0,
+      maxWidth: style.maxWidth,
+      width: style.width,
+      fields: Array.from(project.querySelectorAll('.title-project-field b')).map((field) => ({
+        text: field.textContent,
+        clientWidth: field.clientWidth,
+        scrollWidth: field.scrollWidth,
+      })),
+    }
+  })
+  assert.deepEqual(
+    titleProjectFields.fields.map((field) => field.text),
+    ['未选择', '全部'],
+  )
+  assert.ok(
+    titleProjectFields.fields.every(
+      (field) => field.clientWidth > 0 && field.scrollWidth <= field.clientWidth + 1,
+    ),
+    `wide title project scope must not clip its labels: ${JSON.stringify(titleProjectFields)}`,
+  )
+
+  await assertSidebarAlignment(page)
+  const shortcuts = await shortcutPositions(page)
+  assert.ok(shortcuts.every(([, x]) => x === shortcuts[0][1]), 'all rail icons share the same centerline')
 
   // Sidebar collapse leaves only the quiet icon rail.
   await page.locator('#bar [data-action="nav"]').click()
   await page.locator('#navRail').waitFor({ state: 'visible' })
   const railWidth = await page.locator('#navRail').evaluate((node) => node.getBoundingClientRect().width)
   assert.ok(Math.abs(railWidth - 44) <= 1, `collapsed rail width: ${railWidth}`)
+  assert.deepEqual(await shortcutPositions(page), shortcuts, 'collapsing the sidebar must preserve shortcut positions')
+  assert.deepEqual(
+    (await page.locator('#navRail .rail-project-code').allInnerTexts()).toSorted(),
+    ['API', 'WEB'],
+  )
   await page.locator('#bar [data-action="nav"]').click()
   await page.locator('#hNav').waitFor({ state: 'visible' })
+
+  // Closing either native dialog must restore the original text selection.
+  const draft = page.locator('#message')
+  await draft.fill('继续写草稿')
+  await draft.evaluate((field) => field.setSelectionRange(2, 3))
+  for (const shortcut of ['Control+k', 'Control+i']) {
+    await page.keyboard.press(shortcut)
+    await page.locator('dialog[open]').waitFor({ state: 'visible' })
+    await page.keyboard.press('Escape')
+    await page.locator('dialog[open]').waitFor({ state: 'hidden' })
+    assert.deepEqual(await draft.evaluate((field) => [
+      document.activeElement === field, field.selectionStart, field.selectionEnd,
+    ]), [true, 2, 3])
+  }
+  await page.keyboard.type('X')
+
+  // At the minimum desktop width both panes stay usable, even after resizing.
+  await page.setViewportSize({ width: 1024, height: 680 })
+  await assertSidebarAlignment(page)
+  await page.keyboard.press('Control+Alt+b')
+  const split = page.locator('#splitter')
+  const bench = page.locator('#hBench')
+  await split.waitFor({ state: 'visible' })
+  assert.ok((await page.locator('#desk').boundingBox()).width >= 480)
+  assert.equal((await bench.boundingBox()).width, 300)
+  const overviewTarget = await bench.locator('.bench-overview-title strong').innerText()
+  assert.ok((await page.locator('.recipient').getAttribute('aria-label')).includes(overviewTarget))
+  await split.press('ArrowRight')
+  await page.waitForFunction(() => document.querySelector('#hBench')?.getBoundingClientRect().width === 284)
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await split.waitFor({ state: 'visible' })
+  assert.equal((await bench.boundingBox()).width, 284)
+  await split.press('Home')
+  await page.waitForFunction(() => document.querySelector('#hBench')?.getBoundingClientRect().width === 300)
+  await page.locator('[title="展开工作台"]').click()
+  await draft.waitFor({ state: 'hidden' })
+  await page.keyboard.press('Escape')
+  await draft.waitFor({ state: 'visible' })
+  assert.equal(await draft.inputValue(), '继续X草稿')
+  await page.keyboard.press('Control+Alt+b')
+
+  // Operation scope and the sidebar conversation filter are independent.
+  const repoPick = page.locator('.conv-repo-pick')
+  await repoPick.click()
+  let projectDialog = page.getByRole('dialog', { name: '选择操作项目' })
+  await projectDialog.waitFor({ state: 'visible' })
+  let optionA = projectDialog.getByRole('menuitemcheckbox', { name: /工作台.*WEB/ })
+  let optionB = projectDialog.getByRole('menuitemcheckbox', { name: /接口服务.*API/ })
+  if ((await optionA.getAttribute('aria-checked')) !== 'true') await optionA.click()
+  if ((await optionB.getAttribute('aria-checked')) === 'true') await optionB.click()
+  await projectDialog.getByRole('button', { name: '应用操作项目' }).click()
+  await page.waitForFunction(
+    () => document.querySelector('.conv-repo-pick')?.getAttribute('data-operation-project') === 'WEB',
+  )
+
+  await page.locator('#repoList [data-action="filter"][data-name="API"]').click()
+  assert.equal(
+    await page.locator('#repoList [data-action="filter"][data-name="API"]').getAttribute('aria-pressed'),
+    'true',
+  )
+  assert.match(await page.locator('.title-project').innerText(), /操作[\s\S]*WEB[\s\S]*筛选[\s\S]*API/)
+  assert.equal(await page.locator('.title-project').getAttribute('data-operation-project'), 'WEB')
+  assert.equal(await page.locator('.title-project').getAttribute('data-conversation-filter'), 'API')
+  assert.equal(await page.locator('.studio-operation').getAttribute('data-operation-project'), 'WEB')
+  assert.equal(await page.locator('.studio-filter').getAttribute('data-conversation-filter'), 'API')
+  const useFilter = page.locator('.conv-use-filter')
+  await useFilter.waitFor({ state: 'visible' })
+  assert.match(
+    (await useFilter.getAttribute('aria-label')) ?? '',
+    /筛选项目 API.*设为操作项目/,
+    'a compact action should offer the filtered project without repeating a long note',
+  )
+  assert.equal(await page.locator('.conv-filter-note').count(), 0)
+  assert.equal(await repoPick.getAttribute('data-operation-project'), 'WEB')
+
+  await useFilter.click()
+  await page.waitForFunction(
+    () => document.querySelector('.conv-repo-pick')?.getAttribute('data-operation-project') === 'API',
+  )
+  assert.equal(await page.locator('.title-project').getAttribute('data-conversation-filter'), 'API')
+  assert.equal(await page.locator('.studio-filter').getAttribute('data-conversation-filter'), 'API')
+  await useFilter.waitFor({ state: 'detached' })
+
+  await repoPick.click()
+  projectDialog = page.getByRole('dialog', { name: '选择操作项目' })
+  await projectDialog.waitFor({ state: 'visible' })
+  optionA = projectDialog.getByRole('menuitemcheckbox', { name: /工作台.*WEB/ })
+  optionB = projectDialog.getByRole('menuitemcheckbox', { name: /接口服务.*API/ })
+  if ((await optionB.getAttribute('aria-checked')) === 'true') await optionB.click()
+  if ((await optionA.getAttribute('aria-checked')) !== 'true') await optionA.click()
+  await projectDialog.getByRole('button', { name: '应用操作项目' }).click()
+  await page.waitForFunction(
+    () => document.querySelector('.conv-repo-pick')?.getAttribute('data-operation-project') === 'WEB',
+  )
+  assert.equal(await page.locator('.title-project').getAttribute('data-conversation-filter'), 'API')
+  assert.equal(await page.locator('.studio-filter').getAttribute('data-conversation-filter'), 'API')
+
+  // A draft send uses the explicit operation project, never the sidebar filter.
+  const createRequestPromise = page.waitForRequest(
+    (request) =>
+      request.method() === 'POST' &&
+      new URL(request.url()).pathname === '/api/v1/studio/conversations',
+  )
+  await page.locator('.send').click()
+  const createRequest = await createRequestPromise
+  assert.deepEqual(
+    createRequest.postDataJSON().projectIds,
+    [projectA.id],
+    'draft send must use WEB even while the sidebar filters API',
+  )
+  await page.waitForURL(/#\/conversations\//)
+  await page.locator('.conv-repo-pick').waitFor({ state: 'visible' })
+  assert.equal(await page.locator('.conv-repo-pick').getAttribute('data-operation-project'), 'WEB')
+  assert.equal(await page.locator('.title-project').getAttribute('data-conversation-filter'), 'API')
+
+  // Existing conversation members are labeled and deduped before attaching a
+  // new project. Only API is posted; WEB is already a member.
+  await page.locator('.conv-repo-pick').click()
+  projectDialog = page.getByRole('dialog', { name: '选择操作项目' })
+  await projectDialog.waitFor({ state: 'visible' })
+  optionA = projectDialog.getByRole('menuitemcheckbox', { name: /工作台.*WEB/ })
+  optionB = projectDialog.getByRole('menuitemcheckbox', { name: /接口服务.*API/ })
+  assert.equal(await optionA.getAttribute('data-member'), 'true')
+  assert.equal(await optionB.getAttribute('data-member'), 'false')
+  assert.equal(await optionA.getAttribute('aria-checked'), 'true')
+  await optionB.click()
+  const attachRequestPromise = page.waitForRequest(
+    (request) =>
+      request.method() === 'POST' &&
+      /\/api\/v1\/studio\/conversations\/[^/]+\/projects$/.test(new URL(request.url()).pathname),
+  )
+  await projectDialog.getByRole('button', { name: '应用操作项目' }).click()
+  const attachRequest = await attachRequestPromise
+  assert.deepEqual(
+    attachRequest.postDataJSON().projectIds,
+    [projectB.id],
+    'existing member WEB must not be attached a second time',
+  )
+  await projectDialog.waitFor({ state: 'hidden' })
+  await page.locator('.conv-repo-pick').click()
+  projectDialog = page.getByRole('dialog', { name: '选择操作项目' })
+  await projectDialog.waitFor({ state: 'visible' })
+  assert.equal(
+    await projectDialog
+      .getByRole('menuitemcheckbox', { name: /工作台.*WEB/ })
+      .getAttribute('data-member'),
+    'true',
+  )
+  assert.equal(
+    await projectDialog
+      .getByRole('menuitemcheckbox', { name: /接口服务.*API/ })
+      .getAttribute('data-member'),
+    'true',
+  )
+  await page.keyboard.press('Escape')
+  await projectDialog.waitFor({ state: 'hidden' })
+  assert.equal(await page.locator('.studio-filter').getAttribute('data-conversation-filter'), 'API')
+
+  await page.locator('#bar [data-action="new-tab"]').click()
+  const bot = page.locator('#botList .bot-node').first()
+  for (let index = 0; index < 10; index++) await bot.locator('.bot-name').click()
+  const moreThreads = bot.locator('[data-action="all-threads"]')
+  assert.ok(await bot.locator('.bot-conversation[hidden]').count() > 0)
+  assert.ok(await moreThreads.isVisible(), 'overflowing Bot threads must have a visible directory entry')
+  await moreThreads.press('Enter')
+  const directory = page.locator('dialog.studio-directory')
+  await directory.waitFor({ state: 'visible' })
+  assert.equal(await directory.locator('.modal-row').count(), 10)
+  await page.keyboard.press('Escape')
+  await directory.waitFor({ state: 'hidden' })
+  await page.waitForFunction(() => document.activeElement?.dataset.action === 'all-threads')
+  for (const viewport of [{ width: 1024, height: 680 }, { width: 390, height: 750 }]) {
+    await page.setViewportSize(viewport)
+    await page.locator('#bar [data-action="tab-list"]').click()
+    const menu = page.locator('.studio-menu--tabs')
+    const names = await menu.locator('b').allTextContents()
+    assert.ok(names.length >= 9 && new Set(names).size === names.length, 'empty drafts have distinct titles')
+    const bounds = await menu.boundingBox()
+    assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= viewport.width, 'tab menu stays inside the window')
+    await page.keyboard.press('Escape')
+  }
+  await page.setViewportSize({ width: 1440, height: 900 })
 
   // Settings: narrow nav column + centered content + two-pane catalog.
   await page.goto('/#/settings?section=look', { waitUntil: 'domcontentloaded' })
@@ -149,4 +415,5 @@ try {
   await context?.close().catch(() => {})
   await browser?.close().catch(() => {})
   if (server?.child) await stopRelay(server.child).catch(() => {})
+  removeRoot(root)
 }

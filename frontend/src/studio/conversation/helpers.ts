@@ -360,12 +360,13 @@ export function viewLensMatch(
   view: StudioConversationView,
   lens: StudioLens,
 ): { chat: boolean; plan: boolean; team: boolean; swarm: boolean; review: boolean } {
-  const swarm = view === 'swarm' || (view === 'team' && lens === 'swarm')
+  const collaboration = view === 'team' || view === 'swarm'
+  const activeLens = lens || (view === 'swarm' ? 'swarm' : 'star')
   return {
     chat: view === 'chat',
     plan: view === 'plan',
-    team: view === 'team' && !swarm,
-    swarm,
+    team: collaboration && (activeLens === 'star' || activeLens === 'map'),
+    swarm: collaboration && activeLens === 'swarm',
     review: view === 'review',
   }
 }

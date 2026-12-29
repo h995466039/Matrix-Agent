@@ -1,15 +1,18 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import {
   BookOpen,
   Bot,
   CalendarClock,
   Check,
+  ChevronDown,
   CircleAlert,
+  Copy,
   Download,
   Folder,
   Globe,
   Loader2,
   RefreshCw,
+  Search,
   Server,
   Terminal,
 } from 'lucide-react'
@@ -23,20 +26,29 @@ import {
   type OrcaImportDetection,
   type OrcaImportMcpServerCandidate,
   type OrcaImportResultItem,
+  type StudioProfileItem,
 } from '../../../api'
 import { listStudioAutomations, type P1AutomationItem } from '../../../features/studio/p1/p1Api'
 import { p2Api } from '../../../features/studio/p2/p2Api'
 import { providerProtocolLabel } from '../../providerProtocol'
-import { useStudioActions } from '../../store'
+import { useModelCatalog, useStudio, useStudioActions } from '../../store'
 import { sshApi } from '../../tools/sshApi'
 import { errorText } from '../../types'
-import { ErrorLine, LoadingLine, Pill, PrefSection, pageWrite, type PillTone } from '../ui'
+import { ErrorLine, LoadingLine, Pill, PrefSection, formatDateTime, pageWrite, type PillTone } from '../ui'
 import { useSettingsDirtySource } from './settingsGuard'
 
 interface FollowUpActionState {
   busy?: '' | 'enable' | 'probe' | 'sync' | 'test'
   error?: string
   success?: string
+}
+
+const BOT_TOOL_LABELS: Record<string, string> = {
+  files: '文件',
+  images: '图片',
+  checks: '检查',
+  preview: '预览',
+  write: '写入',
 }
 
 function pendingAutomationsForBot(
@@ -147,8 +159,41 @@ function toggleInSet(previous: Set<string>, id: string): Set<string> {
   return next
 }
 
+function selectedIdsFor<T extends { id: string; eligible: boolean }>(
+  items: T[],
+  previous: Set<string>,
+  preserve: boolean,
+): Set<string> {
+  return new Set(
+    items
+      .filter((item) => item.eligible && (!preserve || previous.has(item.id)))
+      .map((item) => item.id),
+  )
+}
+
+function eligibleCandidateCount(detection: OrcaImportDetection): number {
+  return (
+    detection.projects.filter((item) => item.eligible).length +
+    detection.providers.filter((item) => item.eligible).length +
+    (detection.mcpServers ?? []).filter((item) => item.eligible).length +
+    (detection.sshHosts ?? []).filter((item) => item.eligible).length +
+    (detection.skills ?? []).filter((item) => item.eligible).length +
+    (detection.bots ?? []).filter((item) => item.eligible).length +
+    (detection.automations ?? []).filter((item) => item.eligible).length
+  )
+}
+
+function selectionMeta(selected: number, eligible: number, total: number): string {
+  return eligible > 0
+    ? `已选 ${selected} / 可导入 ${eligible} · 共 ${total} 个`
+    : `共 ${total} 个 · 暂无可导入`
+}
+
 export function OrcaImportSettings() {
   const actions = useStudioActions()
+  const projects = useStudio((state) => state.projects)
+  const targets = useStudio((state) => state.targets)
+  const modelCatalog = useModelCatalog()
   const [detection, setDetection] = useState<OrcaImportDetection | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
@@ -170,56 +215,83 @@ export function OrcaImportSettings() {
   const [mcpEnabled, setMcpEnabled] = useState<Record<string, boolean>>({})
   const [botEnabled, setBotEnabled] = useState<Record<string, boolean>>({})
   const [automationEnabled, setAutomationEnabled] = useState<Record<string, boolean>>({})
+  const [botProfiles, setBotProfiles] = useState<Record<string, StudioProfileItem>>({})
+  const [automationItems, setAutomationItems] = useState<Record<string, P1AutomationItem>>({})
   const [rescanBusy, setRescanBusy] = useState(false)
   const [rescanMessage, setRescanMessage] = useState<{
     tone: 'ok' | 'error'
     text: string
+    origin: 'summary' | 'followup'
   } | null>(null)
+  const [rescanDetailOpen, setRescanDetailOpen] = useState(false)
+  const [expandedCodeId, setExpandedCodeId] = useState<string | null>(null)
+  const [copiedCodeId, setCopiedCodeId] = useState<string | null>(null)
+  const [resultSeq, setResultSeq] = useState(0)
+  const sourcesDetailsRef = useRef<HTMLDetailsElement>(null)
+  const codeIdPrefix = useId()
 
-  const applyDetection = useCallback((next: OrcaImportDetection) => {
-    setDetection(next)
-    setSelectedProjects(
-      new Set(next.projects.filter((item) => item.eligible).map((item) => item.id)),
-    )
-    setSelectedProviders(
-      new Set(next.providers.filter((item) => item.eligible).map((item) => item.id)),
-    )
-    setSelectedMcpServers(
-      new Set((next.mcpServers ?? []).filter((item) => item.eligible).map((item) => item.id)),
-    )
-    setSelectedSshHosts(
-      new Set((next.sshHosts ?? []).filter((item) => item.eligible).map((item) => item.id)),
-    )
-    setSelectedSkills(
-      new Set((next.skills ?? []).filter((item) => item.eligible).map((item) => item.id)),
-    )
-    setSelectedBots(
-      new Set((next.bots ?? []).filter((item) => item.eligible).map((item) => item.id)),
-    )
-    setSelectedAutomations(
-      new Set((next.automations ?? []).filter((item) => item.eligible).map((item) => item.id)),
-    )
-    const nextCodes: Record<string, string> = {}
-    for (const item of next.projects) nextCodes[item.id] = item.suggestedCode
-    setProjectCodes(nextCodes)
-    setSelectionDirty(false)
-  }, [])
+  const applyDetection = useCallback(
+    (next: OrcaImportDetection, preserveSelection = false) => {
+      setDetection(next)
+      setSelectedProjects((previous) =>
+        selectedIdsFor(next.projects, previous, preserveSelection),
+      )
+      setSelectedProviders((previous) =>
+        selectedIdsFor(next.providers, previous, preserveSelection),
+      )
+      setSelectedMcpServers((previous) =>
+        selectedIdsFor(next.mcpServers ?? [], previous, preserveSelection),
+      )
+      setSelectedSshHosts((previous) =>
+        selectedIdsFor(next.sshHosts ?? [], previous, preserveSelection),
+      )
+      setSelectedSkills((previous) =>
+        selectedIdsFor(next.skills ?? [], previous, preserveSelection),
+      )
+      setSelectedBots((previous) =>
+        selectedIdsFor(next.bots ?? [], previous, preserveSelection),
+      )
+      setSelectedAutomations((previous) =>
+        selectedIdsFor(next.automations ?? [], previous, preserveSelection),
+      )
+      setProjectCodes((previous) => {
+        const nextCodes: Record<string, string> = {}
+        for (const item of next.projects) {
+          nextCodes[item.id] =
+            preserveSelection && previous[item.id] !== undefined
+              ? previous[item.id]
+              : item.suggestedCode
+        }
+        return nextCodes
+      })
+      if (!preserveSelection) setSelectionDirty(false)
+    },
+    [],
+  )
 
   const load = useCallback(
-    async (preserveResults = false) => {
-      setLoading(true)
-      setLoadError('')
+    async (preserveResults = false, preserveSelection = false) => {
+      if (!preserveResults) {
+        setLoading(true)
+        setLoadError('')
+      }
       try {
         const next = await detectOrcaImport()
-        applyDetection(next)
+        applyDetection(next, preserveSelection)
         if (!preserveResults) setResults([])
+        setLoadError('')
       } catch (error) {
-        setLoadError(errorText(error))
+        const message = errorText(error)
+        if (preserveResults) {
+          actions.showToast('刷新 Orca 配置失败', message, 'error')
+        } else {
+          setLoadError(message)
+        }
       } finally {
-        setLoading(false)
+        if (!preserveResults) setLoading(false)
       }
     },
-    [applyDetection],
+    [actions, applyDetection],
   )
 
   useEffect(() => {
@@ -260,6 +332,40 @@ export function OrcaImportSettings() {
     setSelectionDirty(true)
     setSelectedAutomations((previous) => toggleInSet(previous, id))
   }
+
+  const loadImportedDetails = useCallback(async (items: OrcaImportResultItem[]) => {
+    const botIds = new Set(
+      items
+        .filter((item) => item.kind === 'bot' && item.status === 'imported' && item.botId)
+        .map((item) => item.botId!),
+    )
+    const automationIds = new Set(
+      items
+        .filter(
+          (item) => item.kind === 'automation' && item.status === 'imported' && item.automationId,
+        )
+        .map((item) => item.automationId!),
+    )
+    if (botIds.size === 0 && automationIds.size === 0) return
+    const [profileResult, automationResult] = await Promise.allSettled([
+      botIds.size > 0 ? listStudioProfiles({ kind: 'bot' }) : Promise.resolve({ items: [] }),
+      automationIds.size > 0 ? listStudioAutomations() : Promise.resolve({ items: [] }),
+    ])
+    if (profileResult.status === 'fulfilled') {
+      const next: Record<string, StudioProfileItem> = {}
+      for (const item of profileResult.value.items ?? []) {
+        if (botIds.has(item.id)) next[item.id] = item
+      }
+      setBotProfiles((current) => ({ ...current, ...next }))
+    }
+    if (automationResult.status === 'fulfilled') {
+      const next: Record<string, P1AutomationItem> = {}
+      for (const item of automationResult.value.items ?? []) {
+        if (automationIds.has(item.id)) next[item.id] = item
+      }
+      setAutomationItems((current) => ({ ...current, ...next }))
+    }
+  }, [])
 
   const runImport = async () => {
     if (!detection || busy) return
@@ -305,6 +411,8 @@ export function OrcaImportSettings() {
     setMcpEnabled({})
     setBotEnabled({})
     setAutomationEnabled({})
+    setBotProfiles({})
+    setAutomationItems({})
     setRescanMessage(null)
     try {
       const response = await importFromOrca(
@@ -313,6 +421,7 @@ export function OrcaImportSettings() {
       )
       const nextResults = Array.isArray(response.results) ? response.results : []
       setResults(nextResults)
+      setResultSeq((sequence) => sequence + 1)
       const imported = nextResults.filter((item) => item.status === 'imported').length
       const skipped = nextResults.filter((item) => item.status === 'skipped').length
       const failed = nextResults.filter((item) => item.status === 'failed').length
@@ -323,6 +432,7 @@ export function OrcaImportSettings() {
       )
       await actions.refreshProjects()
       await actions.refreshTargets()
+      await loadImportedDetails(nextResults)
       await load(true)
     } catch (error) {
       const message = errorText(error)
@@ -352,33 +462,58 @@ export function OrcaImportSettings() {
     }
   }
 
-  const rescanFollowUp = async () => {
+  const rescanCandidates = async (origin: 'summary' | 'followup') => {
     if (rescanBusy) return
     setRescanBusy(true)
     setRescanMessage(null)
+    setRescanDetailOpen(false)
     try {
       const next = await detectOrcaImport()
-      applyDetection(next)
+      applyDetection(next, true)
       setLoadError('')
-      const eligibleCount =
-        next.projects.filter((item) => item.eligible).length +
-        next.providers.filter((item) => item.eligible).length +
-        (next.mcpServers ?? []).filter((item) => item.eligible).length +
-        (next.sshHosts ?? []).filter((item) => item.eligible).length +
-        (next.skills ?? []).filter((item) => item.eligible).length +
-        (next.bots ?? []).filter((item) => item.eligible).length +
-        (next.automations ?? []).filter((item) => item.eligible).length
+      const eligibleCount = eligibleCandidateCount(next)
       setRescanMessage({
         tone: 'ok',
-        text: `已重新扫描 Orca 配置：当前有 ${eligibleCount} 项可导入候选。`,
+        origin,
+        text: `当前有 ${eligibleCount} 项可导入候选；已保留此前勾选与项目代号。`,
       })
       actions.showToast('Orca 配置已重新扫描', `当前有 ${eligibleCount} 项可导入候选。`, 'ok')
     } catch (error) {
       const message = errorText(error)
-      setRescanMessage({ tone: 'error', text: `重新扫描失败：${message}` })
+      setRescanMessage({
+        tone: 'error',
+        origin,
+        text: `重新扫描失败：${message}`,
+      })
       actions.showToast('重新扫描 Orca 配置失败', message, 'error')
     } finally {
       setRescanBusy(false)
+    }
+  }
+
+  const revealSources = () => {
+    const details = sourcesDetailsRef.current
+    if (!details) return
+    details.open = true
+    window.requestAnimationFrame(() => {
+      details.scrollIntoView({ block: 'nearest' })
+      details.querySelector<HTMLElement>('summary')?.focus({ preventScroll: true })
+    })
+  }
+
+  const copyProjectCode = async (projectId: string, value: string) => {
+    const code = value.trim()
+    if (!code) return
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('当前环境不支持剪贴板')
+      await navigator.clipboard.writeText(code)
+      setCopiedCodeId(projectId)
+      actions.showToast('已复制项目代号', code, 'ok')
+      window.setTimeout(() => {
+        setCopiedCodeId((current) => (current === projectId ? null : current))
+      }, 1600)
+    } catch (error) {
+      actions.showToast('复制项目代号失败', errorText(error), 'error')
     }
   }
 
@@ -471,7 +606,7 @@ export function OrcaImportSettings() {
       }
       await actions.refreshTargets()
       const next = await refreshDetection()
-      let successMessage = `已启用 Bot（v${updated.version}）；已自动重新扫描 Orca 配置。`
+      let successMessage = '已自动重新扫描 Orca 配置。'
       if (next) {
         const eligibleAutomationsForBot = (next.automations ?? []).filter(
           (item) =>
@@ -479,10 +614,11 @@ export function OrcaImportSettings() {
             (item.ownerId === botId || item.ownerName === result.name),
         )
         if (eligibleAutomationsForBot.length > 0) {
-          successMessage = `已启用 Bot（v${updated.version}）；已自动重新扫描，${eligibleAutomationsForBot.length} 个关联自动化现可导入并已勾选，请点击“导入所选配置”。`
+          successMessage = `已自动重新扫描；${eligibleAutomationsForBot.length} 个关联自动化现可导入并已勾选，请点击底部“导入”按钮确认。`
         }
       }
       setBotEnabled((previous) => ({ ...previous, [botId]: true }))
+      setBotProfiles((previous) => ({ ...previous, [botId]: updated }))
       updateFollowUp(key, { busy: '', error: '', success: successMessage })
       actions.showToast('Bot 已启用', result.name, 'ok')
     } catch (error) {
@@ -514,10 +650,11 @@ export function OrcaImportSettings() {
       }
       await refreshDetection()
       setAutomationEnabled((previous) => ({ ...previous, [automationId]: true }))
+      setAutomationItems((previous) => ({ ...previous, [automationId]: updated }))
       updateFollowUp(key, {
         busy: '',
         error: '',
-        success: `已启用自动化（v${updated.version}）；请核对关联 Bot、项目与触发时间。`,
+        success: '当前卡片已显示执行 Bot、项目、时区与下次执行；自动触发取决于全局定时调度。',
       })
       actions.showToast('自动化已启用', result.name, 'ok')
     } catch (error) {
@@ -567,32 +704,69 @@ export function OrcaImportSettings() {
     }
   }
 
-  const eligibleProjects =
-    detection?.projects.filter((item) => item.eligible).length ?? 0
-  const eligibleProviders =
-    detection?.providers.filter((item) => item.eligible).length ?? 0
+  const projectCandidates = detection?.projects ?? []
+  const providerCandidates = detection?.providers ?? []
   const mcpCandidates = detection?.mcpServers ?? []
   const sshCandidates = detection?.sshHosts ?? []
   const skillCandidates = detection?.skills ?? []
   const botCandidates = detection?.bots ?? []
   const automationCandidates = detection?.automations ?? []
+  const eligibleProjects = projectCandidates.filter((item) => item.eligible).length
+  const eligibleProviders = providerCandidates.filter((item) => item.eligible).length
   const eligibleMcp = mcpCandidates.filter((item) => item.eligible).length
   const eligibleSsh = sshCandidates.filter((item) => item.eligible).length
   const eligibleSkills = skillCandidates.filter((item) => item.eligible).length
   const eligibleBots = botCandidates.filter((item) => item.eligible).length
   const eligibleAutomations = automationCandidates.filter((item) => item.eligible).length
+  const selectedProjectsCount = projectCandidates.filter(
+    (item) => item.eligible && selectedProjects.has(item.id),
+  ).length
+  const selectedProvidersCount = providerCandidates.filter(
+    (item) => item.eligible && selectedProviders.has(item.id),
+  ).length
+  const selectedMcpCount = mcpCandidates.filter(
+    (item) => item.eligible && selectedMcpServers.has(item.id),
+  ).length
+  const selectedSshCount = sshCandidates.filter(
+    (item) => item.eligible && selectedSshHosts.has(item.id),
+  ).length
+  const selectedSkillsCount = skillCandidates.filter(
+    (item) => item.eligible && selectedSkills.has(item.id),
+  ).length
+  const selectedBotsCount = botCandidates.filter(
+    (item) => item.eligible && selectedBots.has(item.id),
+  ).length
+  const selectedAutomationsCount = automationCandidates.filter(
+    (item) => item.eligible && selectedAutomations.has(item.id),
+  ).length
+  const eligibleTotal =
+    eligibleProjects +
+    eligibleProviders +
+    eligibleMcp +
+    eligibleSsh +
+    eligibleSkills +
+    eligibleBots +
+    eligibleAutomations
   const selectedCount =
-    selectedProjects.size +
-    selectedProviders.size +
-    selectedMcpServers.size +
-    selectedSshHosts.size +
-    selectedSkills.size +
-    selectedBots.size +
-    selectedAutomations.size
+    selectedProjectsCount +
+    selectedProvidersCount +
+    selectedMcpCount +
+    selectedSshCount +
+    selectedSkillsCount +
+    selectedBotsCount +
+    selectedAutomationsCount
   const profileSources = detection?.sources.orcaProfiles ?? []
   const configSources = detection?.sources.opencodeConfigs ?? []
   const skillSources = detection?.skillSources ?? []
+  const sourceCount = profileSources.length + configSources.length + skillSources.length
   const hasImportedResults = results.some((item) => item.status === 'imported')
+  const importedResults = results.filter((item) => item.status === 'imported')
+  const attentionResults = results.filter(
+    (item) => item.status !== 'imported' || item.credentialState === 'missing',
+  )
+  const successfulResults = results.filter(
+    (item) => item.status === 'imported' && item.credentialState !== 'missing',
+  )
   const importedMcpResults = results.filter(
     (item) => item.status === 'imported' && item.kind === 'mcp_server' && Boolean(item.mcpServerId),
   )
@@ -612,13 +786,76 @@ export function OrcaImportSettings() {
     importedBotResults.length +
     importedAutomationResults.length
 
+  const renderRescanStatusButton = (origin: 'summary' | 'followup') => {
+    if (!rescanMessage || rescanMessage.origin !== origin) return null
+    const isError = rescanMessage.tone === 'error'
+    return (
+      <button
+        type="button"
+        className={`studio-orca-import__rescan-status${isError ? ' is-error' : ' is-ok'}`}
+        aria-expanded={rescanDetailOpen}
+        aria-controls={`orca-rescan-detail-${origin}`}
+        title="查看重新扫描详情"
+        onClick={() => setRescanDetailOpen((open) => !open)}
+      >
+        {isError ? (
+          <CircleAlert size={13} aria-hidden="true" />
+        ) : (
+          <Check size={13} aria-hidden="true" />
+        )}
+        <span aria-live={isError ? 'assertive' : 'polite'}>
+          {isError ? '扫描失败，重试' : '已更新'}
+        </span>
+        <ChevronDown
+          size={12}
+          className={rescanDetailOpen ? 'is-open' : undefined}
+          aria-hidden="true"
+        />
+      </button>
+    )
+  }
+
+  const renderRescanStatusDetail = (origin: 'summary' | 'followup') => {
+    if (!rescanMessage || rescanMessage.origin !== origin || !rescanDetailOpen) return null
+    return (
+      <p
+        id={`orca-rescan-detail-${origin}`}
+        className={`studio-orca-import__rescan-detail is-${rescanMessage.tone}`}
+        role={rescanMessage.tone === 'error' ? 'alert' : 'status'}
+      >
+        {rescanMessage.text}
+      </p>
+    )
+  }
+
+  const renderResultRow = (result: OrcaImportResultItem) => (
+    <div
+      key={`${result.kind}:${result.id}`}
+      className="studio-orca-import__result-row"
+      data-import-status={result.status}
+      data-import-credential={result.credentialState ?? undefined}
+    >
+      {result.status === 'imported' ? (
+        <Check size={14} aria-hidden="true" />
+      ) : (
+        <CircleAlert size={14} aria-hidden="true" />
+      )}
+      <div className="stack flex">
+        <b>
+          <Pill tone={resultTone(result)}>{resultLabel(result)}</Pill>
+          {resultKindLabel(result.kind)} · {result.name}
+          {result.code ? ` · ${result.code}` : ''}
+        </b>
+        {result.message ? <small>{result.message}</small> : null}
+      </div>
+    </div>
+  )
+
   return (
     <PrefSection title="从 Orca 导入">
       <div className="studio-orca-import">
         <p className="studio-orca-import__hint">
-          只读扫描本机 Orca 的项目、SSH 目标、Bot、技能、自动化，以及 OpenCode
-          的自定义供应商与 MCP 服务；勾选后导入 Matrix Agent。不会修改 Orca，也不会复制明文密钥、请求头或环境变量值；MCP
-          服务、Bot 与自动化导入后默认停用，请核对后再按需启用。
+          只读扫描本机配置，不会修改 Orca 原配置。
         </p>
 
         {loading ? (
@@ -638,32 +875,70 @@ export function OrcaImportSettings() {
           </div>
         ) : detection ? (
           <>
-            <div className="studio-orca-import__summary">
-              <div className="stack flex">
-                <b>
-                  {detection.detected
-                    ? `发现 ${eligibleProjects} 个可导入项目、${eligibleProviders} 个可导入供应商、${eligibleMcp} 个 MCP 服务、${eligibleSsh} 台 SSH 主机、${eligibleSkills} 个技能、${eligibleBots} 个 Bot、${eligibleAutomations} 个自动化`
-                    : '未检测到本机 Orca 配置'}
-                </b>
-                <small>
-                  {profileSources.length > 0 ||
-                  configSources.length > 0 ||
-                  skillSources.length > 0
-                    ? `已扫描 ${profileSources.length} 个 Orca profile、${configSources.length} 个 OpenCode 配置文件与 ${skillSources.length} 个技能目录。`
-                    : '已查找 Orca 的 profile-state.db、技能目录与 OpenCode 的 opencode.json/opencode.jsonc；未找到可读取文件。'}
-                </small>
+            {detection.detected ? (
+              <div className="studio-orca-import__summary">
+                <div className="stack flex">
+                  <b>
+                    {eligibleTotal > 0
+                      ? `发现 ${eligibleTotal} 项可导入候选`
+                      : '已找到配置，但没有新的可导入项'}
+                  </b>
+                  <small>
+                    {eligibleTotal > 0
+                      ? `已读取 ${sourceCount} 个来源 · 不复制明文密钥、请求头或环境变量 · MCP、Bot 与自动化默认停用。`
+                      : '已存在或暂不支持的候选不会重复导入；可展开查找位置核对来源。'}
+                  </small>
+                </div>
+                <div className="studio-orca-import__summary-actions">
+                  {renderRescanStatusButton('summary')}
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => void rescanCandidates('summary')}
+                    disabled={busy || rescanBusy}
+                    aria-label="重新扫描 Orca 配置"
+                  >
+                    <RefreshCw
+                      size={13}
+                      className={rescanBusy ? 'page-spin' : undefined}
+                      aria-hidden="true"
+                    />
+                    {rescanBusy ? '正在重新扫描…' : '重新扫描'}
+                  </button>
+                </div>
               </div>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => void load(true)}
-                disabled={busy}
-                aria-label="重新扫描 Orca 配置"
-              >
-                <RefreshCw size={13} aria-hidden="true" />
-                重新扫描
-              </button>
-            </div>
+            ) : (
+              <div className="studio-orca-import__empty" role="status">
+                <Search size={18} aria-hidden="true" />
+                <div className="stack flex">
+                  <b>未找到可读取的 Orca 配置</b>
+                  <small>
+                    已查找 Orca 的 profile-state.db、技能目录与 OpenCode 的
+                    opencode.json/opencode.jsonc。启动 Orca 或补充配置后重新扫描即可。
+                  </small>
+                  <div className="studio-orca-import__empty-actions">
+                    {renderRescanStatusButton('summary')}
+                    <button type="button" className="btn" onClick={revealSources}>
+                      查看查找位置
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => void rescanCandidates('summary')}
+                      disabled={busy || rescanBusy}
+                    >
+                      <RefreshCw
+                        size={13}
+                        className={rescanBusy ? 'page-spin' : undefined}
+                        aria-hidden="true"
+                      />
+                      {rescanBusy ? '正在重新扫描…' : '重新扫描'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+            {renderRescanStatusDetail('summary')}
 
             {detection.warnings.length > 0 ? (
               <div className="cat-notice warn" role="status">
@@ -673,51 +948,133 @@ export function OrcaImportSettings() {
               </div>
             ) : null}
 
-            <details className="studio-orca-import__sources">
-              <summary>查看扫描来源</summary>
+            <details className="studio-orca-import__sources" ref={sourcesDetailsRef}>
+              <summary>{sourceCount > 0 ? '查看扫描来源' : '查看查找位置'}</summary>
               <ul>
-                {profileSources.map((source) => (
-                  <li key={`profile:${source.path}`}>
-                    Orca profile {source.profileId}：{source.path}
-                    {source.readable
-                      ? `（${source.projectCount} 个项目、${source.sshTargetCount ?? 0} 个 SSH 目标、${source.botCount ?? 0} 个 Bot、${source.automationCount ?? 0} 个自动化）`
-                      : `（${source.error ?? '不可读取'}）`}
-                  </li>
-                ))}
-                {configSources.map((source) => (
-                  <li key={`config:${source.path}`}>
-                    OpenCode 配置：{source.path}
-                    {source.readable
-                      ? `（${source.providerCount} 个供应商、${source.mcpServerCount ?? 0} 个 MCP 服务）`
-                      : `（${source.error ?? '不可读取'}）`}
-                  </li>
-                ))}
-                {skillSources.map((source) => (
-                  <li key={`skills:${source.path}`}>
-                    Orca 技能目录：{source.path}
-                    {source.readable
-                      ? `（${source.skillCount} 个技能）`
-                      : `（${source.error ?? '不可读取'}）`}
-                  </li>
-                ))}
+                {sourceCount === 0 ? (
+                  <>
+                    <li>
+                      Orca profile 数据库：Orca 应用数据目录中的{' '}
+                      <code>profile-state.db</code>
+                    </li>
+                    <li>
+                      Orca 技能目录：Orca 应用数据目录下的 <code>skills/</code>
+                    </li>
+                    <li>
+                      OpenCode 配置：配置目录中的 <code>opencode.json</code> 或{' '}
+                      <code>opencode.jsonc</code>
+                    </li>
+                  </>
+                ) : (
+                  <>
+                    {profileSources.map((source) => (
+                      <li key={`profile:${source.path}`}>
+                        Orca profile {source.profileId}：{source.path}
+                        {source.readable
+                          ? `（${source.projectCount} 个项目、${source.sshTargetCount ?? 0} 个 SSH 目标、${source.botCount ?? 0} 个 Bot、${source.automationCount ?? 0} 个自动化）`
+                          : `（${source.error ?? '不可读取'}）`}
+                      </li>
+                    ))}
+                    {configSources.map((source) => (
+                      <li key={`config:${source.path}`}>
+                        OpenCode 配置：{source.path}
+                        {source.readable
+                          ? `（${source.providerCount} 个供应商、${source.mcpServerCount ?? 0} 个 MCP 服务）`
+                          : `（${source.error ?? '不可读取'}）`}
+                      </li>
+                    ))}
+                    {skillSources.map((source) => (
+                      <li key={`skills:${source.path}`}>
+                        Orca 技能目录：{source.path}
+                        {source.readable
+                          ? `（${source.skillCount} 个技能）`
+                          : `（${source.error ?? '不可读取'}）`}
+                      </li>
+                    ))}
+                  </>
+                )}
               </ul>
             </details>
+
+            {importError ? (
+              <p className="page-notice page-notice--error" role="alert">
+                <CircleAlert size={14} aria-hidden="true" />
+                <span>{importError}</span>
+              </p>
+            ) : null}
+
+            {results.length > 0 ? (
+              <div className="studio-orca-import__results" role="status">
+                <div className="studio-orca-import__results-head">
+                  <h4>最近一次导入结果</h4>
+                  <small>
+                    {[
+                      importedResults.length > 0
+                        ? `已导入 ${importedResults.length} 项`
+                        : '',
+                      attentionResults.length > 0
+                        ? `需处理 ${attentionResults.length} 项`
+                        : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </small>
+                </div>
+                {attentionResults.length > 0 ? (
+                  <div className="studio-orca-import__result-group">
+                    <b className="studio-orca-import__result-group-title">
+                      需要处理 · {attentionResults.length}
+                    </b>
+                    <div className="studio-orca-import__list">
+                      {attentionResults.map(renderResultRow)}
+                    </div>
+                  </div>
+                ) : null}
+                {successfulResults.length > 0 ? (
+                  <details
+                    className="studio-orca-import__successes"
+                    key={`successes-${resultSeq}`}
+                  >
+                    <summary>
+                      <Check size={14} aria-hidden="true" />
+                      <span>其余已导入 · {successfulResults.length} 项</span>
+                      <small>查看明细</small>
+                      <ChevronDown
+                        size={13}
+                        className="studio-orca-import__success-chevron"
+                        aria-hidden="true"
+                      />
+                    </summary>
+                    <div className="studio-orca-import__list">
+                      {successfulResults.map(renderResultRow)}
+                    </div>
+                  </details>
+                ) : null}
+              </div>
+            ) : null}
 
             {detection.projects.length > 0 ? (
               <div className="studio-orca-import__section">
                 <div className="between">
                   <h4>项目</h4>
                   <small>
-                    {eligibleProjects} 个可导入 / 共 {detection.projects.length} 个
+                    {selectionMeta(
+                      selectedProjectsCount,
+                      eligibleProjects,
+                      detection.projects.length,
+                    )}
                   </small>
                 </div>
                 <div className="studio-orca-import__list" aria-label="Orca 项目候选">
                   {detection.projects.map((project) => {
                     const selected = selectedProjects.has(project.id)
+                    const codeValue = projectCodes[project.id] ?? project.suggestedCode
+                    const codeExpanded = expandedCodeId === project.id
+                    const codeInputId = `${codeIdPrefix}-${project.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`
                     return (
                       <div
                         key={project.id}
-                        className={`studio-orca-import__item${project.eligible ? '' : ' is-disabled'}`}
+                        className={`studio-orca-import__item${project.eligible ? '' : ' is-disabled'}${codeExpanded ? ' is-code-expanded' : ''}`}
                         data-orca-project={project.id}
                       >
                         <input
@@ -748,23 +1105,65 @@ export function OrcaImportSettings() {
                           ) : null}
                         </div>
                         {project.eligible && selected ? (
-                          <label className="studio-orca-import__code">
-                            <span>code</span>
-                            <input
-                              aria-label={`项目 code ${project.name}`}
-                              value={projectCodes[project.id] ?? project.suggestedCode}
-                              maxLength={32}
-                              disabled={busy}
-                              spellCheck={false}
-                              onChange={(event) => {
-                                setSelectionDirty(true)
-                                setProjectCodes((previous) => ({
-                                  ...previous,
-                                  [project.id]: event.target.value.toUpperCase(),
-                                }))
-                              }}
-                            />
-                          </label>
+                          <div
+                            className={`studio-orca-import__code${codeExpanded ? ' is-expanded' : ''}`}
+                          >
+                            <label htmlFor={codeInputId}>项目代号</label>
+                            <div className="studio-orca-import__code-controls">
+                              <input
+                                id={codeInputId}
+                                aria-label={`项目代号 ${project.name}`}
+                                value={codeValue}
+                                maxLength={32}
+                                disabled={busy}
+                                spellCheck={false}
+                                onChange={(event) => {
+                                  setSelectionDirty(true)
+                                  setProjectCodes((previous) => ({
+                                    ...previous,
+                                    [project.id]: event.target.value.toUpperCase(),
+                                  }))
+                                }}
+                              />
+                              {codeExpanded ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="studio-orca-import__code-action"
+                                    onClick={() => void copyProjectCode(project.id, codeValue)}
+                                    title="复制完整项目代号"
+                                  >
+                                    <Copy size={12} aria-hidden="true" />
+                                    {copiedCodeId === project.id ? '已复制' : '复制'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="studio-orca-import__code-action"
+                                    aria-expanded="true"
+                                    onClick={() => setExpandedCodeId(null)}
+                                    title="收起完整项目代号"
+                                  >
+                                    收起
+                                  </button>
+                                </>
+                              ) : codeValue.length > 12 ? (
+                                <button
+                                  type="button"
+                                  className="studio-orca-import__code-action studio-orca-import__code-action--expand"
+                                  aria-expanded="false"
+                                  onClick={() => setExpandedCodeId(project.id)}
+                                  title="查看完整项目代号"
+                                >
+                                  查看完整
+                                </button>
+                              ) : null}
+                            </div>
+                            {codeExpanded ? (
+                              <code className="studio-orca-import__code-full">
+                                {codeValue || '未填写'}
+                              </code>
+                            ) : null}
+                          </div>
                         ) : null}
                       </div>
                     )
@@ -778,7 +1177,11 @@ export function OrcaImportSettings() {
                 <div className="between">
                   <h4>供应商</h4>
                   <small>
-                    {eligibleProviders} 个可导入 / 共 {detection.providers.length} 个
+                    {selectionMeta(
+                      selectedProvidersCount,
+                      eligibleProviders,
+                      detection.providers.length,
+                    )}
                   </small>
                 </div>
                 <div className="studio-orca-import__list" aria-label="Orca 供应商候选">
@@ -839,7 +1242,7 @@ export function OrcaImportSettings() {
                 <div className="between">
                   <h4>MCP 服务</h4>
                   <small>
-                    {eligibleMcp} 个可导入 / 共 {mcpCandidates.length} 个
+                    {selectionMeta(selectedMcpCount, eligibleMcp, mcpCandidates.length)}
                   </small>
                 </div>
                 <div className="studio-orca-import__list" aria-label="Orca MCP 服务候选">
@@ -896,7 +1299,7 @@ export function OrcaImportSettings() {
                 <div className="between">
                   <h4>SSH 主机</h4>
                   <small>
-                    {eligibleSsh} 个可导入 / 共 {sshCandidates.length} 个
+                    {selectionMeta(selectedSshCount, eligibleSsh, sshCandidates.length)}
                   </small>
                 </div>
                 <div className="studio-orca-import__list" aria-label="Orca SSH 主机候选">
@@ -949,7 +1352,11 @@ export function OrcaImportSettings() {
                 <div className="between">
                   <h4>技能</h4>
                   <small>
-                    {eligibleSkills} 个可导入 / 共 {skillCandidates.length} 个
+                    {selectionMeta(
+                      selectedSkillsCount,
+                      eligibleSkills,
+                      skillCandidates.length,
+                    )}
                   </small>
                 </div>
                 <div className="studio-orca-import__list" aria-label="Orca 技能候选">
@@ -1002,7 +1409,7 @@ export function OrcaImportSettings() {
                 <div className="between">
                   <h4>Bot</h4>
                   <small>
-                    {eligibleBots} 个可导入 / 共 {botCandidates.length} 个
+                    {selectionMeta(selectedBotsCount, eligibleBots, botCandidates.length)}
                   </small>
                 </div>
                 <div className="studio-orca-import__list" aria-label="Orca Bot 候选">
@@ -1049,7 +1456,11 @@ export function OrcaImportSettings() {
                 <div className="between">
                   <h4>自动化</h4>
                   <small>
-                    {eligibleAutomations} 个可导入 / 共 {automationCandidates.length} 个
+                    {selectionMeta(
+                      selectedAutomationsCount,
+                      eligibleAutomations,
+                      automationCandidates.length,
+                    )}
                   </small>
                 </div>
                 <div className="studio-orca-import__list" aria-label="Orca 自动化候选">
@@ -1109,42 +1520,6 @@ export function OrcaImportSettings() {
               </div>
             ) : null}
 
-            {importError ? (
-              <p className="page-notice page-notice--error" role="alert">
-                <CircleAlert size={14} aria-hidden="true" />
-                <span>{importError}</span>
-              </p>
-            ) : null}
-
-            {results.length > 0 ? (
-              <div className="studio-orca-import__results" role="status">
-                <h4>最近一次导入结果</h4>
-                <div className="studio-orca-import__list">
-                  {results.map((result) => (
-                    <div
-                      key={`${result.kind}:${result.id}`}
-                      className="studio-orca-import__result-row"
-                      data-import-status={result.status}
-                    >
-                      {result.status === 'imported' ? (
-                        <Check size={14} aria-hidden="true" />
-                      ) : (
-                        <CircleAlert size={14} aria-hidden="true" />
-                      )}
-                      <div className="stack flex">
-                        <b>
-                          <Pill tone={resultTone(result)}>{resultLabel(result)}</Pill>
-                          {resultKindLabel(result.kind)} · {result.name}
-                          {result.code ? ` · ${result.code}` : ''}
-                        </b>
-                        {result.message ? <small>{result.message}</small> : null}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-
             {hasImportedResults ? (
               <div
                 className="studio-orca-import__section"
@@ -1152,35 +1527,31 @@ export function OrcaImportSettings() {
                 aria-label="导入后操作"
                 data-orca-followup-panel="true"
               >
-                <div className="between">
+                <div className="between studio-orca-import__followup-head">
                   <h4>导入后操作</h4>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => void rescanFollowUp()}
-                    disabled={rescanBusy}
-                    data-orca-followup-action="rescan"
-                  >
-                    {rescanBusy ? (
-                      <Loader2 size={13} className="page-spin" aria-hidden="true" />
-                    ) : (
-                      <RefreshCw size={13} aria-hidden="true" />
-                    )}
-                    {rescanBusy ? '正在重新扫描…' : '重新扫描'}
-                  </button>
+                  <div className="studio-orca-import__summary-actions">
+                    {renderRescanStatusButton('followup')}
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => void rescanCandidates('followup')}
+                      disabled={rescanBusy}
+                      data-orca-followup-action="rescan"
+                    >
+                      {rescanBusy ? (
+                        <Loader2 size={13} className="page-spin" aria-hidden="true" />
+                      ) : (
+                        <RefreshCw size={13} aria-hidden="true" />
+                      )}
+                      {rescanBusy ? '正在重新扫描…' : '重新扫描'}
+                    </button>
+                  </div>
                 </div>
+                {renderRescanStatusDetail('followup')}
                 <small className="studio-orca-import__hint">
                   导入的 MCP 服务、Bot、自动化与 SSH
                   主机需要逐项核对后手动启用或测试；每项操作完成会自动重新扫描并刷新候选状态。
                 </small>
-                {rescanMessage ? (
-                  <p
-                    className={`page-notice ${rescanMessage.tone === 'error' ? 'page-notice--error' : 'page-notice--ok'}`}
-                    role={rescanMessage.tone === 'error' ? 'alert' : 'status'}
-                  >
-                    {rescanMessage.text}
-                  </p>
-                ) : null}
                 {followUpItemCount === 0 ? (
                   <small>
                     本次导入没有需要后续启用的 MCP 服务、Bot、自动化或需要测试的 SSH
@@ -1197,7 +1568,7 @@ export function OrcaImportSettings() {
                         ? 'busy'
                         : state.error
                           ? 'error'
-                          : state.success
+                          : state.success || enabled
                             ? 'ok'
                             : 'idle'
                       return (
@@ -1299,12 +1670,30 @@ export function OrcaImportSettings() {
                       const key = `bot:${botId}`
                       const state = followUp[key] ?? {}
                       const enabled = Boolean(botEnabled[botId])
+                      const profile = botProfiles[botId]
+                      const modelLabel = profile?.modelId
+                        ? modelCatalog[profile.modelId]?.name ?? profile.modelId
+                        : ''
+                      const toolLabels = (profile?.tools ?? []).map(
+                        (tool) => BOT_TOOL_LABELS[tool] ?? tool,
+                      )
+                      const projectLabels = (profile?.projectIds ?? []).map(
+                        (projectId) =>
+                          projects.find((project) => project.id === projectId)?.name ?? projectId,
+                      )
+                      const missing = profile
+                        ? [
+                            !profile.modelId ? '未选择模型' : '',
+                            toolLabels.length === 0 ? '未授权工具' : '',
+                            projectLabels.length === 0 ? '未关联项目' : '',
+                          ].filter(Boolean)
+                        : []
                       const pendingAutomations = pendingAutomationsForBot(detection, result.name)
                       const rowState = state.busy
                         ? 'busy'
                         : state.error
                           ? 'error'
-                          : state.success
+                          : state.success || enabled
                             ? 'ok'
                             : 'idle'
                       return (
@@ -1327,9 +1716,41 @@ export function OrcaImportSettings() {
                                 {enabled ? '已启用' : '待启用'}
                               </Pill>
                             </b>
-                            <small>
-                              默认停用；请核对模型、工具与项目范围后手动启用。启用后会自动重新扫描，关联自动化会变为可导入候选。
+                            <small role={enabled && state.success ? 'status' : undefined}>
+                              {enabled
+                                ? state.success ||
+                                  '模型、授权工具与项目范围见下方；关联自动化会随重新扫描更新。'
+                                : '默认停用；请核对模型、工具与项目范围后手动启用。启用后会自动重新扫描，关联自动化会变为可导入候选。'}
                             </small>
+                            {profile ? (
+                              <dl className="studio-orca-import__facts" data-orca-bot-details>
+                                <div>
+                                  <dt>模型</dt>
+                                  <dd className={modelLabel ? '' : 'warn'}>
+                                    {modelLabel || '未选择'}
+                                  </dd>
+                                </div>
+                                <div>
+                                  <dt>授权工具</dt>
+                                  <dd className={toolLabels.length > 0 ? '' : 'warn'}>
+                                    {toolLabels.join('、') || '未授权'}
+                                  </dd>
+                                </div>
+                                <div>
+                                  <dt>项目</dt>
+                                  <dd className={projectLabels.length > 0 ? '' : 'warn'}>
+                                    {projectLabels.join('、') || '未关联'}
+                                  </dd>
+                                </div>
+                              </dl>
+                            ) : (
+                              <small>正在读取已导入 Bot 的模型、工具与项目配置…</small>
+                            )}
+                            {missing.length > 0 ? (
+                              <small className="warn">
+                                配置缺项：{missing.join('、')}。可先打开编辑补齐，再启用。
+                              </small>
+                            ) : null}
                             {pendingAutomations.length > 0 && !enabled ? (
                               <small className="warn">
                                 有 {pendingAutomations.length} 个自动化等待此 Bot
@@ -1338,27 +1759,38 @@ export function OrcaImportSettings() {
                               </small>
                             ) : null}
                             <div className="row" style={{ flexWrap: 'wrap' }}>
+                              {!enabled ? (
+                                <button
+                                  type="button"
+                                  className="btn"
+                                  onClick={() => void enableBot(result)}
+                                  disabled={Boolean(state.busy)}
+                                  data-orca-followup-action="enable-bot"
+                                >
+                                  {state.busy === 'enable' ? (
+                                    <Loader2
+                                      size={13}
+                                      className="page-spin"
+                                      aria-hidden="true"
+                                    />
+                                  ) : (
+                                    <Check size={13} aria-hidden="true" />
+                                  )}
+                                  {state.busy === 'enable' ? '启用中…' : '启用 Bot'}
+                                </button>
+                              ) : null}
                               <button
                                 type="button"
                                 className="btn"
-                                onClick={() => void enableBot(result)}
-                                disabled={Boolean(state.busy) || enabled}
-                                data-orca-followup-action="enable-bot"
+                                onClick={() =>
+                                  actions.openSettings('bots', {
+                                    selected: botId,
+                                    name: result.name,
+                                  })
+                                }
+                                data-orca-followup-action="edit-bot"
                               >
-                                {state.busy === 'enable' ? (
-                                  <Loader2
-                                    size={13}
-                                    className="page-spin"
-                                    aria-hidden="true"
-                                  />
-                                ) : (
-                                  <Check size={13} aria-hidden="true" />
-                                )}
-                                {state.busy === 'enable'
-                                  ? '启用中…'
-                                  : enabled
-                                    ? '已启用 Bot'
-                                    : '启用 Bot'}
+                                编辑 Bot
                               </button>
                             </div>
                             {state.error ? (
@@ -1366,7 +1798,6 @@ export function OrcaImportSettings() {
                                 {state.error}
                               </small>
                             ) : null}
-                            {state.success ? <small role="status">{state.success}</small> : null}
                           </div>
                         </div>
                       )
@@ -1377,11 +1808,46 @@ export function OrcaImportSettings() {
                       const key = `automation:${automationId}`
                       const state = followUp[key] ?? {}
                       const enabled = Boolean(automationEnabled[automationId])
+                      const item = automationItems[automationId]
+                      const ownerTarget = item
+                        ? targets.find(
+                            (target) =>
+                              target.kind === item.owner.kind &&
+                              target.id === item.owner.id &&
+                              target.version === item.owner.version,
+                          )
+                        : null
+                      const ownerProfile =
+                        item?.owner.kind === 'bot' ? botProfiles[item.owner.id] : undefined
+                      const ownerMissing = Boolean(item && !ownerTarget && !ownerProfile)
+                      const ownerLabel = item
+                        ? ownerMissing
+                          ? ''
+                          : ownerTarget?.name ??
+                            ownerProfile?.name ??
+                            `${item.owner.kind}:${item.owner.id}`
+                        : ''
+                      const projectLabels = (item?.projectIds ?? []).map(
+                        (projectId) =>
+                          projects.find((project) => project.id === projectId)?.name ?? projectId,
+                      )
+                      const nextRunLabel = item?.nextRunAt
+                        ? formatDateTime(item.nextRunAt)
+                        : item?.schedule === 'manual'
+                          ? '仅手动运行'
+                          : '启用后计算'
+                      const missing = item
+                        ? [
+                            !ownerLabel ? '未关联执行者' : '',
+                            projectLabels.length === 0 ? '未关联项目' : '',
+                            !item.timeZone ? '未设置时区' : '',
+                          ].filter(Boolean)
+                        : []
                       const rowState = state.busy
                         ? 'busy'
                         : state.error
                           ? 'error'
-                          : state.success
+                          : state.success || enabled
                             ? 'ok'
                             : 'idle'
                       return (
@@ -1404,31 +1870,78 @@ export function OrcaImportSettings() {
                                 {enabled ? '已启用' : '待启用'}
                               </Pill>
                             </b>
-                            <small>
-                              默认停用；请核对关联 Bot、项目与触发时间后手动启用。启用后调度才会生效。
+                            <small role={enabled && state.success ? 'status' : undefined}>
+                              {enabled
+                                ? state.success ||
+                                  '执行 Bot、项目、时区与下次执行见下方；自动触发取决于全局定时调度。'
+                                : '默认停用；请核对关联 Bot、项目与触发时间后手动启用。启用后调度才会生效。'}
                             </small>
+                            {item ? (
+                              <dl className="studio-orca-import__facts" data-orca-automation-details>
+                                <div>
+                                  <dt>执行 Bot</dt>
+                                  <dd className={ownerLabel ? '' : 'warn'}>
+                                    {ownerLabel || '未关联'}
+                                  </dd>
+                                </div>
+                                <div>
+                                  <dt>项目</dt>
+                                  <dd className={projectLabels.length > 0 ? '' : 'warn'}>
+                                    {projectLabels.join('、') || '未关联'}
+                                  </dd>
+                                </div>
+                                <div>
+                                  <dt>时区</dt>
+                                  <dd className={item.timeZone ? '' : 'warn'}>
+                                    {item.timeZone || '未设置'}
+                                  </dd>
+                                </div>
+                                <div>
+                                  <dt>下次执行</dt>
+                                  <dd>{nextRunLabel}</dd>
+                                </div>
+                              </dl>
+                            ) : (
+                              <small>正在读取已导入自动化的执行者、项目、时区与下次执行时间…</small>
+                            )}
+                            {missing.length > 0 ? (
+                              <small className="warn">
+                                配置缺项：{missing.join('、')}。可先打开自动化补齐，再启用。
+                              </small>
+                            ) : null}
                             <div className="row" style={{ flexWrap: 'wrap' }}>
+                              {!enabled ? (
+                                <button
+                                  type="button"
+                                  className="btn"
+                                  onClick={() => void enableAutomation(result)}
+                                  disabled={Boolean(state.busy)}
+                                  data-orca-followup-action="enable-automation"
+                                >
+                                  {state.busy === 'enable' ? (
+                                    <Loader2
+                                      size={13}
+                                      className="page-spin"
+                                      aria-hidden="true"
+                                    />
+                                  ) : (
+                                    <Check size={13} aria-hidden="true" />
+                                  )}
+                                  {state.busy === 'enable' ? '启用中…' : '启用自动化'}
+                                </button>
+                              ) : null}
                               <button
                                 type="button"
                                 className="btn"
-                                onClick={() => void enableAutomation(result)}
-                                disabled={Boolean(state.busy) || enabled}
-                                data-orca-followup-action="enable-automation"
+                                onClick={() =>
+                                  actions.openPage(
+                                    'automations',
+                                    `#/automations?selected=${encodeURIComponent(automationId)}`,
+                                  )
+                                }
+                                data-orca-followup-action="edit-automation"
                               >
-                                {state.busy === 'enable' ? (
-                                  <Loader2
-                                    size={13}
-                                    className="page-spin"
-                                    aria-hidden="true"
-                                  />
-                                ) : (
-                                  <Check size={13} aria-hidden="true" />
-                                )}
-                                {state.busy === 'enable'
-                                  ? '启用中…'
-                                  : enabled
-                                    ? '已启用自动化'
-                                    : '启用自动化'}
+                                打开自动化
                               </button>
                             </div>
                             {state.error ? (
@@ -1436,7 +1949,6 @@ export function OrcaImportSettings() {
                                 {state.error}
                               </small>
                             ) : null}
-                            {state.success ? <small role="status">{state.success}</small> : null}
                           </div>
                         </div>
                       )
@@ -1510,24 +2022,26 @@ export function OrcaImportSettings() {
               </div>
             ) : null}
 
-            <div className="studio-orca-import__actions">
-              <small>
-                已选择 {selectedCount} 项；导入不会修改或删除 Orca 原配置。
-              </small>
-              <button
-                type="button"
-                className="btn primary"
-                onClick={() => void runImport()}
-                disabled={busy || selectedCount === 0 || !detection.detected}
-              >
-                {busy ? (
-                  <Loader2 size={14} className="page-spin" aria-hidden="true" />
-                ) : (
-                  <Download size={14} aria-hidden="true" />
-                )}
-                {busy ? '正在导入…' : '导入所选配置'}
-              </button>
-            </div>
+            {eligibleTotal > 0 ? (
+              <div className="studio-orca-import__actions">
+                <small>
+                  已选 {selectedCount}/{eligibleTotal} · 导入 {selectedCount} 项
+                </small>
+                <button
+                  type="button"
+                  className="btn primary"
+                  onClick={() => void runImport()}
+                  disabled={busy || selectedCount === 0}
+                >
+                  {busy ? (
+                    <Loader2 size={14} className="page-spin" aria-hidden="true" />
+                  ) : (
+                    <Download size={14} aria-hidden="true" />
+                  )}
+                  {busy ? `正在导入 ${selectedCount} 项…` : `导入 ${selectedCount} 项`}
+                </button>
+              </div>
+            ) : null}
           </>
         ) : null}
       </div>

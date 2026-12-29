@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import {
   Activity,
   Clock,
@@ -17,11 +17,13 @@ import {
   getAttemptRecords,
   p1ErrorMessage,
   type P1AttemptRecord,
+  type P1AttemptRecords,
 } from '../../features/studio/p1/p1Api'
 import {
   attemptDisplayName,
   attemptDuration,
   attemptOutcomeLabel,
+  focusedAttempt,
   formatClock,
   formatDateTime,
   formatDurationMs,
@@ -34,6 +36,7 @@ import {
   stepStateLabel,
 } from '../views/viewUtils'
 import type { BenchPaneProps } from './DetailsTab'
+import { useAttemptFocus } from './benchFocus'
 
 function outcomeTag(outcome: string | null | undefined): string {
   switch (outcome) {
@@ -101,7 +104,7 @@ function ActivityKindIcon({ kind }: { kind: string }) {
 
 export default function TraceTab({ projection, conversationId }: BenchPaneProps) {
   const attempts = sortedAttempts(projection?.attempts)
-  const [attemptId, setAttemptId] = useState<string | null>(null)
+  const [focus, setFocus] = useAttemptFocus('trace', conversationId)
   const [records, setRecords] = useState<P1AttemptRecord[]>([])
   const [nextAfter, setNextAfter] = useState(0)
   const [hasMore, setHasMore] = useState(false)
@@ -112,18 +115,22 @@ export default function TraceTab({ projection, conversationId }: BenchPaneProps)
   const [reloadKey, setReloadKey] = useState(0)
   const seqRef = useRef(0)
 
-  const selectedAttempt =
-    attempts.find((attempt) => attempt.id === attemptId) ??
-    attempts.find((attempt) => attempt.outcome === 'pending') ??
-    attempts[0] ??
-    null
+  const selectedAttempt = focusedAttempt(attempts, focus, (attempt) => attempt.outcome === 'pending')
   const activeAttemptId = selectedAttempt?.id ?? null
+  const activeProjectId = selectedAttempt?.projectId ?? null
+  const activeRunId = selectedAttempt?.runId ?? null
+  const checkPage = (result: P1AttemptRecords) => {
+    if (result.attemptId !== activeAttemptId || result.projectId !== activeProjectId || result.runId !== activeRunId) {
+      throw new Error('返回的记录与当前选择的项目或运行实例不一致，请重新加载。')
+    }
+  }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const seq = ++seqRef.current
     setRecords([])
     setNextAfter(0)
     setHasMore(false)
+    setLoadingMore(false)
     setComplete(false)
     setError(null)
     if (!conversationId || !selectedAttempt) {
@@ -134,6 +141,7 @@ export default function TraceTab({ projection, conversationId }: BenchPaneProps)
     getAttemptRecords(conversationId, selectedAttempt.id, { limit: 100 })
       .then((result) => {
         if (seq !== seqRef.current) return
+        checkPage(result)
         setRecords(result.records)
         setNextAfter(result.nextAfter)
         setHasMore(result.hasMore)
@@ -145,15 +153,17 @@ export default function TraceTab({ projection, conversationId }: BenchPaneProps)
       .finally(() => {
         if (seq === seqRef.current) setLoading(false)
       })
-  }, [conversationId, activeAttemptId, reloadKey])
+  }, [conversationId, activeProjectId, activeRunId, activeAttemptId, reloadKey])
 
   const loadMore = () => {
-    if (!conversationId || !selectedAttempt || !hasMore) return
+    if (!conversationId || !selectedAttempt || !hasMore || loadingMore) return
     const seq = seqRef.current
+    setError(null)
     setLoadingMore(true)
     getAttemptRecords(conversationId, selectedAttempt.id, { after: nextAfter, limit: 100 })
       .then((result) => {
         if (seq !== seqRef.current) return
+        checkPage(result)
         setRecords((previous) => [...previous, ...result.records])
         setNextAfter(result.nextAfter)
         setHasMore(result.hasMore)
@@ -181,26 +191,63 @@ export default function TraceTab({ projection, conversationId }: BenchPaneProps)
     )
   }
 
+  const toolbar = (
+    <div className="bench-toolbar">
+      {attempts.length > 0 ? (
+        <label className="bench-select">
+          <span>尝试</span>
+          <select
+            value={activeAttemptId ?? ''}
+            onChange={(event) => setFocus({ conversationId, attemptId: event.target.value })}
+          >
+            {!selectedAttempt ? <option value="" disabled>请选择执行记录</option> : null}
+            {attempts.map((attempt) => (
+              <option key={attempt.id} value={attempt.id}>
+                {attemptDisplayName(attempt, projection)} · {attemptOutcomeLabel(attempt.outcome)}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : (
+        <span className="bench-muted">尚无执行尝试</span>
+      )}
+      <button
+        type="button"
+        className="bench-icon-btn"
+        onClick={() => setReloadKey((key) => key + 1)}
+        title="刷新执行记录"
+        aria-label="刷新执行记录"
+      >
+        <RefreshCw size={14} />
+      </button>
+    </div>
+  )
+
+  if (!selectedAttempt && (focus?.projectId || focus?.attemptId)) {
+    return (
+      <div className="bench-pane bench-trace">
+        {toolbar}
+        <div className="bench-empty" role="status">该项目的执行记录不可用，请重新选择。</div>
+      </div>
+    )
+  }
+
   const planSteps = sortedSteps(projection.plan)
-  const scopedSteps = selectedAttempt
+  const displaySteps = selectedAttempt
     ? planSteps.filter(
         (step) => step.projectId === selectedAttempt.projectId || step.attemptId === selectedAttempt.id,
       )
     : planSteps
-  const displaySteps = scopedSteps.length > 0 ? scopedSteps : planSteps
   const projectCode = selectedAttempt
     ? projectCodeForAttempt(selectedAttempt, projection.members)
     : null
 
   const allItems = [...(projection.items ?? [])]
     .filter((item) => (item.body ?? '').trim().length > 0)
-    .reverse()
-  const attemptItems = selectedAttempt
-    ? allItems.filter((item) => itemAttemptId(item) === selectedAttempt.id)
-    : []
+    .toReversed()
   const fallbackItems = (
-    attemptItems.length > 0
-      ? attemptItems
+    selectedAttempt
+      ? allItems.filter((item) => itemAttemptId(item) === selectedAttempt.id)
       : allItems.filter((item) =>
           ['activity', 'change', 'test', 'message', 'collaboration', 'system', 'recovery'].includes(
             item.kind,
@@ -210,32 +257,7 @@ export default function TraceTab({ projection, conversationId }: BenchPaneProps)
 
   return (
     <div className="bench-pane bench-trace">
-      <div className="bench-toolbar">
-        {attempts.length > 0 ? (
-          <label className="bench-select">
-            <span>尝试</span>
-            <select value={activeAttemptId ?? ''} onChange={(event) => setAttemptId(event.target.value)}>
-              {attempts.map((attempt) => (
-                <option key={attempt.id} value={attempt.id}>
-                  {attemptDisplayName(attempt, projection)} · {attemptOutcomeLabel(attempt.outcome)}
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : (
-          <span className="bench-muted">尚无执行尝试</span>
-        )}
-        <button
-          type="button"
-          className="bench-icon-btn"
-          onClick={() => setReloadKey((key) => key + 1)}
-          title="刷新执行记录"
-          aria-label="刷新执行记录"
-        >
-          <RefreshCw size={14} />
-        </button>
-      </div>
-
+      {toolbar}
       {selectedAttempt ? (
         <div className="bench-trace-summary">
           <div className="bench-row bench-wrap">
@@ -318,7 +340,7 @@ export default function TraceTab({ projection, conversationId }: BenchPaneProps)
             <button
               type="button"
               className="bench-btn bench-btn--sm"
-              onClick={() => setReloadKey((key) => key + 1)}
+              onClick={hasMore ? loadMore : () => setReloadKey((key) => key + 1)}
             >
               重试
             </button>
@@ -392,9 +414,9 @@ export default function TraceTab({ projection, conversationId }: BenchPaneProps)
           <header className="bench-section-head">
             <h3>
               <FileText size={14} />
-              投影活动
+              {selectedAttempt ? '本次执行的活动' : '会话活动'}
             </h3>
-            <span className="bench-muted">回退展示 · {fallbackItems.length} 条</span>
+            <span className="bench-muted">{fallbackItems.length} 条</span>
           </header>
           <ul className="bench-activity-list">
             {fallbackItems.map((item) => (

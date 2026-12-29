@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -12,6 +13,7 @@ import {
   Boxes,
   Check,
   ChevronDown,
+  ChevronUp,
   Circle,
   Clock,
   FolderGit2,
@@ -55,6 +57,7 @@ import {
   type P1WorkflowStepDef,
 } from '../../features/studio/p1/p1Api'
 import { useStudio, useStudioActions } from '../store'
+import { prefersReducedMotion } from '../shell/motion'
 import { errorText, isDraftKey, targetKeyOf } from '../types'
 import {
   ErrorLine,
@@ -130,12 +133,6 @@ const EVENT_LABELS: Record<string, string> = {
   skipped: '已跳过',
 }
 
-const APPROVAL_LABELS: Record<string, string> = {
-  auto: '按目标审批',
-  before_summary: '汇总前审批',
-  none: '全程自动',
-}
-
 function isConflictError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false
   const candidate = error as { status?: number; code?: string }
@@ -156,7 +153,25 @@ interface RecentRun {
   runId: string
   title: string
   state: string
+  projectLabel?: string
   at: number
+}
+
+function recentRunProjectLabel(
+  run: Pick<P1WorkflowRun, 'steps'>,
+  projects: Array<{ id: string; code?: string | null }>,
+): string {
+  const ids = Array.from(
+    new Set(
+      (run.steps ?? [])
+        .map((step) => step.projectId?.trim())
+        .filter((id): id is string => Boolean(id)),
+    ),
+  )
+  if (ids.length === 0) return '未指定项目'
+  const codes = ids.map((id) => projects.find((project) => project.id === id)?.code ?? id)
+  const first = codes[0] ?? '未指定项目'
+  return codes.length === 1 ? first : `${first} +${codes.length - 1}`
 }
 
 function readRecentRuns(): RecentRun[] {
@@ -197,11 +212,6 @@ function stepStateLabel(state?: string | null): string {
   return STEP_LABELS[state] ?? state
 }
 
-function approvalLabel(value?: string | null): string {
-  if (!value) return '—'
-  return APPROVAL_LABELS[value] ?? value
-}
-
 function formatOutput(value: unknown): string {
   if (value === null || value === undefined) return ''
   if (typeof value === 'string') return value
@@ -211,6 +221,79 @@ function formatOutput(value: unknown): string {
   } catch {
     return String(value)
   }
+}
+
+interface DecisionRecord {
+  decision: string
+  label: string
+  reason: string | null
+  decidedAt: string | null
+  raw: unknown
+}
+
+function readDecisionRecord(value: unknown): DecisionRecord | null {
+  let candidate = value
+  if (typeof candidate === 'string') {
+    const trimmed = candidate.trim()
+    if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null
+    try {
+      candidate = JSON.parse(trimmed) as unknown
+    } catch {
+      return null
+    }
+  }
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return null
+  const record = candidate as Record<string, unknown>
+  if (typeof record.decision !== 'string') return null
+  if (!('reason' in record) && !('decidedAt' in record)) return null
+  const decision = record.decision
+  const label =
+    decision === 'approved'
+      ? '已批准'
+      : decision === 'rejected'
+        ? '已退回'
+        : decision
+  return {
+    decision,
+    label,
+    reason: typeof record.reason === 'string' && record.reason.trim() ? record.reason.trim() : null,
+    decidedAt: typeof record.decidedAt === 'string' && record.decidedAt ? record.decidedAt : null,
+    raw: candidate,
+  }
+}
+
+function formatLocalDateTime(value?: string | null): string {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return `${date.getFullYear()}-${padTwo(date.getMonth() + 1)}-${padTwo(date.getDate())} ${padTwo(
+    date.getHours(),
+  )}:${padTwo(date.getMinutes())}:${padTwo(date.getSeconds())}`
+}
+
+function padTwo(value: number): string {
+  return String(value).padStart(2, '0')
+}
+
+function nextStepActionHint(state?: string | null): string {
+  if (state === 'waiting_decision') return '批准或退回'
+  if (state === 'waiting_reply' || state === 'running') return '答复或发送指令'
+  if (state === 'failed') return '重试'
+  return ''
+}
+
+interface ConflictReceipt {
+  runId: string
+  stepId: string | null
+  message: string
+  refreshed: boolean
+  actionLabel: string
+  subject: string
+  fromState: string
+  toState: string
+  revision: number | null
+  latestEvent?: string
+  serverMessage?: string
 }
 
 function eventTone(kind: string): string {
@@ -262,6 +345,107 @@ interface DefStepDraft {
   output: string
   dependsOn: string[]
   gate: boolean
+}
+
+interface DefJsonIssue {
+  message: string
+  line: number
+  column: number
+  position: number
+  expected: string
+}
+
+interface DefSaveError {
+  message: string
+  stepCount: number
+}
+
+function lineColumnAt(source: string, position: number): { line: number; column: number } {
+  const safePosition = Math.max(0, Math.min(position, source.length))
+  const before = source.slice(0, safePosition)
+  const lines = before.split('\n')
+  return {
+    line: lines.length,
+    column: (lines.at(-1)?.length ?? 0) + 1,
+  }
+}
+
+function offsetAtLineColumn(source: string, line: number, column: number): number {
+  const lines = source.split('\n')
+  let offset = 0
+  for (let index = 0; index < Math.max(0, line - 1); index += 1) {
+    offset += (lines[index]?.length ?? 0) + 1
+  }
+  return Math.min(source.length, offset + Math.max(0, column - 1))
+}
+
+function expectedJsonToken(source: string, message: string): string {
+  const expectedMatch =
+    message.match(/Expected (.+?) after .+? in JSON/i) ??
+    message.match(/Expected (.+?) in JSON/i)
+  if (expectedMatch?.[1]) return expectedMatch[1]
+  const alternateMatch = message.match(/expected (.+?)(?: at position|$)/i)
+  if (alternateMatch?.[1]) return alternateMatch[1]
+  if (!/Unexpected end of JSON input/i.test(message)) return '有效的 JSON 值'
+
+  const stack: string[] = []
+  let inString = false
+  let escaped = false
+  for (const character of source) {
+    if (inString) {
+      if (escaped) {
+        escaped = false
+      } else if (character === '\\') {
+        escaped = true
+      } else if (character === '"') {
+        inString = false
+      }
+      continue
+    }
+    if (character === '"') {
+      inString = true
+    } else if (character === '{') {
+      stack.push('}')
+    } else if (character === '[') {
+      stack.push(']')
+    } else if (character === stack.at(-1)) {
+      stack.pop()
+    }
+  }
+  if (inString) return '"'
+  return stack.at(-1) ?? 'JSON 值'
+}
+
+function parseJsonIssue(source: string, caught: unknown): DefJsonIssue {
+  const rawMessage = caught instanceof Error ? caught.message : String(caught)
+  const lineColumnMatch = rawMessage.match(/line\s+(\d+)\s+column\s+(\d+)/i)
+  const positionMatch = rawMessage.match(/position\s+(\d+)/i)
+  let position = source.length
+  if (positionMatch?.[1]) {
+    position = Number(positionMatch[1])
+  } else if (lineColumnMatch?.[1] && lineColumnMatch[2]) {
+    position = offsetAtLineColumn(
+      source,
+      Number(lineColumnMatch[1]),
+      Number(lineColumnMatch[2]),
+    )
+  } else if (!/Unexpected end of JSON input/i.test(rawMessage)) {
+    position = source.length
+  }
+  position = Math.max(0, Math.min(Number.isFinite(position) ? position : source.length, source.length))
+  const location = lineColumnAt(source, position)
+  const message =
+    rawMessage
+      .replace(/\s+in JSON at position \d+(?:\s+\(line \d+ column \d+\))?$/i, '')
+      .replace(/\s+at position \d+(?:\s+\(line \d+ column \d+\))?$/i, '')
+      .trim() || rawMessage
+  return {
+    message,
+    line: location.line,
+    column: location.column,
+    position,
+    expected: expectedJsonToken(source, rawMessage),
+  }
 }
 
 function p1KeyOfTarget(target: { kind: string; id: string; version: number }): string {
@@ -493,6 +677,15 @@ export default function OrchestrationPage() {
   const [defJsonDirty, setDefJsonDirty] = useState(false)
   const [defAdvancedOpen, setDefAdvancedOpen] = useState(false)
   const [defFormError, setDefFormError] = useState('')
+  const [defJsonIssue, setDefJsonIssue] = useState<DefJsonIssue | null>(null)
+  const [defSaveError, setDefSaveError] = useState<DefSaveError | null>(null)
+  const [createdDefId, setCreatedDefId] = useState<string | null>(null)
+  const defFormRef = useRef<HTMLFormElement | null>(null)
+  const defFormReturnRef = useRef<HTMLButtonElement | null>(null)
+  const defTabRef = useRef<HTMLButtonElement | null>(null)
+  const defJsonRef = useRef<HTMLTextAreaElement | null>(null)
+  const defJsonIssueRef = useRef<HTMLDivElement | null>(null)
+  const definitionRowRefs = useRef(new Map<string, HTMLDivElement>())
   const defKeys = useIdempotencyKey('studio-workflow')
 
   const [goal, setGoal] = useState('')
@@ -517,8 +710,23 @@ export default function OrchestrationPage() {
   const [note, setNote] = useState('')
   const [actionBusy, setActionBusy] = useState('')
   const [actionError, setActionError] = useState('')
+  const [actionErrorKind, setActionErrorKind] = useState<RunActionKind | ''>('')
+  const [conflictReceipt, setConflictReceipt] = useState<ConflictReceipt | null>(null)
+  const [conflictDetailOpen, setConflictDetailOpen] = useState(false)
+  const [conflictReloading, setConflictReloading] = useState(false)
+  const [composeOpen, setComposeOpen] = useState(() => recentRuns.length === 0)
+  const [compactGoalExpanded, setCompactGoalExpanded] = useState(false)
+  const [runGoalExpanded, setRunGoalExpanded] = useState(false)
   const actionInFlightRef = useRef(false)
   const actionKeys = useIdempotencyKey('workflow-action')
+  const prefContentRef = useRef<HTMLDivElement | null>(null)
+  const goalRef = useRef<HTMLTextAreaElement | null>(null)
+  const compactPlanButtonRef = useRef<HTMLButtonElement | null>(null)
+  const conflictReceiptRef = useRef<HTMLDivElement | null>(null)
+  const composeScrollRef = useRef(0)
+  const composeRestoreRef = useRef(false)
+  const focusComposerRef = useRef(false)
+  const focusCompactPlanRef = useRef(false)
 
   const loadDefinitions = useCallback(
     async (quiet = false) => {
@@ -555,6 +763,25 @@ export default function OrchestrationPage() {
       cancelled = true
     }
   }, [loadDefinitions])
+
+  useEffect(() => {
+    if (!createdDefId || defBusy) return
+    const row = definitionRowRefs.current.get(createdDefId)
+    if (!row) return
+    const frame = window.requestAnimationFrame(() => {
+      row.scrollIntoView({
+        block: 'center',
+        inline: 'nearest',
+        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+      })
+      row.querySelector<HTMLButtonElement>('.dt-task')?.focus({ preventScroll: true })
+    })
+    const timer = window.setTimeout(() => setCreatedDefId(null), 1800)
+    return () => {
+      window.cancelAnimationFrame(frame)
+      window.clearTimeout(timer)
+    }
+  }, [createdDefId, defBusy])
 
   const spaceOptions = useMemo(() => {
     const map = new Map<string, P1LegacySpace>()
@@ -633,14 +860,32 @@ export default function OrchestrationPage() {
   const openRun = useCallback(
     async (
       runId: string,
-      opts: { silent?: boolean; keepStep?: boolean; background?: boolean } = {},
+      opts: {
+        silent?: boolean
+        keepStep?: boolean
+        background?: boolean
+        collapseCompose?: boolean
+      } = {},
     ) => {
-      const { silent = false, keepStep = false, background = false } = opts
+      const {
+        silent = false,
+        keepStep = false,
+        background = false,
+        collapseCompose = false,
+      } = opts
+      if (collapseCompose) {
+        composeScrollRef.current = prefContentRef.current?.scrollTop ?? 0
+        setComposeOpen(false)
+      }
       setSelectedRunId(runId)
       if (!background) setRunLoading(true)
       if (!background && !keepStep) {
         setRun(null)
         setEvents([])
+      }
+      if (!silent && !background) {
+        setConflictReceipt(null)
+        setConflictDetailOpen(false)
       }
       try {
         const [runData, eventData] = await Promise.all([
@@ -650,8 +895,9 @@ export default function OrchestrationPage() {
             nextAfter: 0,
           })),
         ])
+        const nextEvents = Array.isArray(eventData.items) ? eventData.items : []
         setRun(runData)
-        setEvents(Array.isArray(eventData.items) ? eventData.items : [])
+        setEvents(nextEvents)
         const steps = Array.isArray(runData.steps) ? runData.steps : []
         setSelectedStepId((previous) => {
           if (keepStep && previous && steps.some((step) => step.stepId === previous)) return previous
@@ -667,6 +913,7 @@ export default function OrchestrationPage() {
         if (!silent) {
           setRunError('')
           setActionError('')
+          setActionErrorKind('')
         }
         if (!background) {
           const title =
@@ -676,6 +923,7 @@ export default function OrchestrationPage() {
             runId,
             title: title.slice(0, 80),
             state: runData.state,
+            projectLabel: recentRunProjectLabel(runData, projects),
             at: Date.now(),
           }
           setRecentRuns((previous) => {
@@ -684,6 +932,7 @@ export default function OrchestrationPage() {
             return next
           })
         }
+        return { run: runData, events: nextEvents }
       } catch (caught) {
         if (!silent) {
           const message = errorText(caught)
@@ -698,12 +947,14 @@ export default function OrchestrationPage() {
           })
           setSelectedRunId((previous) => (previous === runId ? null : previous))
           setRun((previous) => (previous?.runId === runId ? null : previous))
+          setComposeOpen(true)
         }
+        return null
       } finally {
         if (!background) setRunLoading(false)
       }
     },
-    [actions],
+    [actions, projects],
   )
 
   const bootRecentRef = useRef(false)
@@ -711,7 +962,7 @@ export default function OrchestrationPage() {
     if (bootRecentRef.current) return
     bootRecentRef.current = true
     const first = recentRuns[0]
-    if (first) void openRun(first.runId, { silent: true })
+    if (first) void openRun(first.runId, { silent: true, collapseCompose: true })
   }, [openRun, recentRuns])
 
   const currentRunState = run?.state
@@ -731,8 +982,64 @@ export default function OrchestrationPage() {
     : null
 
   useEffect(() => {
+    setRunGoalExpanded(false)
+    setCompactGoalExpanded(false)
+  }, [selectedRunId])
+
+  useLayoutEffect(() => {
+    if (composeOpen && tab === 'runs') {
+      if (composeRestoreRef.current) {
+        composeRestoreRef.current = false
+        if (prefContentRef.current) prefContentRef.current.scrollTop = composeScrollRef.current
+      }
+      if (focusComposerRef.current) {
+        focusComposerRef.current = false
+        goalRef.current?.focus({ preventScroll: true })
+      }
+      return
+    }
+    if (focusCompactPlanRef.current) {
+      focusCompactPlanRef.current = false
+      compactPlanButtonRef.current?.focus({ preventScroll: true })
+    }
+  }, [composeOpen, tab])
+
+  useEffect(() => {
+    if (!conflictReceipt) return
+    const frame = window.requestAnimationFrame(() => {
+      const receipt = conflictReceiptRef.current
+      if (!receipt) return
+      receipt.scrollIntoView({
+        block: 'nearest',
+        inline: 'nearest',
+        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+      })
+      receipt.focus({ preventScroll: true })
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [conflictReceipt])
+
+  useEffect(() => {
+    if (!conflictReceipt) return
+    if (selectedRunId !== conflictReceipt.runId) {
+      setConflictReceipt(null)
+      setConflictDetailOpen(false)
+      return
+    }
+    if (
+      conflictReceipt.stepId &&
+      selectedStepId &&
+      selectedStepId !== conflictReceipt.stepId
+    ) {
+      setConflictReceipt(null)
+      setConflictDetailOpen(false)
+    }
+  }, [selectedRunId, selectedStepId, conflictReceipt])
+
+  useEffect(() => {
     setNote('')
     setActionError('')
+    setActionErrorKind('')
   }, [selectedStepId, selectedRunId])
 
   const selectSpace = (nextId: string) => {
@@ -837,7 +1144,7 @@ export default function OrchestrationPage() {
         )
       }
       setTab('runs')
-      await openRun(result.runId)
+      await openRun(result.runId, { collapseCompose: true })
     } catch (caught) {
       const message = errorText(caught)
       setFormError(message)
@@ -854,11 +1161,13 @@ export default function OrchestrationPage() {
     if (kind === 'message' || kind === 'retry' || kind === 'approve' || kind === 'reject') {
       if (!selectedStep) {
         setActionError('请先选择一个步骤。')
+        setActionErrorKind(kind)
         return
       }
       const attempt = selectedAttempt
       if (!attempt) {
         setActionError('该步骤尚无尝试记录，暂时不能执行此操作。')
+        setActionErrorKind(kind)
         return
       }
       body.stepId = selectedStep.stepId
@@ -866,6 +1175,7 @@ export default function OrchestrationPage() {
       if (kind === 'message') {
         if (!noteText) {
           setActionError('请填写要发送的消息。')
+          setActionErrorKind(kind)
           return
         }
         body.message = noteText
@@ -878,6 +1188,9 @@ export default function OrchestrationPage() {
     actionInFlightRef.current = true
     setActionBusy(kind)
     setActionError('')
+    setActionErrorKind('')
+    setConflictReceipt(null)
+    setConflictDetailOpen(false)
     try {
       const result = await applyStudioWorkflowRunAction(
         run.runId,
@@ -885,6 +1198,9 @@ export default function OrchestrationPage() {
         actionKeys.keyFor(JSON.stringify([run.runId, body])),
       )
       actionKeys.reset()
+      setActionError('')
+      setActionErrorKind('')
+      setConflictReceipt(null)
       actions.showToast(
         '已提交操作',
         `${ACTION_LABELS[kind] ?? kind} · ${runStateLabel(result.state)} · 修订 ${result.revision}`,
@@ -896,13 +1212,73 @@ export default function OrchestrationPage() {
       const message = errorText(caught)
       if (isConflictError(caught)) {
         actionKeys.reset()
-        await openRun(run.runId, { keepStep: true, silent: true })
-        const hint = '运行状态已变化，已刷新到最新状态；请核对当前步骤与尝试记录后再重试。'
-        setActionError(`${hint}（${message}）`)
-        actions.showToast('状态已刷新', `${hint} ${message}`, 'warn')
+        const actionLabel = ACTION_LABELS[kind] ?? kind
+        const subject = selectedStep
+          ? `步骤「${selectedStep.title || selectedStep.stepId}」`
+          : '本次运行'
+        const fromState = selectedStep
+          ? stepStateLabel(selectedStep.state)
+          : runStateLabel(run.state)
+        const refreshed = await openRun(run.runId, { keepStep: true, silent: true })
+        const nextStep =
+          selectedStep && refreshed
+            ? refreshed.run.steps.find((step) => step.stepId === selectedStep.stepId) ?? null
+            : null
+        const toState = refreshed
+          ? nextStep
+            ? stepStateLabel(nextStep.state)
+            : runStateLabel(refreshed.run.state)
+          : fromState
+        const latestEvent = refreshed?.events
+          .filter((event) => !selectedStep || event.stepId === selectedStep.stepId)
+          .toSorted((a, b) => b.seq - a.seq)[0]
+        if (refreshed) {
+          const nextAction = nextStep ? nextStepActionHint(nextStep.state) : ''
+          const stateChanged = fromState !== toState
+          const receipt = stateChanged
+            ? `未能${actionLabel}：${subject}已从「${fromState}」变为「${toState}」${
+                nextAction ? `，当前可${nextAction}` : ''
+              }。已刷新至修订 ${refreshed.run.revision}。`
+            : `未能${actionLabel}：${subject}仍为「${toState}」，但运行已更新至修订 ${
+                refreshed.run.revision
+              }。请核对最新尝试后再操作。`
+          setConflictReceipt({
+            runId: run.runId,
+            stepId: nextStep?.stepId ?? null,
+            message: receipt,
+            refreshed: true,
+            actionLabel,
+            subject,
+            fromState,
+            toState,
+            revision: refreshed.run.revision,
+            latestEvent: latestEvent
+              ? `${EVENT_LABELS[latestEvent.kind] ?? latestEvent.kind}：${latestEvent.text}`
+              : undefined,
+            serverMessage: message,
+          })
+        } else {
+          setConflictReceipt({
+            runId: run.runId,
+            stepId: selectedStep?.stepId ?? null,
+            message: `未能${actionLabel}：${subject}状态已变化，但刷新最新状态失败。请重新加载后再操作。`,
+            refreshed: false,
+            actionLabel,
+            subject,
+            fromState,
+            toState,
+            revision: null,
+            serverMessage: message,
+          })
+        }
+        setActionError('')
+        setActionErrorKind(kind)
+        setConflictDetailOpen(false)
       } else {
+        setConflictReceipt(null)
         setActionError(message)
-        actions.showToast('操作失败', message, 'error')
+        setActionErrorKind(kind)
+        if (kind !== 'stop') actions.showToast('操作失败', message, 'error')
         void openRun(run.runId, { keepStep: true, silent: true, background: true })
       }
     } finally {
@@ -911,10 +1287,50 @@ export default function OrchestrationPage() {
     }
   }
 
+  const openComposer = () => {
+    focusComposerRef.current = true
+    if (tab === 'runs' && !composeOpen) {
+      composeRestoreRef.current = true
+    } else if (tab === 'definitions') {
+      composeScrollRef.current = 0
+      composeRestoreRef.current = true
+    }
+    setTab('runs')
+    setComposeOpen(true)
+  }
+
+  const collapseComposer = () => {
+    composeScrollRef.current = prefContentRef.current?.scrollTop ?? 0
+    focusCompactPlanRef.current = true
+    setComposeOpen(false)
+  }
+
+  const retryConflictReload = async () => {
+    if (!conflictReceipt || conflictReloading) return
+    setConflictReloading(true)
+    const refreshed = await openRun(conflictReceipt.runId, {
+      keepStep: true,
+      silent: true,
+    })
+    setConflictReloading(false)
+    if (!refreshed) return
+    setConflictReceipt(null)
+    setConflictDetailOpen(false)
+    setActionError('')
+    setActionErrorKind('')
+    actions.showToast(
+      '已重新加载最新状态',
+      `${runStateLabel(refreshed.run.state)} · 修订 ${refreshed.run.revision}`,
+      'ok',
+    )
+  }
+
   const commitDefSteps = (next: DefStepDraft[]) => {
     setDefSteps(next)
     setDefStepsText(draftStepsJson(next, targets))
     setDefJsonDirty(false)
+    setDefJsonIssue(null)
+    setDefFormError('')
   }
 
   const updateDefStep = (index: number, patch: Partial<DefStepDraft>) => {
@@ -999,12 +1415,28 @@ export default function OrchestrationPage() {
     return stepsToDrafts(defaultSteps(owner, projectId))
   }
 
-  const openDefCreate = () => {
+  const closeDefForm = () => {
+    const returnTarget = defFormReturnRef.current
+    setShowDefForm(false)
+    setDefJsonDirty(false)
+    setDefJsonIssue(null)
+    setDefFormError('')
+    setDefSaveError(null)
+    window.requestAnimationFrame(() => {
+      if (returnTarget?.isConnected) {
+        returnTarget.focus()
+      } else {
+        defTabRef.current?.focus()
+      }
+    })
+  }
+
+  const openDefCreate = (trigger?: HTMLButtonElement) => {
     if (showDefForm) {
-      setShowDefForm(false)
-      setDefJsonDirty(false)
+      closeDefForm()
       return
     }
+    defFormReturnRef.current = trigger ?? null
     const owner =
       targets.find((target) => targetKeyOf(target) === defOwnerKey) ??
       targets.find((target) => target.kind === 'team') ??
@@ -1020,6 +1452,9 @@ export default function OrchestrationPage() {
     setDefProjectIds([])
     setDefGoal('')
     setDefFormError('')
+    setDefJsonIssue(null)
+    setDefSaveError(null)
+    setCreatedDefId(null)
     setDefAdvancedOpen(false)
     setDefJsonDirty(false)
     setDefSteps(drafts)
@@ -1035,14 +1470,33 @@ export default function OrchestrationPage() {
     commitDefSteps(defaultStepsFor(defOwnerKey, projectId))
   }
 
+  const focusDefJsonIssue = (issue: DefJsonIssue) => {
+    setDefAdvancedOpen(true)
+    window.requestAnimationFrame(() => {
+      const textarea = defJsonRef.current
+      if (!textarea) return
+      textarea.focus()
+      textarea.setSelectionRange(issue.position, issue.position)
+      defJsonIssueRef.current?.scrollIntoView({
+        block: 'nearest',
+        inline: 'nearest',
+      })
+    })
+  }
+
+  const reportDefJsonIssue = (caught: unknown) => {
+    const issue = parseJsonIssue(defStepsText, caught)
+    setDefJsonIssue(issue)
+    setDefFormError('')
+    focusDefJsonIssue(issue)
+  }
+
   const applyDefJsonToForm = () => {
     let parsed: unknown
     try {
       parsed = JSON.parse(defStepsText)
     } catch (caught) {
-      setDefFormError(
-        `步骤 JSON 解析失败：${caught instanceof Error ? caught.message : String(caught)}`,
-      )
+      reportDefJsonIssue(caught)
       return
     }
     if (!Array.isArray(parsed) || parsed.length === 0) {
@@ -1082,12 +1536,14 @@ export default function OrchestrationPage() {
     }
     setDefSteps(drafts)
     setDefJsonDirty(false)
+    setDefJsonIssue(null)
     setDefFormError('')
   }
 
   async function submitDefinition(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (defBusy) return
+    setDefSaveError(null)
     const nameValue = defName.trim()
     if (!nameValue) {
       setDefFormError('请填写工作流名称。')
@@ -1104,12 +1560,11 @@ export default function OrchestrationPage() {
       try {
         parsedSteps = JSON.parse(defStepsText)
       } catch (caught) {
-        setDefFormError(
-          `步骤 JSON 解析失败：${caught instanceof Error ? caught.message : String(caught)}`,
-        )
+        reportDefJsonIssue(caught)
         return
       }
       if (!Array.isArray(parsedSteps) || parsedSteps.length === 0) {
+        setDefAdvancedOpen(true)
         setDefFormError('steps 必须是非空 JSON 数组。')
         return
       }
@@ -1132,6 +1587,7 @@ export default function OrchestrationPage() {
           typeof step.owner.id !== 'string' ||
           typeof step.owner.version !== 'number'
         ) {
+          setDefAdvancedOpen(true)
           setDefFormError(
             `第 ${index + 1} 个步骤缺少必填字段（id、title、owner、projectId、output）。`,
           )
@@ -1204,24 +1660,34 @@ export default function OrchestrationPage() {
     }
     setDefBusy('create')
     setDefFormError('')
+    setDefJsonIssue(null)
     try {
       const result = await createStudioWorkflow(
         payload,
         defKeys.keyFor(JSON.stringify(payload)),
       )
       defKeys.reset()
+      setDefinitions((current) => [
+        result.item,
+        ...current.filter((definition) => definition.id !== result.item.id),
+      ])
+      setSelectedDefId(result.item.id)
+      setCreatedDefId(result.item.id)
+      setShowDefForm(false)
+      setDefJsonDirty(false)
+      setDefJsonIssue(null)
+      setDefFormError('')
+      setDefSaveError(null)
       actions.showToast(
         '工作流定义已创建',
         `${result.item.name} · ${result.item.steps.length} 步 · v${result.item.version}`,
         'ok',
       )
-      setShowDefForm(false)
-      setSelectedDefId(result.item.id)
-      await loadDefinitions(true)
+      void loadDefinitions(true)
     } catch (caught) {
       const message = errorText(caught)
-      setDefFormError(message)
-      actions.showToast('创建定义失败', message, 'error')
+      setDefFormError('')
+      setDefSaveError({ message, stepCount: steps.length })
     } finally {
       setDefBusy('')
     }
@@ -1249,7 +1715,7 @@ export default function OrchestrationPage() {
         failed ? 'warn' : 'ok',
       )
       setTab('runs')
-      await openRun(result.runId)
+      await openRun(result.runId, { collapseCompose: true })
     } catch (caught) {
       const message = errorText(caught)
       actions.showToast('运行失败', message, 'error')
@@ -1341,6 +1807,10 @@ export default function OrchestrationPage() {
     setDefJsonDirty(false)
     setDefAdvancedOpen(false)
     setDefFormError('')
+    setDefJsonIssue(null)
+    setDefSaveError(null)
+    setCreatedDefId(null)
+    defFormReturnRef.current = null
     setSelectedDefId(null)
     setShowDefForm(true)
     setTab('definitions')
@@ -1352,6 +1822,12 @@ export default function OrchestrationPage() {
   }
 
   const runTerminal = run ? runPreview || TERMINAL_RUN_STATES.has(run.state) : false
+  const showInlineStopError =
+    !!run &&
+    !!actionError &&
+    actionErrorKind === 'stop' &&
+    !runPreview &&
+    !runTerminal
   const canDecide =
     !!run &&
     !runPreview &&
@@ -1409,10 +1885,42 @@ export default function OrchestrationPage() {
   const attentionStates = new Set(['paused', 'waiting_decision', 'waiting_reply', 'failed'])
   const attentionRuns = recentRuns.filter((item) => attentionStates.has(item.state))
   const progressRuns = recentRuns.filter((item) => !attentionStates.has(item.state))
+  const defsInitialLoading = defsLoading && definitions.length === 0
+  const defsUnavailable = Boolean(defsError) && definitions.length === 0
   const viewKey =
     tab === 'runs'
       ? `runs-${selectedRunId ?? 'none'}`
-      : `defs-${selectedDefId ?? 'none'}-${showDefForm ? 'form' : 'list'}`
+      : 'definitions'
+  const showCompactComposer = !composeOpen || tab === 'definitions'
+  const selectedDecision =
+    readDecisionRecord(selectedStep?.output) ?? readDecisionRecord(selectedAttempt?.output)
+  const currentRunTitle =
+    run?.goal?.trim() ||
+    (run?.workflowId ? `工作流 ${run.workflowId}` : run?.runId || '未命名运行')
+  const currentRunProject = run
+    ? recentRunProjectLabel(run, projects)
+    : currentSpace?.name || '未选择空间'
+  const currentRunMode = run
+    ? runPreview
+      ? '预演计划'
+      : run.workflowId
+        ? '手动工作流 · 真实执行'
+        : run.execute
+          ? '目标驱动 · 真实执行'
+          : '目标驱动 · 仅计划'
+    : planExecute
+      ? '真实执行'
+      : '预演计划'
+  const compactComposerTitle =
+    tab === 'runs' && run ? currentRunTitle : '目标驱动编排'
+  const compactComposerProject =
+    tab === 'runs' && run ? currentRunProject : currentSpace?.name || '未选择空间'
+  const compactComposerMode =
+    tab === 'runs' && run ? currentRunMode : planExecute ? '真实执行' : '预演计划'
+  const compactGoalIsLong =
+    compactComposerTitle.length > 44 || compactComposerTitle.includes('\n')
+  const showRunGoalInBody = !!run?.goal?.trim() && !showCompactComposer
+  const runGoalIsLong = !!run?.goal && (run.goal.length > 48 || run.goal.includes('\n'))
 
   const eventsList = (
     <div className={liveMode ? 'af-events' : 'af-events page-events'} role="log" aria-label="编排执行流">
@@ -1472,22 +1980,24 @@ export default function OrchestrationPage() {
             {attentionRuns.map((item) => (
               <button
                 type="button"
+                className="work-feed-item"
                 key={item.runId}
                 title={item.title}
                 aria-current={item.runId === selectedRunId ? 'true' : undefined}
                 onClick={() => {
                   setTab('runs')
-                  void openRun(item.runId)
+                  void openRun(item.runId, { collapseCompose: true })
                 }}
               >
                 <Workflow size={15} />
-                <span className="flex stack">
-                  <b className="ellipsis">{item.title}</b>
-                  <small className="ellipsis">
-                    {runStateLabel(item.state)} · {item.runId}
-                  </small>
+                <span className="work-feed-copy">
+                  <b>{item.title}</b>
+                  <span className="work-feed-meta">
+                    <span>{item.projectLabel || '未指定项目'}</span>
+                    <code>#{item.runId.slice(-10)}</code>
+                    <span className="work-feed-state is-warn">{runStateLabel(item.state)}</span>
+                  </span>
                 </span>
-                <small className="warn">{runStateLabel(item.state)}</small>
               </button>
             ))}
           </>
@@ -1498,20 +2008,23 @@ export default function OrchestrationPage() {
             {progressRuns.map((item) => (
               <button
                 type="button"
+                className="work-feed-item"
                 key={item.runId}
                 title={item.title}
                 aria-current={item.runId === selectedRunId ? 'true' : undefined}
                 onClick={() => {
                   setTab('runs')
-                  void openRun(item.runId)
+                  void openRun(item.runId, { collapseCompose: true })
                 }}
               >
                 <Workflow size={15} />
-                <span className="flex stack">
-                  <b className="ellipsis">{item.title}</b>
-                  <small className="ellipsis">
-                    {runStateLabel(item.state)} · {item.runId}
-                  </small>
+                <span className="work-feed-copy">
+                  <b>{item.title}</b>
+                  <span className="work-feed-meta">
+                    <span>{item.projectLabel || '未指定项目'}</span>
+                    <code>#{item.runId.slice(-10)}</code>
+                    <span className="work-feed-state">{runStateLabel(item.state)}</span>
+                  </span>
                 </span>
               </button>
             ))}
@@ -1523,6 +2036,7 @@ export default function OrchestrationPage() {
             {definitions.slice(0, 8).map((definition) => (
               <button
                 type="button"
+                className="work-feed-item"
                 key={definition.id}
                 title={definition.name}
                 aria-current={
@@ -1537,17 +2051,23 @@ export default function OrchestrationPage() {
                 }}
               >
                 <ListTree size={15} />
-                <span className="flex stack">
-                  <b className="ellipsis">{definition.name}</b>
-                  <small className="ellipsis">
-                    {definition.steps.length} 步 · v{definition.version}
-                  </small>
+                <span className="work-feed-copy">
+                  <b>{definition.name}</b>
+                  <span className="work-feed-meta">
+                    <span>{definition.steps.length} 步</span>
+                    <code>v{definition.version}</code>
+                  </span>
                 </span>
               </button>
             ))}
           </>
         ) : null}
-        {recentRuns.length === 0 && definitions.length === 0 ? <h3>暂无运行或定义</h3> : null}
+        {recentRuns.length === 0 &&
+        definitions.length === 0 &&
+        !defsInitialLoading &&
+        !defsUnavailable ? (
+          <h3>暂无运行或定义</h3>
+        ) : null}
       </div>
       <button type="button" title="打开设置" onClick={() => actions.openSettings('look')}>
         <Settings size={17} />
@@ -1562,20 +2082,61 @@ export default function OrchestrationPage() {
         <div className="prefs-shell">
           {workRail}
           <div className="prefs-main">
-            <div id="prefContent" data-page="orchestration">
-              <div className="dt-pref page-orch page-reveal" data-dt-pref="orchestration" key={viewKey}>
-                <div className="af-compose">
-                  <div className="dt-wrap af-top">
+            <div ref={prefContentRef} id="prefContent" data-page="orchestration">
+              <div
+                className={`dt-pref page-orch page-reveal${
+                  showCompactComposer ? ' is-compose-collapsed' : ''
+                }${tab === 'definitions' ? ' is-manual-tab' : ''}`}
+                data-dt-pref="orchestration"
+                key={viewKey}
+              >
+                {showCompactComposer ? (
+                  <div
+                    className={`af-compose-summary${
+                      compactGoalExpanded ? ' is-goal-expanded' : ''
+                    }`}
+                  >
+                    <Sparkles size={17} />
+                    <div className="af-compose-summary-copy">
+                      <div className="af-compose-summary-title">
+                        <b title={compactComposerTitle}>{compactComposerTitle}</b>
+                        {compactGoalIsLong ? (
+                          <button
+                            type="button"
+                            className="af-goal-toggle"
+                            aria-expanded={compactGoalExpanded}
+                            onClick={() => setCompactGoalExpanded((expanded) => !expanded)}
+                          >
+                            {compactGoalExpanded ? '收起目标' : '展开目标'}
+                          </button>
+                        ) : null}
+                      </div>
+                      <span className="af-compose-summary-meta">
+                        <span>{compactComposerProject}</span>
+                        <span>{compactComposerMode}</span>
+                      </span>
+                    </div>
+                    <button
+                      ref={compactPlanButtonRef}
+                      type="button"
+                      className="btn"
+                      onClick={openComposer}
+                    >
+                      <Plus size={14} />
+                      新建计划
+                    </button>
+                  </div>
+                ) : (
+                  <div className="af-compose">
+                    <div className="dt-wrap af-top">
                     <Sparkles size={19} />
                     <strong>目标驱动编排</strong>
                     <small className="dt-grow">
                       {planExecute
-                        ? `真实执行：通过受控任务调度器派发并遵守审批门 · ${
-                            conversationId ? '绑定当前会话' : '需要先打开会话'
-                          }`
-                        : `预演：只生成计划，不派发、不执行 · ${
-                            conversationId ? '绑定到当前会话' : '未打开会话时由后端新建空会话'
-                          }`}
+                        ? conversationId
+                          ? '真实执行 · 已绑定当前会话'
+                          : '真实执行 · 需要先打开会话'
+                        : '预演计划 · 不派发、不执行'}
                     </small>
                     {PLAN_SAMPLES.map(([label, text]) => (
                       <button
@@ -1590,9 +2151,21 @@ export default function OrchestrationPage() {
                         {label}
                       </button>
                     ))}
+                    {selectedRunId || run ? (
+                      <button
+                        type="button"
+                        className="icon af-compose-collapse"
+                        aria-label="收起规划"
+                        title="收起规划"
+                        onClick={collapseComposer}
+                      >
+                        <ChevronDown size={15} />
+                      </button>
+                    ) : null}
                   </div>
                   <div className="af-editor">
                     <textarea
+                      ref={goalRef}
                       name="afGoal"
                       rows={2}
                       value={goal}
@@ -1732,12 +2305,14 @@ export default function OrchestrationPage() {
                         真实执行需要先打开或新建一个会话，并确保会话已关联所选项目；受控调度器不会自动扩展项目范围。
                       </div>
                     ) : null}
-                    <small
-                      className="page-inline-note"
-                      title="真实执行需要已打开且关联所选项目的会话，审批门仍需人工批准；不会自动放权或扩展项目范围。"
-                    >
-                      预演只生成步骤与依赖，不派发、不执行；真实执行需要已关联项目的会话，审批门仍需人工批准。
-                    </small>
+                    {planExecute ? (
+                      <small
+                        className="page-inline-note"
+                        title="真实执行需要已打开且关联所选项目的会话，审批门仍需人工批准；不会自动放权或扩展项目范围。"
+                      >
+                        审批门仍需人工批准，不会自动扩大项目范围。
+                      </small>
+                    ) : null}
                     {scopeMode === 'selected' ? (
                       <div className="page-project-picker">
                         <span>指定项目：</span>
@@ -1762,14 +2337,14 @@ export default function OrchestrationPage() {
                   </div>
                   {!workflowsEnabled ? (
                     <div className="af-notice" role="status">
-                      当前后端未开启编排能力（capabilities.workflows=false）。
+                      当前后端未开启编排能力，暂时不能创建或运行编排计划。
                     </div>
                   ) : null}
                   {spaceOptions.length === 0 ? (
                     <div className="af-notice" role="status">
                       {spacesError
                         ? `读取空间失败：${spacesError}。`
-                        : '还没有可用的协作空间（旧版 /spaces）。'}
+                        : '还没有可用的协作空间。'}
                       <button
                         type="button"
                         className="link"
@@ -1789,12 +2364,13 @@ export default function OrchestrationPage() {
                       {formError}
                     </p>
                   ) : null}
-                </div>
+                  </div>
+                )}
 
                 <div className="af-pane">
                   <div className="dt-head dt-wrap dt-menu">
                     <span className="af-type">
-                      {tab === 'runs' ? '目标驱动运行（预演 / 真实执行）' : '实际执行 · 手动工作流'}
+                      {tab === 'runs' ? '目标驱动运行' : '手动工作流'}
                     </span>
                     <div className="page-tabs" role="tablist" aria-label="编排视图">
                       <button
@@ -1809,13 +2385,15 @@ export default function OrchestrationPage() {
                       </button>
                       <button
                         type="button"
+                        ref={defTabRef}
                         role="tab"
                         aria-selected={tab === 'definitions'}
                         aria-pressed={tab === 'definitions'}
                         onClick={() => setTab('definitions')}
                       >
                         <ListTree size={14} />
-                        手动工作流（实际执行） · {definitions.length}
+                        手动工作流
+                        {!defsInitialLoading && !defsUnavailable ? ` · ${definitions.length}` : ''}
                       </button>
                     </div>
                     <span className="dt-grow" />
@@ -1827,7 +2405,7 @@ export default function OrchestrationPage() {
                           value={selectedRunId ?? ''}
                           onChange={(event) => {
                             const nextId = event.target.value
-                            if (nextId) void openRun(nextId)
+                            if (nextId) void openRun(nextId, { collapseCompose: true })
                           }}
                         >
                           <option value="">
@@ -1855,10 +2433,47 @@ export default function OrchestrationPage() {
                           </button>
                         ) : null}
                       </>
+                    ) : defsUnavailable ? (
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => void loadDefinitions()}
+                        disabled={defsLoading}
+                      >
+                        <RefreshCw
+                          size={14}
+                          className={defsLoading ? 'page-spin' : undefined}
+                        />
+                        {defsLoading ? '重试中…' : '重试加载定义'}
+                      </button>
                     ) : (
-                      <button type="button" className="btn primary af-new" onClick={openDefCreate}>
-                        <Plus size={14} />
-                        {showDefForm ? '收起表单' : '新建定义'}
+                      <button
+                        type="button"
+                        className={`btn af-new${
+                          definitions.length === 0 && !showDefForm && !defsInitialLoading
+                            ? ' af-new--icon'
+                            : ' primary'
+                        }`}
+                        aria-label={
+                          definitions.length === 0 && !showDefForm && !defsInitialLoading
+                            ? '打开新建表单'
+                            : undefined
+                        }
+                        title={
+                          definitions.length === 0 && !showDefForm && !defsInitialLoading
+                            ? '新建定义'
+                            : undefined
+                        }
+                        onClick={(event) => openDefCreate(event.currentTarget)}
+                      >
+                        {showDefForm ? <ChevronUp size={14} /> : <Plus size={14} />}
+                        {definitions.length === 0 && !showDefForm && !defsInitialLoading ? (
+                          null
+                        ) : showDefForm ? (
+                          '收起表单'
+                        ) : (
+                          '新建定义'
+                        )}
                       </button>
                     )}
                   </div>
@@ -1894,10 +2509,20 @@ export default function OrchestrationPage() {
 
                       {run ? (
                         <>
-                          {run.goal ? (
-                            <div className="af-goal">
+                          {showRunGoalInBody ? (
+                            <div className={`af-goal${runGoalExpanded ? ' is-expanded' : ''}`}>
                               <Sparkles size={16} />
                               <span className="dt-grow">{run.goal}</span>
+                              {runGoalIsLong ? (
+                                <button
+                                  type="button"
+                                  className="af-goal-toggle"
+                                  aria-expanded={runGoalExpanded}
+                                  onClick={() => setRunGoalExpanded((expanded) => !expanded)}
+                                >
+                                  {runGoalExpanded ? '收起目标' : '展开目标'}
+                                </button>
+                              ) : null}
                             </div>
                           ) : null}
                           <div
@@ -1919,14 +2544,8 @@ export default function OrchestrationPage() {
                                   ? ` · 定义 ${run.workflowId} v${run.definitionVersion ?? '—'}`
                                   : ''}
                                 {run.spaceId ? ` · 空间 ${run.spaceId}` : ''}
-                                {run.approval ? ` · 审批 ${approvalLabel(run.approval)}` : ''}
-                                {run.execute === false
-                                  ? runPreview
-                                    ? ' · 规则规划预演（未执行、未派发）'
-                                    : ' · 仅计划'
-                                  : !run.workflowId && run.execute === true
-                                    ? ' · 目标驱动真实执行（受控调度器）'
-                                    : ''}
+                                {` · 修订 ${run.revision}`}
+                                {!showCompactComposer ? ` · ${currentRunMode}` : ''}
                               </small>
                             </div>
                             <div className="dt-head dt-wrap">
@@ -1997,6 +2616,27 @@ export default function OrchestrationPage() {
                                 </button>
                               ) : null}
                             </div>
+                            {showInlineStopError ? (
+                              <div className="page-run-stop-error" role="alert">
+                                <span title={actionError}>
+                                  <b>停止失败，仍在{runStateLabel(run.state)}</b>
+                                  <small>{actionError}</small>
+                                </span>
+                                <button
+                                  type="button"
+                                  className="btn"
+                                  onClick={() => void applyAction('stop')}
+                                  disabled={!!actionBusy}
+                                >
+                                  {actionBusy === 'stop' ? (
+                                    <Loader2 className="page-spin" size={13} />
+                                  ) : (
+                                    <RefreshCw size={13} />
+                                  )}
+                                  重试停止
+                                </button>
+                              </div>
+                            ) : null}
                           </div>
 
                           {runPreview ? (
@@ -2035,9 +2675,14 @@ export default function OrchestrationPage() {
                               </div>
                             ) : null}
                             {liveMode ? eventsList : null}
-                            <div className="dt-detail dt-task-detail ow-worker">
+                            <div
+                              className={`dt-detail dt-task-detail ow-worker${
+                                selectedStep ? ' ow-worker--docked' : ''
+                              }`}
+                            >
                               {selectedStep ? (
                                 <>
+                                  <div className="ow-worker-body">
                                   <div className="dt-head">
                                     <b className="dt-grow">
                                       {selectedStep.title || selectedStep.stepId}
@@ -2092,8 +2737,33 @@ export default function OrchestrationPage() {
                                     </p>
                                   ) : null}
 
-                                  {selectedStep.output !== undefined &&
-                                  selectedStep.output !== null ? (
+                                  {selectedDecision ? (
+                                    <section
+                                      className="ow-decision-result"
+                                      data-decision={selectedDecision.decision}
+                                      aria-label="审批结果"
+                                    >
+                                      <div className="ow-decision-head">
+                                        <span className="ow-decision-icon" aria-hidden="true">
+                                          {selectedDecision.decision === 'approved' ? (
+                                            <Check size={14} />
+                                          ) : (
+                                            <X size={14} />
+                                          )}
+                                        </span>
+                                        <b>{selectedDecision.label}</b>
+                                        {selectedDecision.decidedAt ? (
+                                          <time dateTime={selectedDecision.decidedAt}>
+                                            {formatLocalDateTime(selectedDecision.decidedAt)}
+                                          </time>
+                                        ) : null}
+                                      </div>
+                                      <p>
+                                        {selectedDecision.reason || '未填写审批意见'}
+                                      </p>
+                                    </section>
+                                  ) : selectedStep.output !== undefined &&
+                                    selectedStep.output !== null ? (
                                     <div className="dt-prose page-step-output">
                                       <b>输出</b>
                                       <div>{formatOutput(selectedStep.output)}</div>
@@ -2138,9 +2808,21 @@ export default function OrchestrationPage() {
                                           ))}
                                           {attempt.output !== undefined &&
                                           attempt.output !== null ? (
-                                            <div className="ow-console">
-                                              {formatOutput(attempt.output)}
-                                            </div>
+                                            readDecisionRecord(attempt.output) ? (
+                                              <details className="ow-raw-record">
+                                                <summary>
+                                                  <ChevronDown size={12} />
+                                                  原始记录
+                                                </summary>
+                                                <div className="ow-console">
+                                                  {formatOutput(attempt.output)}
+                                                </div>
+                                              </details>
+                                            ) : (
+                                              <div className="ow-console">
+                                                {formatOutput(attempt.output)}
+                                              </div>
+                                            )
                                           ) : null}
                                           {attempt.tools && attempt.tools.length > 0 ? (
                                             <div className="ow-console">
@@ -2151,6 +2833,8 @@ export default function OrchestrationPage() {
                                       ))}
                                     </div>
                                   ) : null}
+                                  </div>
+                                  <div className="ow-worker-dock">
 
                                   {runPreview ? (
                                     <small className="page-step-hint">
@@ -2168,7 +2852,14 @@ export default function OrchestrationPage() {
                                       value={note}
                                       onChange={(event) => {
                                         setNote(event.target.value)
-                                        if (actionError) setActionError('')
+                                        if (actionError) {
+                                          setActionError('')
+                                          setActionErrorKind('')
+                                        }
+                                        if (conflictReceipt) {
+                                          setConflictReceipt(null)
+                                          setConflictDetailOpen(false)
+                                        }
                                       }}
                                       placeholder={
                                         canDecide
@@ -2279,6 +2970,7 @@ export default function OrchestrationPage() {
                                           : '当前步骤状态没有可执行的动作。'}
                                     </small>
                                   ) : null}
+                                  </div>
                                 </>
                               ) : (
                                 <div className="dt-blank">在左侧选择一个步骤查看详情。</div>
@@ -2286,7 +2978,60 @@ export default function OrchestrationPage() {
                             </div>
                           </div>
 
-                          {actionError ? <ErrorLine message={actionError} /> : null}
+                          {conflictReceipt ? (
+                            <div
+                              ref={conflictReceiptRef}
+                              className={`page-conflict-receipt${
+                                conflictReceipt.refreshed ? '' : ' is-error'
+                              }`}
+                              role="alert"
+                              tabIndex={-1}
+                            >
+                              <div className="page-conflict-receipt-copy">
+                                <b>{conflictReceipt.message}</b>
+                                {conflictDetailOpen ? (
+                                  <small>
+                                    状态：{conflictReceipt.fromState} → {conflictReceipt.toState}
+                                    {conflictReceipt.revision != null
+                                      ? ` · 修订 ${conflictReceipt.revision}`
+                                      : ''}
+                                    {conflictReceipt.latestEvent
+                                      ? ` · 最近事件：${conflictReceipt.latestEvent}`
+                                      : ''}
+                                    {conflictReceipt.serverMessage
+                                      ? ` · 服务回执：${conflictReceipt.serverMessage}`
+                                      : ''}
+                                  </small>
+                                ) : null}
+                              </div>
+                              {conflictReceipt.refreshed ? (
+                                <button
+                                  type="button"
+                                  className="btn"
+                                  aria-expanded={conflictDetailOpen}
+                                  onClick={() => setConflictDetailOpen((open) => !open)}
+                                >
+                                  {conflictDetailOpen ? '收起变更' : '查看本次变更'}
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="btn"
+                                  onClick={() => void retryConflictReload()}
+                                  disabled={conflictReloading}
+                                >
+                                  {conflictReloading ? (
+                                    <Loader2 className="page-spin" size={14} />
+                                  ) : (
+                                    <RefreshCw size={14} />
+                                  )}
+                                  {conflictReloading ? '加载中…' : '重新加载'}
+                                </button>
+                              )}
+                            </div>
+                          ) : actionError && !showInlineStopError ? (
+                            <ErrorLine message={actionError} />
+                          ) : null}
 
                           {!liveMode ? (
                             <details className="af-logs" open>
@@ -2324,18 +3069,19 @@ export default function OrchestrationPage() {
 
                       {showDefForm ? (
                         <form
+                          ref={defFormRef}
                           className="cat-form page-form-card page-def-form"
                           onSubmit={submitDefinition}
                           autoComplete="off"
                         >
                           <div className="between">
-                            <h3>新建手动工作流定义（实际执行）</h3>
+                            <h3>新建手动工作流定义</h3>
                             <button
                               type="button"
                               className="icon"
                               aria-label="收起表单"
                               title="收起表单"
-                              onClick={() => setShowDefForm(false)}
+                              onClick={closeDefForm}
                               disabled={defBusy === 'create'}
                             >
                               <X size={16} />
@@ -2629,17 +3375,48 @@ export default function OrchestrationPage() {
                                 步骤 JSON（数组，字段：id, title, owner, projectId, output, dependsOn, gate）
                               </span>
                               <textarea
+                                ref={defJsonRef}
                                 className="page-mono-input"
                                 rows={10}
                                 value={defStepsText}
                                 onChange={(event) => {
                                   setDefStepsText(event.target.value)
                                   setDefJsonDirty(true)
+                                  setDefJsonIssue(null)
+                                  setDefFormError('')
                                 }}
                                 spellCheck={false}
                                 disabled={defBusy === 'create'}
                               />
                             </label>
+                            {defJsonIssue ? (
+                              <div
+                                ref={defJsonIssueRef}
+                                className="page-def-json-error"
+                                role="alert"
+                              >
+                                <div className="page-def-json-error-copy">
+                                  <b>
+                                    JSON 解析失败 · 第 {defJsonIssue.line} 行，第{' '}
+                                    {defJsonIssue.column} 列
+                                  </b>
+                                  <span>
+                                    缺失或期望符号：<code>{defJsonIssue.expected}</code>
+                                  </span>
+                                  <small>
+                                    {defJsonIssue.message}。仍使用上次成功应用的 {defSteps.length}{' '}
+                                    个步骤，修改 JSON 后此提示会立即清除。
+                                  </small>
+                                </div>
+                                <button
+                                  type="button"
+                                  className="btn"
+                                  onClick={() => focusDefJsonIssue(defJsonIssue)}
+                                >
+                                  定位错误
+                                </button>
+                              </div>
+                            ) : null}
                             <div className="dt-wrap page-def-advanced-actions">
                               <button
                                 type="button"
@@ -2664,22 +3441,46 @@ export default function OrchestrationPage() {
                               </small>
                             </div>
                           </details>
-                          <div className="cat-footer">
-                            <button
-                              type="button"
-                              className="btn"
-                              onClick={() => setShowDefForm(false)}
-                              disabled={defBusy === 'create'}
-                            >
-                              取消
-                            </button>
-                            <button
-                              type="submit"
-                              className="btn primary"
-                              disabled={defBusy === 'create' || targets.length === 0}
-                            >
-                              {defBusy === 'create' ? '创建中…' : '创建定义'}
-                            </button>
+                          <div
+                            className={`cat-footer page-def-footer${
+                              defSaveError ? ' has-error' : ''
+                            }`}
+                          >
+                            {defSaveError ? (
+                              <div className="page-def-save-error" role="alert">
+                                <div>
+                                  <b>
+                                    创建失败，已保留 {defSaveError.stepCount} 个步骤
+                                  </b>
+                                  <small>{defSaveError.message}</small>
+                                </div>
+                                <button
+                                  type="button"
+                                  className="btn"
+                                  onClick={() => defFormRef.current?.requestSubmit()}
+                                  disabled={defBusy === 'create'}
+                                >
+                                  重试创建
+                                </button>
+                              </div>
+                            ) : null}
+                            <div className="page-def-footer-actions">
+                              <button
+                                type="button"
+                                className="btn"
+                                onClick={closeDefForm}
+                                disabled={defBusy === 'create'}
+                              >
+                                取消
+                              </button>
+                              <button
+                                type="submit"
+                                className="btn primary"
+                                disabled={defBusy === 'create' || targets.length === 0}
+                              >
+                                {defBusy === 'create' ? '创建中…' : '创建定义'}
+                              </button>
+                            </div>
                           </div>
                         </form>
                       ) : null}
@@ -2689,35 +3490,96 @@ export default function OrchestrationPage() {
                           手动运行工作流需要一个活动会话；请先打开或新建一个会话。仍可查看和创建定义。
                         </p>
                       ) : null}
-                      <p className="page-inline-note">
-                        手动工作流（实际执行）通过受控任务调度器只读执行并回写真实结果；提交后由应用内推进循环自动同步状态（无需保持页面打开，服务关闭后停止）。运行前会话必须已关联步骤所属项目（不会自动扩展范围或放权），审批门仍需人工批准。fixture 演示模型、不可用执行对象或范围不符会明确失败且不会伪造完成。从预演计划导入后，请先核对目标、项目、负责人与步骤，点击「创建定义」保存后再运行。
-                      </p>
-
-                      {defsLoading && definitions.length === 0 ? (
-                        <LoadingLine label="加载工作流定义…" />
-                      ) : definitions.length === 0 ? (
-                        <div className="dt-blank">
+                      {!workflowsEnabled ? (
+                        <p className="page-notice page-notice--warn" role="status">
+                          当前后端未开启手动工作流执行，仍可查看已有定义。
+                        </p>
+                      ) : null}
+                      {!defsInitialLoading &&
+                      !defsUnavailable &&
+                      definitions.length === 0 &&
+                      !showDefForm ? (
+                        <div className="dt-blank page-def-empty">
                           <ListTree size={24} />
-                          <span>
-                            还没有手动工作流定义。点击「新建定义」编写步骤依赖，或从预演计划生成后一键导入。
-                          </span>
+                          <b>还没有手动工作流</b>
+                          <span>添加步骤和依赖，保存后可运行。</span>
                           <button
                             type="button"
                             className="btn primary"
-                            onClick={openDefCreate}
+                            onClick={(event) => openDefCreate(event.currentTarget)}
                           >
                             <Plus size={14} />
                             新建定义
                           </button>
                         </div>
-                      ) : (
+                      ) : null}
+                      <div className="page-def-guide">
+                        <p>添加步骤和依赖，保存后可运行。运行前会核对会话项目与待批门。</p>
+                        <details className="page-def-limits">
+                          <summary>
+                            <ChevronDown size={13} />
+                            了解运行限制
+                          </summary>
+                          <div>
+                            手动工作流由应用内任务调度器执行，服务停止后不会继续推进。会话必须已关联步骤所属项目，不会自动扩大范围或授予权限。审批门需要人工处理；无法执行的对象或项目范围会直接报错，不会显示为完成。从预演计划导入后，请先核对目标、项目、负责人与步骤，保存定义后再运行。
+                          </div>
+                        </details>
+                      </div>
+
+                      {defsError && definitions.length > 0 && !defsLoading ? (
+                        <div className="page-notice page-notice--error between" role="alert">
+                          <span>刷新工作流定义失败，当前显示上次结果：{defsError}</span>
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => void loadDefinitions()}
+                          >
+                            <RefreshCw size={13} />
+                            重试
+                          </button>
+                        </div>
+                      ) : null}
+                      {defsInitialLoading ? (
+                        <LoadingLine label="加载工作流定义…" />
+                      ) : defsUnavailable ? (
+                        <div className="page-empty" role="alert">
+                          <ListTree size={24} />
+                          <b>工作流定义加载失败</b>
+                          <span>{defsError}</span>
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => void loadDefinitions()}
+                            disabled={defsLoading}
+                          >
+                            <RefreshCw
+                              size={14}
+                              className={defsLoading ? 'page-spin' : undefined}
+                            />
+                            {defsLoading ? '重试中…' : '重试'}
+                          </button>
+                        </div>
+                      ) : definitions.length === 0 && !showDefForm ? null : (
                         <>
                           <div className="dt-table">
                             {definitions.map((definition) => {
                               const ownerTarget =
                                 definition.owner ?? null
                               return (
-                                <div className="dt-item" key={definition.id}>
+                                <div
+                                  ref={(node) => {
+                                    if (node) {
+                                      definitionRowRefs.current.set(definition.id, node)
+                                    } else {
+                                      definitionRowRefs.current.delete(definition.id)
+                                    }
+                                  }}
+                                  className={`dt-item${
+                                    createdDefId === definition.id ? ' is-created' : ''
+                                  }`}
+                                  data-definition-id={definition.id}
+                                  key={definition.id}
+                                >
                                   <button
                                     type="button"
                                     className="dt-task"

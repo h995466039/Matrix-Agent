@@ -1,0 +1,136 @@
+/* Global, layout-neutral wallpaper layer. The image lives behind every Studio
+ * surface while dialogs remain in the browser's top layer. */
+
+.studio-app[data-wallpaper='true'] {
+  background: transparent;
+}
+
+.studio-app[data-wallpaper='true'] > :not(.studio-wallpaper) {
+  z-index: 1;
+}
+
+.studio-wallpaper {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background: var(--base);
+}
+
+.studio-wallpaper img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  opacity: var(--wallpaper-strength, 0.55);
+  filter: saturate(0.92) contrast(0.96);
+  transform: scale(1.012);
+  transform-origin: center;
+  will-change: opacity, transform;
+}
+
+.studio-wallpaper > span {
+  position: absolute;
+  inset: 0;
+  opacity: var(--wallpaper-strength, 0.55);
+}
+
+.studio-app[data-wallpaper='true'][data-theme='light'] {
+  --base: rgb(247 249 252 / 0.68);
+  --panel: rgb(250 251 253 / 0.74);
+  --elevated: rgb(255 255 255 / 0.94);
+  --dark: rgb(240 244 249 / 0.72);
+  --hover: rgb(222 229 239 / 0.68);
+  --selected: rgb(209 225 255 / 0.8);
+  --line: rgb(190 200 214 / 0.68);
+  --hairline: rgb(170 183 202 / 0.78);
+  --orca-card: rgb(255 255 255 / 0.78);
+  --orca-rail: rgb(248 250 253 / 0.74);
+  --orca-sidebar: rgb(244 247 251 / 0.7);
+  --orca-soft: rgb(230 236 244 / 0.64);
+  --orca-line: rgb(190 200 214 / 0.68);
+  --orca-line-strong: rgb(170 183 202 / 0.78);
+}
+
+.studio-app[data-wallpaper='true'][data-theme='light'] .studio-wallpaper > span {
+  background:
+    radial-gradient(circle at 50% 35%, rgb(255 255 255 / 0.38), transparent 52%),
+    linear-gradient(
+      135deg,
+      rgb(248 250 253 / 0.64),
+      rgb(244 248 252 / 0.44) 52%,
+      rgb(248 250 253 / 0.58)
+    );
+}
+
+.studio-app[data-wallpaper='true'][data-theme='dark'] {
+  --base: rgb(11 14 19 / 0.68);
+  --panel: rgb(17 20 26 / 0.76);
+  --elevated: rgb(24 28 35 / 0.94);
+  --dark: rgb(7 10 14 / 0.74);
+  --hover: rgb(39 45 55 / 0.7);
+  --selected: rgb(27 52 82 / 0.8);
+  --line: rgb(64 70 82 / 0.68);
+  --hairline: rgb(83 91 106 / 0.78);
+  --orca-card: rgb(20 23 29 / 0.8);
+  --orca-rail: rgb(14 17 22 / 0.78);
+  --orca-sidebar: rgb(16 19 24 / 0.74);
+  --orca-soft: rgb(31 36 45 / 0.66);
+  --orca-line: rgb(64 70 82 / 0.68);
+  --orca-line-strong: rgb(83 91 106 / 0.78);
+}
+
+.studio-app[data-wallpaper='true'][data-theme='dark'] .studio-wallpaper > span {
+  background:
+    radial-gradient(circle at 50% 35%, rgb(6 10 15 / 0.18), transparent 55%),
+    linear-gradient(
+      135deg,
+      rgb(5 8 12 / 0.64),
+      rgb(7 11 16 / 0.44) 52%,
+      rgb(5 8 12 / 0.62)
+    );
+}
+
+.studio-app[data-wallpaper='true'] :is(
+  #bar,
+  #hNav,
+  #hBench,
+  #status,
+  #panel,
+  .studio-menu,
+  .studio-toast
+) {
+  backdrop-filter: blur(20px) saturate(1.08);
+}
+
+.studio-app[data-wallpaper='true'] #shell > #desk {
+  background: color-mix(in srgb, var(--orca-card) 24%, transparent);
+}
+
+.studio-app[data-wallpaper='true'] #panel {
+  background: color-mix(in srgb, var(--base) 82%, transparent);
+}
+
+.studio-app[data-wallpaper='true'] #status {
+  background: color-mix(in srgb, var(--base) 82%, transparent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduce-motion]) .studio-wallpaper img {
+    animation: studio-wallpaper-enter 0.42s var(--ease) both;
+  }
+}
+
+@keyframes studio-wallpaper-enter {
+  from {
+    opacity: 0;
+    transform: scale(1.045);
+  }
+  to {
+    opacity: var(--wallpaper-strength, 0.55);
+    transform: scale(1.012);
+  }
+}

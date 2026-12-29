@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -51,7 +52,7 @@ import {
   studioSearchTargetSection,
   type StudioSearchItem,
 } from '../searchModel'
-import { firstLine, modLabel, targetKindLabel } from './utils'
+import { draftTitle, modLabel, rememberTextSelection, targetKindLabel, targetSummary } from './utils'
 import './quick-switch.css'
 
 interface QuickItem {
@@ -127,7 +128,10 @@ function scoreItem(
   term: string,
   item: Pick<QuickItem, 'name' | 'aliases' | 'group' | 'detail' | 'status'>,
 ): number {
-  if (!term) return 0
+  if (!term) {
+    if (item.group === '最近会话') return 2
+    return item.group === '操作' ? 1 : 0
+  }
   const labels = [item.name, ...item.aliases].map(normalize)
   if (labels[0] === term) return 5
   if (labels.includes(term)) return 4
@@ -216,7 +220,8 @@ export default function QuickSwitch() {
   const dialogRef = useRef<HTMLDialogElement | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
   const [query, setQuery] = useState('')
-  const [activeIndex, setActiveIndex] = useState(0)
+  // Keep a keyboard selection on the same object when server matches arrive.
+  const [activeKey, setActiveKey] = useState<string | null>(null)
   const [retryTick, setRetryTick] = useState(0)
   const [remote, setRemote] = useState<RemoteSearchState>({
     status: 'idle',
@@ -231,7 +236,7 @@ export default function QuickSwitch() {
     const seenConversations = new Set<string>()
 
     // Open drafts behave like recent conversations.
-    for (const key of tabs) {
+    for (const key of tabs.toReversed()) {
       if (!isDraftKey(key)) continue
       const draft = drafts[key]
       if (!draft) continue
@@ -239,12 +244,12 @@ export default function QuickSwitch() {
         .map((id) => projects.find((project) => project.id === id)?.name || '')
         .filter((name): name is string => Boolean(name))
       const target = findTarget(targets, draft.targetKey)
-      const detail = [target?.name, projectNames.join(' + '), '草稿'].filter(Boolean).join(' · ')
+      const detail = [target?.name, projectNames.join(' + ')].filter(Boolean).join(' · ')
       items.push({
         key: `draft:${key}`,
         dedupeKey: `draft:${key}`,
         group: '最近会话',
-        name: firstLine(draft.body) || '新会话',
+        name: draftTitle(key, draft, tabs),
         detail,
         status: '草稿',
         typeLabel: '草稿',
@@ -265,8 +270,7 @@ export default function QuickSwitch() {
       const projectName = item.primaryProjectCode
         ? projects.find((project) => project.code === item.primaryProjectCode)?.name ?? item.primaryProjectCode
         : (item.studio?.projectCodes ?? []).join(' + ')
-      const detail =
-        [item.studio?.lastTargetName, space?.name, projectName].filter(Boolean).join(' · ') || '会话'
+      const detail = [item.studio?.lastTargetName, space?.name, projectName].filter(Boolean).join(' · ')
       const generation = projection?.studio?.activeGeneration
       const status = generation
         ? '生成中'
@@ -348,7 +352,7 @@ export default function QuickSwitch() {
         ? '智能体与 Bots'
         : '模型与引擎'
       const detail =
-        target.bio ||
+        targetSummary(target) ||
         [target.harness, target.defaultModelId].filter(Boolean).join(' · ') ||
         kindLabel
       items.push({
@@ -405,8 +409,8 @@ export default function QuickSwitch() {
         dedupeKey: 'action:theme',
         group: '操作',
         name: '切换主题',
-        detail: theme === 'dark' ? '当前：深色主题' : '当前：浅色主题',
-        status: theme === 'dark' ? '深色' : '浅色',
+        detail: '',
+        status: theme === 'dark' ? '切换至浅色' : '切换至深色',
         typeLabel: '操作',
         aliases: ['theme', '主题', '外观', '深色', '浅色'],
         mark: theme === 'dark' ? <Sun size={16} aria-hidden="true" /> : <Moon size={16} aria-hidden="true" />,
@@ -520,22 +524,22 @@ export default function QuickSwitch() {
         actions.newDraft({ targetKey: targetKeyOf(localTarget) })
         return
       }
-      actions.openSettings(studioSearchTargetSection(item.targetKind))
-      actions.showToast(
-        '已打开设置',
-        `${item.name} · ${item.id}${item.enabled === false ? ' · 已停用' : ' · 请在设置中确认该目标'}`,
-        'info',
-      )
+      if (item.targetKind === 'agent' || item.targetKind === 'bot' || item.targetKind === 'model') {
+        const params = new URLSearchParams({
+          section: studioSearchTargetSection(item.targetKind),
+          selected: item.id,
+          name: item.name,
+          q: trimmedQuery,
+        })
+        actions.openPage('settings', `#/settings?${params}`)
+      } else {
+        actions.showToast('目标当前不可用', item.name, 'info')
+      }
       return
     }
     if (item.type === 'skill') {
-      const hint = item.key || item.name
-      actions.openPage('library', `#/library?q=${encodeURIComponent(hint)}`)
-      actions.showToast(
-        '已打开技能库',
-        `${item.name} · 搜索词 ${hint}${item.enabled === false ? ' · 已停用' : ''}`,
-        'info',
-      )
+      const params = new URLSearchParams({ q: item.key || item.name, selected: item.id })
+      actions.openPage('library', `#/library?${params}`)
       return
     }
     if (item.type === 'automation') {
@@ -564,6 +568,7 @@ export default function QuickSwitch() {
   const groups = useMemo(() => {
     const buckets = new Map<string, Array<QuickItem & { score: number }>>()
     const seen = new Set<string>()
+    const disabled = new Set(remoteItems.filter((item) => item.type === 'target' && item.enabled === false).map(studioSearchDedupeKey))
     const push = (row: QuickItem & { score: number }) => {
       const bucket = buckets.get(row.group)
       if (bucket) bucket.push(row)
@@ -571,6 +576,7 @@ export default function QuickSwitch() {
     }
     for (const bucket of localGroups) {
       for (const row of bucket.rows) {
+        if (disabled.has(row.dedupeKey)) continue
         push(row)
         seen.add(row.dedupeKey)
       }
@@ -594,17 +600,14 @@ export default function QuickSwitch() {
   }, [localGroups, remoteItems, trimmedQuery, query, actions, targets])
 
   const flat = useMemo(() => groups.flatMap((group) => group.rows), [groups])
-  const current = flat.length ? Math.min(activeIndex, flat.length - 1) : 0
+  const current = Math.max(0, flat.findIndex((item) => item.key === activeKey))
   const showLoading = Boolean(trimmedQuery) && remoteStatus === 'loading'
   const showError = Boolean(trimmedQuery) && remoteStatus === 'error'
 
-  useEffect(() => {
-    setActiveIndex(0)
-  }, [query])
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = dialogRef.current
     if (!dialog) return
+    const restoreSelection = rememberTextSelection()
     if (!dialog.open) {
       try {
         dialog.showModal()
@@ -612,13 +615,11 @@ export default function QuickSwitch() {
         dialog.setAttribute('open', '')
       }
     }
-    const frame = window.requestAnimationFrame(() => {
-      inputRef.current?.focus()
-      inputRef.current?.select()
-    })
+    inputRef.current?.focus({ preventScroll: true })
+    inputRef.current?.select()
     return () => {
-      window.cancelAnimationFrame(frame)
       if (dialog.open) dialog.close()
+      restoreSelection?.()
     }
   }, [])
 
@@ -636,20 +637,18 @@ export default function QuickSwitch() {
   }
 
   const onInputKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'ArrowDown') {
-      event.preventDefault()
-      event.stopPropagation()
-      if (flat.length) setActiveIndex((index) => (Math.min(index, flat.length - 1) + 1) % flat.length)
-    } else if (event.key === 'ArrowUp') {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       event.stopPropagation()
       if (flat.length) {
-        setActiveIndex((index) => (Math.min(index, flat.length - 1) - 1 + flat.length) % flat.length)
+        const step = event.key === 'ArrowDown' ? 1 : -1
+        setActiveKey(flat[(current + step + flat.length) % flat.length]!.key)
       }
     } else if (event.key === 'Enter') {
       event.preventDefault()
       event.stopPropagation()
-      execute(flat[current])
+      if (!event.repeat) execute(flat[current])
     } else if (event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
@@ -667,6 +666,13 @@ export default function QuickSwitch() {
       id="panel"
       className="quick-switch"
       aria-labelledby="panel-title"
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing || event.altKey || !(event.ctrlKey || event.metaKey) || event.code !== 'KeyN') return
+        event.preventDefault()
+        if (event.repeat) return
+        close()
+        actions.newDraft()
+      }}
       onCancel={(event) => {
         event.preventDefault()
         close()
@@ -689,7 +695,10 @@ export default function QuickSwitch() {
           placeholder="搜索会话、项目、成员、任务和工具"
           aria-label="快速切换"
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => {
+            setActiveKey(null)
+            setQuery(event.target.value)
+          }}
           onKeyDown={onInputKeyDown}
         />
         <button type="button" onClick={close} aria-label="关闭快速切换" title="关闭 · Esc">
@@ -697,15 +706,15 @@ export default function QuickSwitch() {
         </button>
       </header>
       <div className="modal-body">
-        {showLoading ? (
-          <p className="switch-search-note" role="status" aria-live="polite">
-            <Loader2 size={14} className="studio-spin" aria-hidden="true" />
-            正在搜索真实对象…
-          </p>
-        ) : null}
         {showError ? (
-          <div className="switch-search-error" role="alert">
-            <span className="flex">搜索服务暂不可用：{remoteError}</span>
+          <div className="switch-search-error">
+            <div className="flex">
+              <span role="alert">部分搜索结果加载失败</span>
+              <details>
+                <summary>错误详情</summary>
+                <span>{remoteError}</span>
+              </details>
+            </div>
             <button
               type="button"
               className="switch-retry"
@@ -734,6 +743,9 @@ export default function QuickSwitch() {
                   {group.rows.map((row) => {
                     index += 1
                     const rowIndex = index
+                    const kind = row.typeLabel === row.group ? '' : row.typeLabel
+                    const status = row.status !== row.typeLabel ? row.status : ''
+                    const label = [row.name, kind, status, row.detail].filter(Boolean).join(' · ')
                     return (
                       <button
                         key={row.key}
@@ -744,8 +756,9 @@ export default function QuickSwitch() {
                         tabIndex={-1}
                         aria-current={rowIndex === current}
                         aria-selected={rowIndex === current}
-                        title={[row.typeLabel, row.name, row.detail, row.status].filter(Boolean).join(' · ')}
-                        onMouseEnter={() => setActiveIndex(rowIndex)}
+                        title={label}
+                        aria-label={label}
+                        onMouseMove={() => setActiveKey(row.key)}
                         onClick={() => execute(row)}
                       >
                         <span className="switch-mark">{row.mark}</span>
@@ -754,9 +767,9 @@ export default function QuickSwitch() {
                           {row.detail ? <small className="ellipsis">{row.detail}</small> : null}
                         </span>
                         <span className="switch-meta">
-                          <span className="switch-kind">{row.typeLabel}</span>
-                          {row.status ? (
-                            <span className="switch-status ellipsis">{row.status}</span>
+                          {kind ? <span className="switch-kind">{kind}</span> : null}
+                          {status ? (
+                            <span className="switch-status ellipsis">{status}</span>
                           ) : null}
                         </span>
                       </button>
@@ -779,7 +792,12 @@ export default function QuickSwitch() {
           <SquarePen size={14} aria-hidden="true" />
           新建会话 <kbd>{modLabel('N')}</kbd>
         </button>
-        <span>↑ ↓ 选择　Enter 打开</span>
+        {showLoading ? (
+          <span className="switch-search-note" role="status">
+            <Loader2 size={14} className="studio-spin" aria-hidden="true" />
+            正在查找更多结果…
+          </span>
+        ) : flat.length ? <span>↑ ↓ 选择　Enter 打开</span> : null}
       </footer>
     </dialog>
   )

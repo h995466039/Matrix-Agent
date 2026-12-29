@@ -115,7 +115,7 @@ async function main() {
   )
   assert.equal(await page.evaluate(() => window.__copied.at(-1)), messageOne)
   assert.equal(await page.locator('.conv-user-meta time').count(), 1)
-  assert.match(await page.locator('#toast').innerText(), /已复制消息/)
+  assert.equal(await userCopy.innerText(), '已复制')
 
   const replyCopy = page.locator('.conv-reply [data-action="copy-reply"]').first()
   await replyCopy.click()
@@ -128,6 +128,25 @@ async function main() {
   assert.match(await page.locator('.conv-day-sep').first().innerText(), /今天/)
   const completionLive = await page.locator('.conv-sr-only[role="status"]').allInnerTexts()
   assert.ok(completionLive.some((text) => text.includes('回复已完成')))
+  await page.keyboard.press('Control+f')
+  await page.locator('.conv-search-input').waitFor()
+  assert.equal(await page.locator('#toast').count(), 0, 'copy receipt stays beside the message')
+  await page.keyboard.press('Escape')
+
+  // The width choice must reach the transcript, long user bubble and composer.
+  await page.locator('.conv-doc-chat-settings').click()
+  const widths = []
+  for (const label of ['舒适', '宽', '全宽']) {
+    await page.getByRole('radio', { name: label, exact: true }).click()
+    widths.push(await page.evaluate(() =>
+      ['#timeline', '.conv-user .question > div', '.conv-answer-body', '.conv-compose'].map(
+        (selector) => Math.round(document.querySelector(selector).getBoundingClientRect().width),
+      ),
+    ))
+  }
+  assert.ok(widths[0].every((width, i) => width < widths[1][i] && widths[1][i] < widths[2][i]), JSON.stringify(widths))
+  await page.getByRole('radio', { name: '舒适', exact: true }).click()
+  await page.keyboard.press('Escape')
 
   // 3. File drag-over overlay announces the drop target and clears on leave.
   await page.evaluate(() => {
@@ -202,6 +221,13 @@ async function main() {
   })
   await page.locator('.conv-jump').waitFor()
   assert.equal(await page.locator('.conv-jump').innerText(), '回到最新')
+  const jumpTop = (await page.locator('.conv-jump').boundingBox()).y
+  const threadBox = await page.locator('#thread').boundingBox()
+  assert.ok(jumpTop >= threadBox.y + threadBox.height, 'jump target must not overlay message controls')
+  const userMore = page.getByLabel('更多用户消息操作', { exact: true }).first()
+  await userMore.click()
+  await page.getByRole('menuitem', { name: /分支并编辑草稿/ }).waitFor()
+  await page.keyboard.press('Escape')
   const scrollInfo = await page.evaluate(() => {
     const thread = document.querySelector('#thread')
     return { top: thread.scrollTop, sh: thread.scrollHeight, ch: thread.clientHeight }
@@ -328,14 +354,11 @@ async function main() {
   assert.equal(await markdownUser.locator('a[href^="javascript"]').count(), 0)
   assert.ok(await markdownUser.locator('.conv-table-wrap[tabindex="0"]').count())
   assert.match(await markdownUser.locator('.conv-table-wrap').innerText(), /构建/)
-  const expandUser = markdownUser.locator('.conv-collapse-toggle').last()
-  await expandUser.waitFor()
-  assert.equal(await expandUser.getAttribute('aria-expanded'), 'false')
-  await expandUser.click()
-  assert.equal(await expandUser.getAttribute('aria-expanded'), 'true')
+  assert.equal(await markdownUser.locator('.conv-collapse-toggle').count(), 0, 'fold code only once')
+  assert.ok(await page.locator('.conv-user .conv-collapse-toggle').count(), 'long prose remains collapsible')
   const codeToggle = markdownUser.locator('.conv-code-toggle').last()
   await codeToggle.waitFor()
-  assert.equal(await codeToggle.innerText(), '展开代码')
+  assert.equal(await codeToggle.innerText(), '展开其余 19 行代码')
   await codeToggle.click()
   assert.equal(await codeToggle.getAttribute('aria-expanded'), 'true')
   assert.equal(await codeToggle.innerText(), '收起代码')
@@ -343,6 +366,8 @@ async function main() {
   assert.ok(await lastReply.locator('.conv-md-list').count(), 'reply Markdown list rendered')
   assert.ok(await lastReply.locator('.conv-md-link').count(), 'reply Markdown link rendered')
   const inlineUsage = lastReply.locator('.conv-reply-usage')
+  assert.equal(await inlineUsage.isVisible(), false)
+  await lastReply.locator('.conv-usage-toggle').click()
   await inlineUsage.waitFor({ state: 'visible' })
   const inlineUsageText = await inlineUsage.innerText()
   assert.match(inlineUsageText, /TPS/, 'reply usage shows TPS inside the conversation')
@@ -360,7 +385,7 @@ async function main() {
   await replyMenu.waitFor()
   assert.ok(await replyMenu.getByRole('menuitem', { name: '引用' }).count())
   assert.ok(await replyMenu.getByRole('menuitem', { name: '从此分支' }).count())
-  assert.match(await replyMenu.locator('.conv-more-usage').innerText(), /输入|输出|tokens/)
+  assert.equal(await replyMenu.locator('.conv-usage').count(), 0, 'usage does not duplicate in the action menu')
   await page.keyboard.press('Escape')
   await replyMenu.waitFor({ state: 'hidden' })
   await page.waitForFunction(
@@ -445,7 +470,9 @@ async function main() {
   await page.keyboard.press('Shift+/')
   const shortcutsDialog = page.getByRole('dialog', { name: '会话快捷键' })
   await shortcutsDialog.waitFor()
-  assert.match(await shortcutsDialog.innerText(), /Ctrl\/⌘/)
+  const modifier = await page.evaluate(() => /Mac|iPhone|iPad|iPod/i.test(navigator.platform) ? '⌘' : 'Ctrl')
+  const pendingShortcut = shortcutsDialog.getByRole('listitem').filter({ hasText: '待处理' })
+  assert.deepEqual(await pendingShortcut.locator('kbd').allTextContents(), [modifier, 'I'])
   await shortcutsDialog.getByRole('button', { name: '知道了' }).click()
   await shortcutsDialog.waitFor({ state: 'hidden' })
 
@@ -472,10 +499,9 @@ async function main() {
   const toastUndo = page.locator('#toast').getByRole('button', { name: '撤销' })
   await toastUndo.waitFor()
   assert.match(await page.locator('#toast').innerText(), /已清空草稿/)
+  await page.locator('#message').fill('清空后输入的新内容')
   await toastUndo.click()
-  await page.waitForFunction(
-    () => document.querySelector('#message')?.value?.includes('保留的草稿') ?? false,
-  )
+  assert.equal(await page.locator('#message').inputValue(), '保留的草稿\n清空后输入的新内容')
   assert.equal(
     (await page.locator('#message').inputValue()).includes('/clear'),
     false,

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import {
   ArrowLeft,
   Boxes,
+  ChevronRight,
+  CircleAlert,
   FolderGit2,
   FolderOpen,
   GitBranch,
@@ -30,7 +32,7 @@ import {
 } from '../../features/studio/p1/p1Api'
 import { useActiveProjection, useStudio, useStudioActions } from '../store'
 import { errorText, isDraftKey, targetKeyOf } from '../types'
-import { LoadingLine, PageDialog, Pill, pageWrite, useIdempotencyKey } from './ui'
+import { LoadingLine, PageDialog, Pill, formatDateTime, pageWrite, useIdempotencyKey } from './ui'
 import { SettingsNav, useCompactSettingsNav } from './settings/SettingsNav'
 
 const EXCHANGE_DIR_KEY = ['relay', 'studio', 'p1', 'exchangeParentDir'].join('.')
@@ -97,11 +99,22 @@ function latestForkableSeq(
   return null
 }
 
+function errorConversationIds(error: unknown): string[] {
+  if (!error || typeof error !== 'object') return []
+  const candidate = error as {
+    details?: { conversationIds?: unknown }
+    data?: { details?: { conversationIds?: unknown } }
+  }
+  const ids = candidate.details?.conversationIds ?? candidate.data?.details?.conversationIds
+  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : []
+}
+
 export default function SpacesPage() {
   const actions = useStudioActions()
   const projects = useStudio((s) => s.projects)
   const targets = useStudio((s) => s.targets)
   const legacyFromStore = useStudio((s) => s.spaces)
+  const conversations = useStudio((s) => s.conversations)
   const capabilities = useStudio((s) => s.capabilities)
   const activeTab = useStudio((s) => s.activeTab)
   const projection = useActiveProjection()
@@ -115,9 +128,9 @@ export default function SpacesPage() {
     (mode: TreeMode) =>
       mode === 'space'
         ? forkEnabled
-          ? '空间独立工作树 · space'
-          : '空间独立工作树 · space（后端未开启）'
-        : '主工作树 · base',
+          ? '空间独立工作树'
+          : '空间独立工作树（当前版本未开放）'
+        : '主工作树',
     [forkEnabled],
   )
 
@@ -126,10 +139,15 @@ export default function SpacesPage() {
   const [loadError, setLoadError] = useState('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [view, setView] = useState<'detail' | 'create' | 'edit'>('detail')
+  const [editIntent, setEditIntent] = useState<'edit' | 'members'>('edit')
   const [legacySpaces, setLegacySpaces] = useState<P1LegacySpace[]>([])
   const [focusProjectId, setFocusProjectId] = useState<string | null>(null)
   const { compact, collapsed, setCollapsed } = useCompactSettingsNav()
   const mainRef = useRef<HTMLDivElement>(null)
+  const nameInputRef = useRef<HTMLInputElement>(null)
+  const dirInputRef = useRef<HTMLInputElement>(null)
+  const memberPickerRef = useRef<HTMLDivElement>(null)
+  const returnFocusKeyRef = useRef<string | null>(null)
 
   const [name, setName] = useState('')
   const [exchangeParentDir, setExchangeParentDir] = useState(readStoredDir)
@@ -139,6 +157,7 @@ export default function SpacesPage() {
   const [coordinatorKey, setCoordinatorKey] = useState('')
   const [createBusy, setCreateBusy] = useState(false)
   const [createError, setCreateError] = useState('')
+  const [createFailed, setCreateFailed] = useState(false)
   const keys = useIdempotencyKey('p1-space')
 
   const [bindBusy, setBindBusy] = useState('')
@@ -175,6 +194,7 @@ export default function SpacesPage() {
     void loadSpaces()
     void actions.refreshProjects()
     void actions.refreshTargets()
+    void actions.refreshConversations()
     let cancelled = false
     listLegacySpaces()
       .then((result) => {
@@ -249,13 +269,27 @@ export default function SpacesPage() {
       legacyList.find((space) => space.id === boundSpaceId)?.name ??
       boundSpaceId
     : null
+  const conversationTitle =
+    projection?.conversation.title ||
+    projection?.conversation.titleEn ||
+    conversationId ||
+    '当前会话'
+  const conversationCode = projection?.conversation.code ?? ''
+  const boundConversations = useMemo(
+    () =>
+      selected
+        ? conversations.filter((item) => item.conversation.spaceId === selected.id)
+        : [],
+    [conversations, selected],
+  )
 
   const derivedExchange = useMemo(() => {
+    if (view === 'edit' && selected) return selected.exchangeDir
     const parent = exchangeParentDir.trim().replace(/[\\/]+$/, '')
     if (!parent) return '父目录 / <空间 ID> / exchange'
     const separator = parent.includes('\\') ? '\\' : '/'
     return `${parent}${separator}<空间 ID>${separator}exchange`
-  }, [exchangeParentDir])
+  }, [exchangeParentDir, selected, view])
 
   const focusMember =
     selected?.members.find((member) => member.projectId === focusProjectId) ??
@@ -265,7 +299,17 @@ export default function SpacesPage() {
     ? projects.find((project) => project.id === focusMember.projectId)
     : null
   const diagramMembers = selected?.members ?? []
-  const diagramCenter = Math.max(1, diagramMembers.length) * 34
+  const diagramStep = 52
+  const diagramCenter = Math.max(1, diagramMembers.length) * (diagramStep / 2)
+  const forkBlockedReason = !forkEnabled
+    ? '当前版本未开放派生会话。'
+    : !conversationId
+      ? '请先打开一个会话。'
+      : boundSpaceId !== selected?.id
+        ? '先将当前会话绑定到所选空间。'
+        : !forkSeq
+          ? '当前会话没有可派生的已完成公开记录。'
+          : ''
 
   const targetLabelOf = (target: P1SpaceMember['target']): string => {
     const live = targets.find(
@@ -287,22 +331,29 @@ export default function SpacesPage() {
   }
 
   const openCreate = () => {
+    returnFocusKeyRef.current = 'create'
     setSelectedProjectIds([])
     setTargetByProject({})
     setTreeByProject({})
     setCoordinatorKey('')
     setName('')
     setCreateError('')
+    setCreateFailed(false)
     setBindError('')
     setForkError('')
     setRemoveConfirm(false)
     setRemoveError('')
     setExchangeParentDir((current) => current.trim() || spaces[0]?.exchangeParentDir || '')
+    setEditIntent('edit')
     setView('create')
   }
 
-  const openEdit = () => {
+  const openEdit = (
+    intent: 'edit' | 'members' = 'edit',
+    focusKey: 'edit' | 'manage' = intent === 'members' ? 'manage' : 'edit',
+  ) => {
     if (!selected) return
+    returnFocusKeyRef.current = focusKey
     setName(selected.name)
     setExchangeParentDir(selected.exchangeParentDir)
     setSelectedProjectIds(selected.members.map((member) => member.projectId))
@@ -316,14 +367,18 @@ export default function SpacesPage() {
     setTreeByProject(nextTrees)
     setCoordinatorKey(selected.coordinator ? targetKeyOf(selected.coordinator) : '')
     setCreateError('')
+    setCreateFailed(false)
     setBindError('')
     setForkError('')
     setRemoveConfirm(false)
     setRemoveError('')
+    setEditIntent(intent)
     setView('edit')
   }
 
   const toggleProject = (projectId: string, checked: boolean) => {
+    setCreateError('')
+    setCreateFailed(false)
     setSelectedProjectIds((current) =>
       checked
         ? current.includes(projectId)
@@ -349,15 +404,23 @@ export default function SpacesPage() {
     const dirValue = exchangeParentDir.trim()
     if (!nameValue) {
       setCreateError('请填写空间名称。')
+      setCreateFailed(false)
+      nameInputRef.current?.focus()
       return
     }
     if (!editing && !dirValue) {
       setCreateError('请填写交换父目录（本机绝对路径）。')
+      setCreateFailed(false)
+      dirInputRef.current?.focus()
       return
     }
     const chosen = projects.filter((project) => selectedProjectIds.includes(project.id))
     if (chosen.length === 0) {
       setCreateError('至少选择一个项目作为空间成员。')
+      setCreateFailed(false)
+      memberPickerRef.current
+        ?.querySelector<HTMLInputElement>('input[type="checkbox"]')
+        ?.focus()
       return
     }
     const members: P1SpaceMember[] = []
@@ -367,6 +430,7 @@ export default function SpacesPage() {
       const previous = editing ? editing.members.find((m) => m.projectId === project.id) : null
       if (!target && !previous) {
         setCreateError(`项目 ${project.code || project.name} 没有可用的启用目标。`)
+        setCreateFailed(false)
         return
       }
       const frozen = target
@@ -391,11 +455,13 @@ export default function SpacesPage() {
         coordinator = editing.coordinator
       } else {
         setCreateError('所选协调员已不可用，请重新选择 Matrix、Bot 或 Agent 协调员。')
+        setCreateFailed(false)
         return
       }
     }
     setCreateBusy(true)
     setCreateError('')
+    setCreateFailed(false)
     try {
       if (editing) {
         const body = {
@@ -412,6 +478,7 @@ export default function SpacesPage() {
         const item = result.item
         setSpaces((current) => current.map((space) => (space.id === item.id ? item : space)))
         setSelectedId(item.id)
+        returnFocusKeyRef.current = editIntent === 'members' ? 'manage' : 'edit'
         setView('detail')
         actions.showToast('协作空间已更新', `${item.name} · v${item.version}`, 'ok')
         return
@@ -429,11 +496,13 @@ export default function SpacesPage() {
       storeDir(dirValue)
       await actions.refreshProjects()
       setSelectedId(item.id)
+      returnFocusKeyRef.current = 'edit'
       setView('detail')
       actions.showToast('协作空间已创建', `${item.name} · ${item.exchangeDir}`, 'ok')
     } catch (caught) {
       const message = errorText(caught)
       setCreateError(message)
+      setCreateFailed(true)
       actions.showToast(editing ? '更新空间失败' : '创建空间失败', message, 'error')
     } finally {
       setCreateBusy(false)
@@ -456,12 +525,17 @@ export default function SpacesPage() {
       setSpaces(remaining)
       setSelectedId(remaining[0]?.id ?? null)
       setRemoveConfirm(false)
-      actions.showToast('协作空间已移除', selected.name, 'ok')
+      returnFocusKeyRef.current = 'space-select'
+      actions.showToast('协作空间已移除并归档', selected.name, 'ok')
       if (conversationId) void actions.refreshProjection(conversationId)
       void actions.refreshProjects()
     } catch (caught) {
-      const message = errorText(caught)
+      const boundIds = errorConversationIds(caught)
+      const message = boundIds.length
+        ? `仍有 ${boundIds.length} 个会话绑定此空间（${boundIds.join('、')}），请先退出绑定再移除。`
+        : errorText(caught)
       setRemoveError(message)
+      void actions.refreshConversations()
       actions.showToast('移除空间失败', message, 'error')
     } finally {
       setRemoveBusy(false)
@@ -509,6 +583,10 @@ export default function SpacesPage() {
 
   async function forkCurrentConversation() {
     if (!forkEnabled || !conversationId || forkBusy) return
+    if (boundSpaceId !== selected?.id) {
+      setForkError('先将当前会话绑定到所选空间，再派生新的工作树。')
+      return
+    }
     if (!forkSeq) {
       setForkError('当前会话没有可派生的已完成公开记录。')
       return
@@ -548,8 +626,16 @@ export default function SpacesPage() {
     }
   }
 
+  const returnToDetail = () => {
+    setView('detail')
+    setCreateError('')
+    setCreateFailed(false)
+  }
+
   const renderForm = () => {
     const editing = view === 'edit' && !!selected
+    const managingMembers = editing && editIntent === 'members'
+    const missingMembers = projects.length > 0 && selectedProjectIds.length === 0
     return (
     <form
       className="studio-spaces studio-edit page-space-form page-reveal"
@@ -562,34 +648,40 @@ export default function SpacesPage() {
           className="icon"
           aria-label="返回空间列表"
           title="返回空间列表"
-          onClick={() => {
-            setView('detail')
-            setCreateError('')
-          }}
+          onClick={returnToDetail}
           disabled={createBusy}
         >
           <ArrowLeft size={17} />
         </button>
-        <h2>{editing ? '编辑协作空间' : '新建协作空间'}</h2>
+        <h2>{managingMembers ? '管理空间成员' : editing ? '编辑协作空间' : '新建协作空间'}</h2>
       </div>
       <label>
         空间名称
         <input
+          ref={nameInputRef}
           value={name}
-          onChange={(event) => setName(event.target.value)}
+          onChange={(event) => {
+            setName(event.target.value)
+            setCreateError('')
+            setCreateFailed(false)
+          }}
           maxLength={48}
           placeholder="为这个协作空间命名"
           required
           disabled={createBusy}
-          autoFocus
         />
       </label>
       <label>
         交换父目录
         <input
+          ref={dirInputRef}
           className="mono"
           value={exchangeParentDir}
-          onChange={(event) => setExchangeParentDir(event.target.value)}
+          onChange={(event) => {
+            setExchangeParentDir(event.target.value)
+            setCreateError('')
+            setCreateFailed(false)
+          }}
           placeholder="D:\Matrix\spaces"
           maxLength={400}
           required={!editing}
@@ -612,7 +704,11 @@ export default function SpacesPage() {
           aria-label="协作空间协调员"
           value={coordinatorKey}
           disabled={createBusy}
-          onChange={(event) => setCoordinatorKey(event.target.value)}
+          onChange={(event) => {
+            setCoordinatorKey(event.target.value)
+            setCreateError('')
+            setCreateFailed(false)
+          }}
         >
           <option value="">Matrix · 内置协调员（默认）</option>
           {staleCoordinatorKey ? (
@@ -640,16 +736,26 @@ export default function SpacesPage() {
         <div className="row">
           <button
             type="button"
-            onClick={() =>
-              setSelectedProjectIds(projects.filter((project) => !selectedProjectIds.includes(project.id)).map((project) => project.id))
-            }
+            onClick={() => {
+              setSelectedProjectIds(
+                projects
+                  .filter((project) => !selectedProjectIds.includes(project.id))
+                  .map((project) => project.id),
+              )
+              setCreateError('')
+              setCreateFailed(false)
+            }}
             disabled={createBusy || projects.length === 0}
           >
             全选
           </button>
           <button
             type="button"
-            onClick={() => setSelectedProjectIds([])}
+            onClick={() => {
+              setSelectedProjectIds([])
+              setCreateError('')
+              setCreateFailed(false)
+            }}
             disabled={createBusy || selectedProjectIds.length === 0}
           >
             清空
@@ -669,97 +775,115 @@ export default function SpacesPage() {
       ) : null}
 
       {projects.length > 0 ? (
-        <div className="studio-members">
-          {projects.map((project) => {
-            const checked = selectedProjectIds.includes(project.id)
-            const chosenKey = targetByProject[project.id] ?? defaultTargetKey
-            const staleKey = chosenKey && !usableTargets.some((target) => targetKeyOf(target) === chosenKey)
-            const treeMode = treeByProject[project.id] ?? defaultTreeMode
-            return (
-              <div className="studio-choice" key={project.id}>
-                <label className="studio-check">
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={(event) => toggleProject(project.id, event.target.checked)}
-                    disabled={createBusy}
-                  />
-                  <FolderGit2 size={16} />
-                  <span className="ellipsis">
-                    {project.name} · {project.code}
-                  </span>
-                </label>
-                <select
-                  aria-label={`${project.code || project.name} 成员目标`}
-                  value={chosenKey}
-                  disabled={!checked || usableTargets.length === 0 || createBusy}
-                  onChange={(event) =>
-                    setTargetByProject((current) => ({ ...current, [project.id]: event.target.value }))
-                  }
-                >
-                  {usableTargets.length === 0 ? <option value="">没有可用目标</option> : null}
-                  {staleKey ? <option value={chosenKey}>已不可用 · {chosenKey}</option> : null}
-                  {usableTargets.map((target) => {
-                    const targetKey = targetKeyOf(target)
-                    return (
-                      <option key={targetKey} value={targetKey}>
-                        {target.name} ·{' '}
-                        {target.kind === 'bot'
-                          ? 'Bot'
-                          : target.kind === 'agent'
-                            ? 'Agent'
-                            : '引擎'}
-                      </option>
-                    )
-                  })}
-                </select>
-                <select
-                  aria-label={`${project.code || project.name} 工作树`}
-                  value={treeMode}
-                  disabled={!checked || createBusy}
-                  onChange={(event) =>
-                    setTreeByProject((current) => ({
-                      ...current,
-                      [project.id]: event.target.value as TreeMode,
-                    }))
-                  }
-                >
-                  <option value="base">主工作树 · base</option>
-                  <option value="space" disabled={!forkEnabled}>
-                    {forkEnabled ? '空间独立工作树 · space' : '空间独立工作树 · space（后端未开启）'}
-                  </option>
-                </select>
-                <small>
-                  {checked
-                    ? `${
-                        treeMode === 'space'
-                          ? forkEnabled
-                            ? '独立 Git 工作树与分支'
-                            : '后端未开启独立工作树'
-                          : '使用项目独立任务分支'
-                      } · Bot/Agent 以角色指令协作，工程由受管引擎执行 · 目标随空间版本冻结`
-                    : '未选择该项目'}
-                </small>
-              </div>
-            )
-          })}
+        <div className="studio-member-picker" ref={memberPickerRef}>
+          <p className="studio-choice-note">
+            目标版本随空间冻结；Bot / Agent 以角色指令协作，工程由受管引擎执行。
+          </p>
+          <div className="studio-choice-head" aria-hidden="true">
+            <span>项目</span>
+            <span>执行者</span>
+            <span>工作树</span>
+          </div>
+          <div className="studio-members">
+            {projects.map((project) => {
+              const checked = selectedProjectIds.includes(project.id)
+              const chosenKey = targetByProject[project.id] ?? defaultTargetKey
+              const staleKey =
+                chosenKey && !usableTargets.some((target) => targetKeyOf(target) === chosenKey)
+              const treeMode = treeByProject[project.id] ?? defaultTreeMode
+              return (
+                <div className="studio-choice" key={project.id}>
+                  <label className="studio-check">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(event) => toggleProject(project.id, event.target.checked)}
+                      disabled={createBusy}
+                    />
+                    <FolderGit2 size={16} />
+                    <span className="studio-choice-name" title={`${project.name} · ${project.code}`}>
+                      <b>{project.name}</b>
+                      <small>{project.code}</small>
+                    </span>
+                  </label>
+                  <select
+                    aria-label={`${project.code || project.name} 成员目标`}
+                    value={chosenKey}
+                    disabled={!checked || usableTargets.length === 0 || createBusy}
+                    onChange={(event) => {
+                      setTargetByProject((current) => ({
+                        ...current,
+                        [project.id]: event.target.value,
+                      }))
+                      setCreateError('')
+                      setCreateFailed(false)
+                    }}
+                  >
+                    {usableTargets.length === 0 ? <option value="">没有可用目标</option> : null}
+                    {staleKey ? <option value={chosenKey}>已不可用 · {chosenKey}</option> : null}
+                    {usableTargets.map((target) => {
+                      const targetKey = targetKeyOf(target)
+                      return (
+                        <option key={targetKey} value={targetKey}>
+                          {target.name} ·{' '}
+                          {target.kind === 'bot'
+                            ? 'Bot'
+                            : target.kind === 'agent'
+                              ? 'Agent'
+                              : '引擎'}
+                        </option>
+                      )
+                    })}
+                  </select>
+                  <select
+                    aria-label={`${project.code || project.name} 工作树`}
+                    value={treeMode}
+                    disabled={!checked || createBusy}
+                    onChange={(event) => {
+                      setTreeByProject((current) => ({
+                        ...current,
+                        [project.id]: event.target.value as TreeMode,
+                      }))
+                      setCreateError('')
+                      setCreateFailed(false)
+                    }}
+                  >
+                    <option value="base">主工作树</option>
+                    <option value="space" disabled={!forkEnabled}>
+                      {forkEnabled ? '空间独立工作树' : '空间独立工作树（当前版本未开放）'}
+                    </option>
+                  </select>
+                </div>
+              )
+            })}
+          </div>
         </div>
       ) : null}
 
-      {createError ? (
-        <p className="page-notice page-notice--error" role="alert">
-          {createError}
-        </p>
-      ) : null}
+      <div
+        className={`studio-action-feedback${createError ? ' is-error' : ''}`}
+        role={createError ? 'alert' : undefined}
+        aria-live="polite"
+      >
+        {createError ? (
+          <>
+            <CircleAlert size={14} aria-hidden="true" />
+            <span>{createError}</span>
+          </>
+        ) : (
+          <span>
+            {missingMembers
+              ? '至少选择一个项目后即可创建或保存。'
+              : `已选择 ${selectedProjectIds.length} 个项目；成员目标将随空间版本冻结。`}
+          </span>
+        )}
+      </div>
 
       <div className="row studio-edit-actions">
         <button
           type="button"
           className="btn"
-          onClick={() => {
-            setView('detail')
-            setCreateError('')
-          }}
+          onClick={returnToDetail}
           disabled={createBusy}
         >
           取消
@@ -767,7 +891,12 @@ export default function SpacesPage() {
         <button
           type="submit"
           className="btn primary"
-          disabled={createBusy || projects.length === 0 || (!editing && usableTargets.length === 0)}
+          disabled={
+            createBusy ||
+            projects.length === 0 ||
+            selectedProjectIds.length === 0 ||
+            (!editing && usableTargets.length === 0)
+          }
         >
           {createBusy ? (
             <Loader2 className="page-spin" size={14} />
@@ -776,12 +905,48 @@ export default function SpacesPage() {
           ) : (
             <Plus size={14} />
           )}
-          {createBusy ? (editing ? '保存中…' : '创建中…') : editing ? '保存更改' : '创建空间'}
+          {createBusy
+            ? editing
+              ? '保存中…'
+              : '创建中…'
+            : createFailed
+              ? editing
+                ? '重试保存'
+                : '重试创建'
+              : editing
+                ? '保存更改'
+                : '创建空间'}
         </button>
       </div>
     </form>
   )
   }
+
+  useEffect(() => {
+    if (view === 'create' || view === 'edit') {
+      const frame = requestAnimationFrame(() => {
+        if (view === 'edit' && editIntent === 'members') {
+          const picker = memberPickerRef.current
+          picker?.scrollIntoView({ block: 'center' })
+          picker?.querySelector<HTMLInputElement>('input[type="checkbox"]')?.focus()
+          return
+        }
+        nameInputRef.current?.focus()
+      })
+      return () => cancelAnimationFrame(frame)
+    }
+    const focusKey = returnFocusKeyRef.current
+    if (!focusKey) return
+    returnFocusKeyRef.current = null
+    const frame = requestAnimationFrame(() => {
+      const target =
+        mainRef.current?.querySelector<HTMLElement>(`[data-space-focus="${focusKey}"]`) ??
+        mainRef.current?.querySelector<HTMLElement>('[data-space-focus="space-select"]') ??
+        mainRef.current?.querySelector<HTMLElement>('[data-space-focus="create"]')
+      target?.focus()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [view, editIntent])
 
   useEffect(() => {
     const main = mainRef.current
@@ -839,12 +1004,15 @@ export default function SpacesPage() {
                     <>
                       <div className="between studio-space-head">
                         <select
+                          data-space-focus="space-select"
                           aria-label="选择协作空间"
                           value={selected.id}
                           onChange={(event) => {
                             setSelectedId(event.target.value)
                             setFocusProjectId(null)
                             setBindError('')
+                            setForkError('')
+                            setLastFork(null)
                             setRemoveConfirm(false)
                             setRemoveError('')
                           }}
@@ -865,7 +1033,12 @@ export default function SpacesPage() {
                             <RefreshCw size={14} className={loading ? 'page-spin' : undefined} />
                             刷新
                           </button>
-                          <button type="button" className="btn" onClick={openCreate}>
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={openCreate}
+                            data-space-focus="create"
+                          >
                             <Plus size={14} />
                             新建空间
                           </button>
@@ -900,7 +1073,7 @@ export default function SpacesPage() {
                           <small>
                             交换目录
                             {selected.exchangeParentDir
-                              ? ` · 父目录 ${selected.exchangeParentDir}`
+                              ? ` · 位于 ${selected.exchangeParentDir}`
                               : ''}
                           </small>
                         </div>
@@ -908,121 +1081,166 @@ export default function SpacesPage() {
                           <button
                             type="button"
                             className="btn"
-                            onClick={openEdit}
+                            onClick={() => openEdit('edit', 'edit')}
                             disabled={!!selected.archivedAt || removeBusy}
+                            data-space-focus="edit"
                             title={selected.archivedAt ? '已归档的空间不可编辑' : '编辑空间名称、成员目标与工作树'}
                           >
                             <Pencil size={14} />
                             编辑空间
                           </button>
-                          {boundSpaceId === selected.id ? (
-                            <button
-                              type="button"
-                              className="btn"
-                              onClick={() => void bindSpace(null)}
-                              disabled={!conversationId || !canBind || !!bindBusy}
-                              title={
-                                !canBind
-                                  ? '当前后端未开启空间绑定能力'
-                                  : !conversationId
-                                    ? '请先打开或新建一个会话'
-                                    : '退出空间绑定'
-                              }
-                            >
-                              {bindBusy === 'unbind' ? (
-                                <Loader2 className="page-spin" size={14} />
-                              ) : (
-                                <Unlink size={14} />
-                              )}
-                              退出当前空间
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              className="btn primary"
-                              onClick={() => void bindSpace(selected)}
-                              disabled={!conversationId || !canBind || !!bindBusy}
-                              title={
-                                !canBind
-                                  ? '当前后端未开启空间绑定能力'
-                                  : !conversationId
-                                    ? '请先打开或新建一个会话'
-                                    : '将当前会话绑定到此空间'
-                              }
-                            >
-                              {bindBusy === selected.id ? (
-                                <Loader2 className="page-spin" size={14} />
-                              ) : (
-                                <Link2 size={14} />
-                              )}
-                              绑定当前会话
-                            </button>
-                          )}
                         </div>
                       </div>
 
                       {!canBind ? (
                         <p className="page-notice page-notice--warn">
-                          当前后端未开启空间绑定能力（capabilities.spaceBinding=false）。
+                          当前版本未开放空间绑定。
                         </p>
                       ) : null}
 
                       <div className="page-space-binding">
                         <Boxes size={15} />
                         <b>当前会话</b>
-                        <span>
+                        <span className="studio-space-binding-copy">
                           {conversationId ? (
-                            boundSpaceId ? (
-                              <>
-                                已绑定空间 <b>{boundSpaceName}</b>
-                              </>
-                            ) : (
-                              '未绑定协作空间'
-                            )
+                            <>
+                              <b>{conversationTitle}</b>
+                              {conversationCode ? <small> · {conversationCode}</small> : null}
+                              <small className="studio-space-binding-meta">
+                                {boundSpaceId
+                                  ? `已绑定「${boundSpaceName ?? boundSpaceId}」`
+                                  : '未绑定协作空间'}
+                                {projection ? ` · 修订 ${projection.conversation.revision}` : ''}
+                                {` · 所选空间「${selected.name}」v${selected.version}`}
+                              </small>
+                            </>
                           ) : (
                             '没有活动会话（请先打开或新建会话）'
                           )}
                         </span>
-                        {projection ? <small>修订 {projection.conversation.revision}</small> : null}
-                        <div className="row">
+                        <div className="row studio-space-binding-actions">
                           {boundSpaceId === selected.id ? (
-                            <Pill tone="ok">当前选中空间已绑定</Pill>
+                            <>
+                              <Pill tone="ok">当前已绑定</Pill>
+                              <button
+                                type="button"
+                                className="btn"
+                                onClick={() => void bindSpace(null)}
+                                disabled={!conversationId || !canBind || !!bindBusy}
+                                title={
+                                  !canBind
+                                    ? '当前版本未开放空间绑定'
+                                    : !conversationId
+                                      ? '请先打开或新建一个会话'
+                                      : '退出当前空间绑定'
+                                }
+                              >
+                                {bindBusy === 'unbind' ? (
+                                  <Loader2 className="page-spin" size={14} />
+                                ) : (
+                                  <Unlink size={14} />
+                                )}
+                                退出绑定
+                              </button>
+                            </>
                           ) : boundSpaceId ? (
-                            <Pill tone="info">已绑定其他空间</Pill>
+                            <>
+                              <Pill tone="info">已绑定其他空间</Pill>
+                              <button
+                                type="button"
+                                className="btn primary"
+                                onClick={() => void bindSpace(selected)}
+                                disabled={!conversationId || !canBind || !!bindBusy}
+                                title="切换到所选协作空间"
+                              >
+                                {bindBusy === selected.id ? (
+                                  <Loader2 className="page-spin" size={14} />
+                                ) : (
+                                  <Link2 size={14} />
+                                )}
+                                改绑到所选空间
+                              </button>
+                            </>
                           ) : (
-                            <Pill tone="muted">未绑定</Pill>
+                            <>
+                              <Pill tone="muted">未绑定</Pill>
+                              <button
+                                type="button"
+                                className="btn primary"
+                                onClick={() => void bindSpace(selected)}
+                                disabled={!conversationId || !canBind || !!bindBusy}
+                                title={
+                                  !canBind
+                                    ? '当前版本未开放空间绑定'
+                                    : !conversationId
+                                      ? '请先打开或新建一个会话'
+                                      : '将当前会话绑定到此空间'
+                                }
+                              >
+                                {bindBusy === selected.id ? (
+                                  <Loader2 className="page-spin" size={14} />
+                                ) : (
+                                  <Link2 size={14} />
+                                )}
+                                绑定当前会话
+                              </button>
+                            </>
                           )}
                         </div>
                       </div>
-                      {bindError ? (
-                        <p className="page-notice page-notice--error" role="alert">
-                          {bindError}
-                        </p>
-                      ) : null}
+                      <div
+                        className={`studio-inline-feedback${bindError ? ' is-error' : ''}`}
+                        role={bindError ? 'alert' : undefined}
+                        aria-live="polite"
+                      >
+                        {bindError ? (
+                          <>
+                            <CircleAlert size={14} aria-hidden="true" />
+                            <span>{bindError}</span>
+                            {conversationId && canBind ? (
+                              <button
+                                type="button"
+                                className="btn"
+                                onClick={() =>
+                                  void bindSpace(boundSpaceId === selected.id ? null : selected)
+                                }
+                                disabled={!!bindBusy}
+                              >
+                                重试绑定
+                              </button>
+                            ) : null}
+                          </>
+                        ) : (
+                          <span>
+                            {conversationId
+                              ? '绑定会同步当前会话的项目成员、执行者与工作树。'
+                              : '打开一个会话后即可绑定或切换空间。'}
+                          </span>
+                        )}
+                      </div>
                       <div className="page-space-binding">
                         <GitBranch size={15} />
                         <b>派生会话</b>
-                        <span>
-                          {forkEnabled
-                            ? !conversationId
-                              ? '需要打开会话后才能派生。'
-                              : forkSeq
-                                ? `按当前已完成公开记录派生（throughSeq=${forkSeq}），并为每个成员仓库创建独立工作树与分支。`
-                                : '当前会话没有可派生的已完成公开记录。'
-                            : '未开放：后端 capabilities.fork=false。'}
+                        <span className="studio-space-binding-copy">
+                          {forkBlockedReason ? (
+                            forkBlockedReason
+                          ) : (
+                            <>
+                              从「<b>{conversationTitle}</b>」截止到第 {forkSeq} 条已完成公开记录，
+                              为所选空间「<b>{selected.name}</b>」的 {selected.members.length}{' '}
+                              个成员仓库创建独立工作树与分支。
+                            </>
+                          )}
                         </span>
                         <div className="row">
                           <button
                             type="button"
                             className="btn"
                             onClick={() => void forkCurrentConversation()}
-                            disabled={
-                              !forkEnabled || !conversationId || !forkSeq || forkBusy
-                            }
+                            disabled={Boolean(forkBlockedReason) || forkBusy}
                             title={
-                              forkEnabled
-                                ? '为每个成员仓库创建独立工作树后派生'
-                                : '派生能力未开放（capabilities.fork=false）'
+                              forkBlockedReason ||
+                              '为每个成员仓库创建独立工作树后派生'
                             }
                           >
                             {forkBusy ? (
@@ -1034,17 +1252,41 @@ export default function SpacesPage() {
                           </button>
                         </div>
                       </div>
-                      {forkError ? (
-                        <p className="page-notice page-notice--error" role="alert">
-                          {forkError}
-                        </p>
-                      ) : null}
+                      <div
+                        className={`studio-inline-feedback${forkError ? ' is-error' : ''}`}
+                        role={forkError ? 'alert' : undefined}
+                        aria-live="polite"
+                      >
+                        {forkError ? (
+                          <>
+                            <CircleAlert size={14} aria-hidden="true" />
+                            <span>{forkError}</span>
+                            {!forkBlockedReason ? (
+                              <button
+                                type="button"
+                                className="btn"
+                                onClick={() => void forkCurrentConversation()}
+                                disabled={forkBusy}
+                              >
+                                重试派生
+                              </button>
+                            ) : null}
+                          </>
+                        ) : (
+                          <span>
+                            {forkBlockedReason || '派生会创建新会话，不改动当前会话的已有记录。'}
+                          </span>
+                        )}
+                      </div>
                       {lastFork ? (
                         <div className="page-space-binding studio-fork-result">
                           <GitBranch size={15} />
                           <b>最近派生</b>
                           <span>
-                            <code>{lastFork.conversation.id}</code> · throughSeq {lastFork.throughSeq}
+                            <b>{lastFork.conversation.title || lastFork.conversation.id}</b>
+                            {lastFork.conversation.title ? (
+                              <small> · {lastFork.conversation.id}</small>
+                            ) : null}
                           </span>
                           <div className="stack">
                             {lastFork.worktrees.length === 0 ? (
@@ -1063,11 +1305,18 @@ export default function SpacesPage() {
                               })
                             )}
                           </div>
+                          <details className="studio-diagnostic">
+                            <summary>派生诊断</summary>
+                            <span>
+                              记录截止点 throughSeq {lastFork.throughSeq} · 父会话{' '}
+                              <code>{lastFork.parentId}</code>
+                            </span>
+                          </details>
                         </div>
                       ) : null}
                       {selected.archivedAt ? (
                         <p className="page-notice page-notice--warn">
-                          该空间已归档（{selected.archivedAt}）。
+                          该空间已归档（{formatDateTime(selected.archivedAt)}），仅供查看。
                         </p>
                       ) : null}
 
@@ -1117,7 +1366,7 @@ export default function SpacesPage() {
                               aria-hidden="true"
                             >
                               {diagramMembers.map((member, index) => {
-                                const y = index * 68 + 34
+                                const y = index * diagramStep + diagramStep / 2
                                 const line = `M0 ${y} H9 C55 ${y} 55 ${diagramCenter} 91 ${diagramCenter} H100`
                                 return (
                                   <g
@@ -1131,7 +1380,7 @@ export default function SpacesPage() {
                               })}
                             </svg>
                             <div className="studio-hub">
-                              <FolderOpen size={78} strokeWidth={1.15} aria-hidden="true" />
+                              <FolderOpen size={54} strokeWidth={1.15} aria-hidden="true" />
                               <b className="mono">exchange</b>
                             </div>
                           </div>
@@ -1141,14 +1390,9 @@ export default function SpacesPage() {
                           >
                             <div className="between">
                               <h3>
-                                <Workflow size={16} /> 交换路径 · 本地工作树模式
+                                <Workflow size={16} /> 当前成员交换详情
                               </h3>
                               <small>静态信息来自空间成员配置</small>
-                            </div>
-                            <div className="row">
-                              <span>
-                                <FolderOpen size={15} /> <code>{selected.exchangeDir}</code>
-                              </span>
                             </div>
                             {focusMember ? (
                               <>
@@ -1179,10 +1423,7 @@ export default function SpacesPage() {
                                           <code>{focusMember.worktree.branch}</code>
                                         </span>
                                         <small>
-                                          base {focusMember.worktree.baseCommit.slice(0, 12)} ·{' '}
-                                          {focusMember.worktree.exists
-                                            ? '工作树存在'
-                                            : '工作树缺失'}
+                                          {focusMember.worktree.exists ? '工作树存在' : '工作树缺失'}
                                         </small>
                                       </div>
                                     </div>
@@ -1190,10 +1431,16 @@ export default function SpacesPage() {
                                     <small className="mono">独立工作树记录缺失</small>
                                   )
                                 ) : null}
-                                <code>
-                                  目标冻结版本 {focusMember.target.kind}:{focusMember.target.id}@v
-                                  {focusMember.target.version} · 空间 v{selected.version}
-                                </code>
+                                <details className="studio-diagnostic">
+                                  <summary>冻结版本诊断</summary>
+                                  <span>
+                                    目标 {focusMember.target.kind}:{focusMember.target.id}@v
+                                    {focusMember.target.version} · 空间 v{selected.version}
+                                    {focusMember.worktree?.baseCommit
+                                      ? ` · base ${focusMember.worktree.baseCommit.slice(0, 12)}`
+                                      : ''}
+                                  </span>
+                                </details>
                               </>
                             ) : null}
                           </div>
@@ -1208,8 +1455,9 @@ export default function SpacesPage() {
                         <button
                           type="button"
                           className="btn"
-                          onClick={openEdit}
+                          onClick={() => openEdit('members', 'manage')}
                           disabled={!!selected.archivedAt || removeBusy}
+                          data-space-focus="manage"
                           title={selected.archivedAt ? '已归档的空间不可编辑' : '管理成员'}
                         >
                           <Users size={14} />
@@ -1229,7 +1477,13 @@ export default function SpacesPage() {
                                 item.version === member.target.version,
                             )
                             return (
-                              <div className="studio-member" key={member.projectId}>
+                              <button
+                                type="button"
+                                className="studio-member"
+                                key={member.projectId}
+                                aria-pressed={focusMember?.projectId === member.projectId}
+                                onClick={() => setFocusProjectId(member.projectId)}
+                              >
                                 <div className="row">
                                   <FolderGit2 size={16} />
                                   <b className="ellipsis">{project?.name ?? member.projectId}</b>
@@ -1253,42 +1507,91 @@ export default function SpacesPage() {
                                     member.worktree ? (
                                       <small className="mono studio-worktree-line">
                                         {member.worktree.worktreePath} · {member.worktree.branch} ·{' '}
-                                        {member.worktree.exists ? 'exists' : 'missing'}
+                                        {member.worktree.exists ? '工作树存在' : '工作树缺失'}
                                       </small>
                                     ) : (
                                       <small className="mono">独立工作树记录缺失</small>
                                     )
                                   ) : null}
-                                  <small className="mono">
-                                    target {member.target.kind}:{member.target.id}@v
-                                    {member.target.version}
-                                  </small>
                                 </div>
-                              </div>
+                              </button>
                             )
                           })}
                         </div>
                       )}
 
                       <div className="studio-remove">
-                        {removeError ? (
-                          <p className="page-notice page-notice--error" role="alert">
-                            {removeError}
-                          </p>
-                        ) : null}
+                        <div
+                          className={`studio-inline-feedback${removeError ? ' is-error' : ''}`}
+                          role={removeError ? 'alert' : undefined}
+                          aria-live="polite"
+                        >
+                          {removeError ? (
+                            <>
+                              <CircleAlert size={14} aria-hidden="true" />
+                              <span>{removeError}</span>
+                            </>
+                          ) : (
+                            <span>移除会归档空间；不会删除仓库、工作树或历史会话。</span>
+                          )}
+                        </div>
                         {removeConfirm ? (
-                          <>
-                            <p className="page-notice page-notice--warn">
-                              移除「{selected.name}」并解除相关会话绑定？该空间版本 v
-                              {selected.version}。
+                          <div className="studio-remove-confirm">
+                            <div className="between studio-remove-confirm__head">
+                              <b>移除并归档「{selected.name}」？</b>
+                              <Pill tone="warn">v{selected.version}</Pill>
+                            </div>
+                            <p>
+                              空间 ID <code>{selected.id}</code> · {selected.members.length}{' '}
+                              个项目成员。移除后不再出现在空间列表，成员仓库与独立工作树不会被删除。
                             </p>
-                            <div className="row">
+                            {boundConversations.length > 0 ? (
+                              <div className="studio-remove-blocked" role="status">
+                                <b>
+                                  仍有 {boundConversations.length} 个会话绑定此空间，请先退出绑定再移除。
+                                </b>
+                                <details>
+                                  <summary>查看绑定会话</summary>
+                                  <div className="studio-remove-conversations">
+                                    {boundConversations.map((item) => (
+                                      <div key={item.conversation.id}>
+                                        <span>
+                                          <b>{item.conversation.title}</b>
+                                          <small>
+                                            {item.conversation.code} · {item.conversation.id}
+                                          </small>
+                                        </span>
+                                        <button
+                                          type="button"
+                                          className="btn"
+                                          onClick={() =>
+                                            void actions.openConversation(item.conversation.id)
+                                          }
+                                        >
+                                          打开会话
+                                        </button>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </details>
+                              </div>
+                            ) : (
+                              <small className="studio-remove-check">
+                                提交时服务端会再次核对是否仍有会话绑定。
+                              </small>
+                            )}
+                            <div className="row studio-remove-confirm__actions">
                               <button
                                 type="button"
                                 className="btn"
                                 onClick={() => {
                                   setRemoveConfirm(false)
                                   setRemoveError('')
+                                  requestAnimationFrame(() =>
+                                    mainRef.current
+                                      ?.querySelector<HTMLElement>('[data-space-focus="remove"]')
+                                      ?.focus(),
+                                  )
                                 }}
                                 disabled={removeBusy}
                               >
@@ -1298,23 +1601,31 @@ export default function SpacesPage() {
                                 type="button"
                                 className="btn page-danger"
                                 onClick={() => void removeSelectedSpace()}
-                                disabled={removeBusy}
+                                disabled={removeBusy || boundConversations.length > 0}
                               >
                                 {removeBusy ? (
                                   <Loader2 className="page-spin" size={14} />
                                 ) : (
                                   <Trash2 size={14} />
                                 )}
-                                {removeBusy ? '移除中…' : '确认移除'}
+                                {removeBusy
+                                  ? '移除中…'
+                                  : boundConversations.length > 0
+                                    ? `先解除 ${boundConversations.length} 个绑定`
+                                    : '确认移除空间'}
                               </button>
                             </div>
-                          </>
+                          </div>
                         ) : (
                           <button
                             type="button"
                             className="btn page-danger"
-                            onClick={() => setRemoveConfirm(true)}
+                            onClick={() => {
+                              setRemoveConfirm(true)
+                              setRemoveError('')
+                            }}
                             disabled={removeBusy}
+                            data-space-focus="remove"
                           >
                             <Trash2 size={14} />
                             移除空间
@@ -1329,7 +1640,12 @@ export default function SpacesPage() {
                       <Boxes size={44} />
                       <h3>创建协作空间</h3>
                       <p>选择交换目录，为多个项目指定成员目标和工作树模式。</p>
-                      <button type="button" className="btn primary" onClick={openCreate}>
+                      <button
+                        type="button"
+                        className="btn primary"
+                        onClick={openCreate}
+                        data-space-focus="create"
+                      >
                         <Plus size={15} />
                         新建空间
                       </button>
@@ -1338,14 +1654,17 @@ export default function SpacesPage() {
 
                   {legacyList.length > 0 ? (
                     <details className="page-legacy" open={loadError ? true : undefined}>
-                      <summary>旧版空间（只读）· {legacyList.length}</summary>
+                      <summary>
+                        <span>旧版空间（只读）· {legacyList.length}</span>
+                        <ChevronRight size={14} aria-hidden="true" />
+                      </summary>
                       {loadError ? (
                         <p className="page-notice page-notice--warn">
-                          新版空间接口不可用，以下为旧版 /spaces 数据，仅作只读参考。
+                          新版空间列表暂时不可用，以下仅展示旧版只读记录。
                         </p>
                       ) : (
                         <p className="page-muted">
-                          来自旧版 /spaces 的空间记录；新版会话绑定请使用上方协作空间。
+                          来自旧版的空间记录；新版会话绑定请使用上方协作空间。
                         </p>
                       )}
                       <div className="pref-group" style={{ marginTop: 10 }}>

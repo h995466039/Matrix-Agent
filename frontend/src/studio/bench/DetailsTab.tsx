@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import {
   AlertTriangle,
-  Info,
   KeyRound,
   LoaderCircle,
   MessageCircle,
@@ -17,8 +16,9 @@ import {
   performConversationAction,
   p1ErrorMessage,
 } from '../../features/studio/p1/p1Api'
-import { useProjects, useStudio, useStudioActions } from '../store'
-import { findTarget, pickDefaultTarget } from '../types'
+import { useModelCatalog, useProjects, useStudio, useStudioActions } from '../store'
+import { resolveTargetSelection } from '../conversation/targetPolicy'
+import { targetSummary } from '../shell/utils'
 import {
   conversationTargetIdentity,
   findTargetByIdentity,
@@ -53,13 +53,19 @@ export default function DetailsTab({ projection, conversationId, onChanged }: Be
   const activeTab = useStudio((state) => state.activeTab)
   const activeDraft = useStudio((state) => (state.activeTab ? (state.drafts[state.activeTab] ?? null) : null))
   const targets = useStudio((state) => state.targets)
+  const catalog = useModelCatalog()
   const projects = useStudio((state) => state.projects)
   const actions = useStudioActions()
   const [busyJob, setBusyJob] = useState<string | null>(null)
   const [jobError, setJobError] = useState<string | null>(null)
 
   if (!conversationId) {
-    const target = findTarget(targets, activeDraft?.targetKey) ?? pickDefaultTarget(targets)
+    const { target, unavailableReason } = resolveTargetSelection({
+      targets,
+      catalog,
+      draft: activeDraft,
+      isDraft: true,
+    })
     const draftProjects = (activeDraft?.projectIds ?? [])
       .map((id) => projects.find((project) => project.id === id))
       .filter((project): project is NonNullable<typeof project> => Boolean(project))
@@ -81,7 +87,7 @@ export default function DetailsTab({ projection, conversationId, onChanged }: Be
             {target ? (
               <div className="bench-overview-title">
                 <strong>{target.name}</strong>
-                <p className="bench-note bench-muted">{target.bio || '当前收件对象尚未填写说明。'}</p>
+                {target.bio ? <p className="bench-note bench-muted">{targetSummary(target)}</p> : null}
                 <span className="bench-tags">
                   {target.harness ? <span className="bench-tag bench-tag--info">{target.harness}</span> : null}
                   {target.routes.includes('reply') || target.routes.length === 0 ? (
@@ -91,7 +97,7 @@ export default function DetailsTab({ projection, conversationId, onChanged }: Be
                 </span>
               </div>
             ) : (
-              <p className="bench-muted bench-note">发送第一条消息后，这里会显示会话概览、成员、权限与执行状态。</p>
+              <p className="bench-muted bench-note">{unavailableReason || '在输入框中选择模型或成员。'}</p>
             )}
           </section>
         ) : null}
@@ -117,7 +123,7 @@ export default function DetailsTab({ projection, conversationId, onChanged }: Be
               ))}
             </ul>
           ) : (
-            <p className="bench-muted bench-note">未绑定项目；可以直接问答，或在输入栏「添加项目」后开始工程任务。</p>
+            <p className="bench-muted bench-note">可以直接提问。执行工程任务前，请在输入框下方添加项目。</p>
           )}
         </section>
 
@@ -129,14 +135,9 @@ export default function DetailsTab({ projection, conversationId, onChanged }: Be
           {draftText ? (
             <p className="bench-draft-preview">{draftText.slice(0, 220)}{draftText.length > 220 ? '…' : ''}</p>
           ) : (
-            <p className="bench-muted bench-note">还没有草稿内容。发送后会在这里汇总当前回合、方案、交付与成员状态。</p>
+            <p className="bench-muted bench-note">发送后可在这里查看进度、方案和交付。</p>
           )}
         </section>
-
-        <p className="bench-footnote">
-          <Info size={12} />
-          工作台数据来自当前会话投影；展开导航可随时切换到 Diff、文件、轨迹、检查或工具。
-        </p>
       </div>
     )
   }
@@ -524,17 +525,11 @@ export default function DetailsTab({ projection, conversationId, onChanged }: Be
             <Wrench size={14} />
             项目操作
           </h3>
-          <span className="bench-muted">由项目工具面板提供</span>
         </header>
         <div className="bench-embed">
           <ProjectActionsPanel conversationId={conversationId} onChanged={onChanged} />
         </div>
       </section>
-
-      <p className="bench-footnote">
-        <Info size={12} />
-        数据来自当前会话投影；操作后会刷新投影与事件流。
-      </p>
     </div>
   )
 }

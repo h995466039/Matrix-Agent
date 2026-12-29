@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Check,
@@ -16,6 +16,7 @@ import {
 import {
   getAttemptDiff,
   p1ErrorMessage,
+  type P1AttemptDiff,
   type P1DiffRow,
 } from '../../features/studio/p1/p1Api'
 import {
@@ -23,12 +24,15 @@ import {
   attemptOutcomeLabel,
   changeEvidenceForAttempt,
   filesFromPatch,
+  focusedAttempt,
   parsePatchRows,
   shortHash,
   sortedAttempts,
 } from '../views/viewUtils'
 import { useStudioActions, useStudioStore } from '../store'
+import { ConfirmDialog } from '../components/ui'
 import type { BenchPaneProps } from './DetailsTab'
+import { useAttemptFocus } from './benchFocus'
 import {
   SyntaxText,
   buildCodeQuote,
@@ -39,17 +43,14 @@ import {
 import {
   buildReviewNoteDraftText,
   buildReviewNotesDraftText,
-  consumeDiffFocus,
   createReviewNote,
   deleteReviewNote,
   listReviewNotes,
   reviewNoteLocation,
   reviewNoteRangeLabel,
   reviewNoteSideLabel,
-  subscribeDiffFocus,
   unresolvedReviewNotes,
   updateReviewNote,
-  type DiffFocusTarget,
   type ReviewNote,
   type ReviewNoteSide,
   type ReviewNotesSummary,
@@ -70,6 +71,7 @@ interface NoteCardProps {
   onToggleState: () => void
   onDelete: () => void
   onQuote: () => void
+  onJump: () => void
 }
 
 function DiffNoteCard({
@@ -85,6 +87,7 @@ function DiffNoteCard({
   onToggleState,
   onDelete,
   onQuote,
+  onJump,
 }: NoteCardProps) {
   return (
     <article
@@ -92,13 +95,18 @@ function DiffNoteCard({
       data-note-id={note.id}
     >
       <header className="diff-note-head">
-        <span className="diff-note-location">
+        <button
+          type="button"
+          className="diff-note-location"
+          title={`定位到 ${reviewNoteLocation(note)}`}
+          onClick={onJump}
+        >
           <MessageSquare size={12} aria-hidden="true" />
           <code title={note.path}>{note.path}</code>
           <span className={`diff-note-side diff-note-side--${note.side}`}>
             {reviewNoteSideLabel(note.side)} {reviewNoteRangeLabel(note)}
           </span>
-        </span>
+        </button>
         <span className="diff-note-badges">
           {note.state === 'resolved' ? (
             <span className="diff-note-badge diff-note-badge--resolved">
@@ -170,8 +178,7 @@ export default function DiffTab({ projection, conversationId }: BenchPaneProps) 
   const actions = useStudioActions()
   const store = useStudioStore()
   const attempts = sortedAttempts(projection?.attempts)
-  const [attemptId, setAttemptId] = useState<string | null>(null)
-  const [filePath, setFilePath] = useState<string | null>(null)
+  const [focus, setFocus] = useAttemptFocus('diff', conversationId)
   const [rows, setRows] = useState<P1DiffRow[]>([])
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
@@ -185,10 +192,10 @@ export default function DiffTab({ projection, conversationId }: BenchPaneProps) 
   } | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
   const requestSeq = useRef(0)
-  const pendingFilePathRef = useRef<string | null>(null)
+  const loadedFileRef = useRef<string | null>(null)
+  const sourceRef = useRef<HTMLElement | null>(null)
+  const [pendingNote, setPendingNote] = useState<ReviewNote | null>(null)
   const notesSeq = useRef(0)
-  const selectionKey = `${attemptId ?? ''}|${filePath ?? ''}|${meta?.patchHash ?? ''}|${rows.length}|${rows[0]?.text ?? ''}`
-  const lineSelection = useLineSelection(selectionKey)
   const quoteToDraft = useQuoteToDraft(conversationId)
 
   const [notes, setNotes] = useState<ReviewNote[]>([])
@@ -206,34 +213,39 @@ export default function DiffTab({ projection, conversationId }: BenchPaneProps) 
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editBody, setEditBody] = useState('')
   const [busyNoteId, setBusyNoteId] = useState<string | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<ReviewNote | null>(null)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
 
-  const selectedAttempt =
-    attempts.find((attempt) => attempt.id === attemptId) ??
-    attempts.find((attempt) => changeEvidenceForAttempt(projection, attempt.id)) ??
-    attempts[0] ??
-    null
+  const selectedAttempt = focusedAttempt(attempts, focus, (attempt) =>
+    Boolean(changeEvidenceForAttempt(projection, attempt.id)),
+  )
   const evidence = selectedAttempt ? changeEvidenceForAttempt(projection, selectedAttempt.id) : null
   const files = evidence?.files?.length ? evidence.files : filesFromPatch(evidence?.patch)
-  const selectedFile = files.find((file) => file.path === filePath) ?? files[0] ?? null
+  const selectedFile = focus?.path ? files.find((file) => file.path === focus.path) : files[0]
   const activeAttemptId = selectedAttempt?.id ?? null
+  const activeProjectId = selectedAttempt?.projectId ?? null
   const activeFilePath = selectedFile?.path ?? null
   const patchHash = evidence?.patchHash ?? ''
   const localPatch = evidence?.patch ?? null
   const currentPatchHash = meta?.patchHash ?? evidence?.patchHash ?? ''
+  const selectionKey = `${activeAttemptId ?? ''}|${activeFilePath ?? ''}|${currentPatchHash}|${reloadKey}`
+  const lineSelection = useLineSelection(selectionKey)
 
-  useEffect(() => {
-    if (pendingFilePathRef.current) {
-      setFilePath(pendingFilePathRef.current)
-      pendingFilePathRef.current = null
-    } else {
-      setFilePath(null)
+  const checkPage = (page: P1AttemptDiff) => {
+    if (
+      page.attemptId !== activeAttemptId || page.projectId !== activeProjectId ||
+      page.path !== activeFilePath || page.patchHash !== patchHash
+    ) {
+      throw new Error('返回的差异与当前选择的项目、执行记录或文件版本不一致，请重新加载。')
     }
-  }, [activeAttemptId])
+  }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const seq = ++requestSeq.current
+    loadedFileRef.current = null
     setRows([])
     setNextCursor(null)
+    setLoadingMore(false)
     setError(null)
     setFallbackNotice(null)
     setMeta(null)
@@ -244,6 +256,7 @@ export default function DiffTab({ projection, conversationId }: BenchPaneProps) 
     if (!patchHash) {
       const local = localPatch ? parsePatchRows(localPatch, activeFilePath) : null
       if (local && local.length > 0) {
+        loadedFileRef.current = activeFilePath
         setRows(local)
         setFallbackNotice('缺少 patchHash，已根据变更条目中的补丁文本在本地解析。')
       } else {
@@ -260,6 +273,8 @@ export default function DiffTab({ projection, conversationId }: BenchPaneProps) 
     })
       .then((page) => {
         if (seq !== requestSeq.current) return
+        checkPage(page)
+        loadedFileRef.current = activeFilePath
         setRows(page.rows)
         setNextCursor(page.nextCursor)
         setMeta({
@@ -272,6 +287,7 @@ export default function DiffTab({ projection, conversationId }: BenchPaneProps) 
         if (seq !== requestSeq.current) return
         const local = localPatch ? parsePatchRows(localPatch, activeFilePath) : null
         if (local && local.length > 0) {
+          loadedFileRef.current = activeFilePath
           setRows(local)
           setFallbackNotice(
             `服务端 Diff 证据不可用（${p1ErrorMessage(caught, 'zh')}），已根据补丁文本在本地解析。`,
@@ -283,7 +299,7 @@ export default function DiffTab({ projection, conversationId }: BenchPaneProps) 
       .finally(() => {
         if (seq === requestSeq.current) setLoading(false)
       })
-  }, [conversationId, activeAttemptId, activeFilePath, patchHash, localPatch, reloadKey])
+  }, [conversationId, activeProjectId, activeAttemptId, activeFilePath, patchHash, localPatch, reloadKey])
 
   const loadNotes = useCallback(async () => {
     if (!conversationId) {
@@ -310,45 +326,13 @@ export default function DiffTab({ projection, conversationId }: BenchPaneProps) 
   }, [conversationId])
 
   useEffect(() => {
-    void loadNotes()
+    if (activeAttemptId) void loadNotes()
   }, [loadNotes, reloadKey, activeAttemptId, currentPatchHash])
 
-  useEffect(() => {
-    if (!conversationId) return
-    const applyFocus = (target: DiffFocusTarget) => {
-      if (target.conversationId !== conversationId) return
-      let nextAttemptId: string | null = null
-      if (target.attemptId && attempts.some((attempt) => attempt.id === target.attemptId)) {
-        nextAttemptId = target.attemptId
-      } else if (target.projectId) {
-        const match = attempts.find(
-          (attempt) =>
-            attempt.projectId === target.projectId &&
-            Boolean(changeEvidenceForAttempt(projection, attempt.id)),
-        ) ?? attempts.find((attempt) => attempt.projectId === target.projectId)
-        if (match) nextAttemptId = match.id
-      }
-      const attemptChanged = Boolean(nextAttemptId && nextAttemptId !== activeAttemptId)
-      if (nextAttemptId) setAttemptId(nextAttemptId)
-      if (attemptChanged && target.path) pendingFilePathRef.current = target.path
-      else if (attemptChanged) pendingFilePathRef.current = null
-      else pendingFilePathRef.current = null
-      if (target.path) setFilePath(target.path)
-    }
-    const initial = consumeDiffFocus(conversationId)
-    if (initial) {
-      applyFocus(initial)
-      return
-    }
-    return subscribeDiffFocus((target) => {
-      if (target.conversationId !== conversationId) return
-      const consumed = consumeDiffFocus(conversationId)
-      if (consumed) applyFocus(consumed)
-    })
-  }, [conversationId, attempts, projection, activeAttemptId])
-
   const loadMore = () => {
-    if (!conversationId || !selectedAttempt || !activeFilePath || !patchHash || !nextCursor) return
+    if (!conversationId || !selectedAttempt || !activeFilePath || !patchHash || !nextCursor || loadingMore) return
+    const seq = requestSeq.current
+    setError(null)
     setLoadingMore(true)
     getAttemptDiff(conversationId, selectedAttempt.id, {
       path: activeFilePath,
@@ -357,12 +341,54 @@ export default function DiffTab({ projection, conversationId }: BenchPaneProps) 
       limit: 300,
     })
       .then((page) => {
+        if (seq !== requestSeq.current) return
+        checkPage(page)
         setRows((previous) => [...previous, ...page.rows])
         setNextCursor(page.nextCursor)
       })
-      .catch((caught) => setError(p1ErrorMessage(caught, 'zh')))
-      .finally(() => setLoadingMore(false))
+      .catch((caught) => {
+        if (seq === requestSeq.current) setError(p1ErrorMessage(caught, 'zh'))
+      })
+      .finally(() => {
+        if (seq === requestSeq.current) setLoadingMore(false)
+      })
   }
+
+  const jumpToNote = (note: ReviewNote) => {
+    if (note.stale) {
+      actions.showToast('批注基于旧版本', '当前差异中的行号可能已变化。', 'info')
+      return
+    }
+    setNoteLineQuery('')
+    setFocus({ conversationId: note.conversationId, projectId: note.projectId, attemptId: note.attemptId, path: note.path })
+    setPendingNote(note)
+  }
+
+  const selectLine = lineSelection.select
+  useEffect(() => {
+    if (loading || !rows.length || loadedFileRef.current !== activeFilePath) return
+    if (pendingNote && (pendingNote.attemptId !== activeAttemptId || pendingNote.path !== activeFilePath)) return
+    const line = pendingNote?.startLine ?? Number(noteLineQuery)
+    if (!Number.isInteger(line) || line < 1) return
+    const index = rows.findIndex((row) => {
+      if (!pendingNote) return row.newLine === line || row.oldLine === line
+      return (pendingNote.side === 'old' ? row.oldLine : row.newLine) === line
+    })
+    if (index < 0) {
+      if (pendingNote) {
+        actions.showToast('当前差异中未找到这一行', nextCursor ? '加载更多差异后再定位。' : reviewNoteLocation(pendingNote), 'info')
+        setPendingNote(null)
+      }
+      return
+    }
+    const row = sourceRef.current?.querySelector<HTMLButtonElement>(`[data-row="${index}"]`)
+    row?.scrollIntoView({ block: 'center', inline: 'nearest' })
+    if (pendingNote) {
+      selectLine(index, false)
+      row?.focus({ preventScroll: true })
+      setPendingNote(null)
+    }
+  }, [pendingNote, noteLineQuery, rows, activeAttemptId, activeFilePath, loading, nextCursor, actions, selectLine])
 
   const lineNumbers = rows.map((row) => row.newLine ?? row.oldLine ?? '')
   const quoteSelected = () => {
@@ -407,8 +433,7 @@ export default function DiffTab({ projection, conversationId }: BenchPaneProps) 
     (text: string, detail: string) => {
       if (!conversationId || !text.trim()) return
       const currentBody = store.getState().drafts[conversationId]?.body ?? ''
-      const trimmed = currentBody.replace(/\s+$/, '')
-      actions.updateDraft(conversationId, { body: trimmed ? `${trimmed}\n\n${text}` : text })
+      actions.updateDraft(conversationId, { body: currentBody ? `${currentBody}\n\n${text}` : text })
       actions.showToast('已引用到草稿', detail, 'ok')
     },
     [actions, store, conversationId],
@@ -496,16 +521,22 @@ export default function DiffTab({ projection, conversationId }: BenchPaneProps) 
   }
 
   const removeNote = async (note: ReviewNote) => {
-    if (!conversationId) return
+    if (!conversationId || busyNoteId) return
     setBusyNoteId(note.id)
-    setNotesError(null)
+    setDeleteError(null)
     try {
       await deleteReviewNote(conversationId, note.id)
-      if (editingId === note.id) setEditingId(null)
+      if (editingId === note.id) {
+        setEditingId(null)
+        setEditBody('')
+      }
+      setDeleteTarget(null)
+      setNotes((previous) => previous.filter((entry) => entry.id !== note.id))
+      setNotesSummary(null)
       await loadNotes()
       actions.showToast('已删除批注', reviewNoteLocation(note), 'ok')
     } catch (caught) {
-      setNotesError(p1ErrorMessage(caught, 'zh'))
+      setDeleteError(p1ErrorMessage(caught, 'zh'))
     } finally {
       setBusyNoteId(null)
     }
@@ -554,8 +585,8 @@ export default function DiffTab({ projection, conversationId }: BenchPaneProps) 
 
   const additions = selectedFile?.additions ?? rows.filter((row) => row.kind === 'add').length
   const deletions = selectedFile?.deletions ?? rows.filter((row) => row.kind === 'delete').length
-  const baseCommit = meta?.baseCommit ?? evidence?.baseCommit ?? selectedAttempt?.baseCommit ?? ''
-  const headCommit = meta?.commit ?? evidence?.commit ?? selectedAttempt?.headCommit ?? ''
+  const baseCommit = meta?.baseCommit || evidence?.baseCommit || selectedAttempt?.baseCommit || ''
+  const headCommit = meta?.commit || evidence?.commit || selectedAttempt?.headCommit || ''
   const effectivePatchHash = meta?.patchHash ?? evidence?.patchHash ?? ''
   const openNotes = unresolvedReviewNotes(notes)
   const openNotesCount = notesSummary?.unresolved ?? openNotes.length
@@ -601,7 +632,7 @@ export default function DiffTab({ projection, conversationId }: BenchPaneProps) 
       variant={variant}
       editing={editingId === note.id}
       editBody={editBody}
-      busy={busyNoteId === note.id}
+      busy={busyNoteId !== null}
       onEditBodyChange={setEditBody}
       onStartEdit={() => startEditNote(note)}
       onCancelEdit={() => {
@@ -610,23 +641,44 @@ export default function DiffTab({ projection, conversationId }: BenchPaneProps) 
       }}
       onSaveEdit={() => void saveEditNote(note)}
       onToggleState={() => void toggleNoteState(note)}
-      onDelete={() => void removeNote(note)}
+      onDelete={() => {
+        setDeleteTarget(note)
+        setDeleteError(null)
+      }}
+      onJump={() => jumpToNote(note)}
       onQuote={() => quoteNote(note)}
     />
   )
 
   return (
     <div className="bench-pane bench-diff">
+      {deleteTarget ? (
+        <ConfirmDialog
+          title="删除这条批注？"
+          message={reviewNoteLocation(deleteTarget)}
+          confirmLabel="删除这条批注"
+          cancelLabel="保留批注"
+          tone="danger"
+          busy={busyNoteId !== null}
+          error={deleteError}
+          onClose={() => setDeleteTarget(null)}
+          onConfirm={() => void removeNote(deleteTarget)}
+        >
+          <blockquote className="diff-delete-preview">{deleteTarget.body}</blockquote>
+          <p>{editingId === deleteTarget.id ? '正在编辑的内容会一并丢弃。' : ''}删除后无法撤销。</p>
+        </ConfirmDialog>
+      ) : null}
       <div className="bench-toolbar">
         <label className="bench-select">
           <span>尝试</span>
           <select
             value={activeAttemptId ?? ''}
             onChange={(event) => {
-              setAttemptId(event.target.value)
-              setFilePath(null)
+              setFocus({ conversationId, attemptId: event.target.value })
+              setPendingNote(null)
             }}
           >
+            {!selectedAttempt ? <option value="" disabled>请选择执行记录</option> : null}
             {attempts.map((attempt) => (
               <option key={attempt.id} value={attempt.id}>
                 {attemptDisplayName(attempt, projection)} · {attemptOutcomeLabel(attempt.outcome)}
@@ -635,10 +687,17 @@ export default function DiffTab({ projection, conversationId }: BenchPaneProps) 
             ))}
           </select>
         </label>
-        {files.length > 1 ? (
+        {files.length > 1 || (files.length > 0 && !selectedFile) ? (
           <label className="bench-select">
             <span>文件</span>
-            <select value={activeFilePath ?? ''} onChange={(event) => setFilePath(event.target.value)}>
+            <select
+              value={activeFilePath ?? ''}
+              onChange={(event) => {
+                setPendingNote(null)
+                setFocus({ conversationId, attemptId: activeAttemptId, path: event.target.value })
+              }}
+            >
+              {!selectedFile ? <option value="" disabled>请选择文件</option> : null}
               {files.map((file) => (
                 <option key={file.path} value={file.path}>
                   {file.path}
@@ -663,8 +722,16 @@ export default function DiffTab({ projection, conversationId }: BenchPaneProps) 
           <span className="bench-empty-icon">
             <GitCompare size={20} />
           </span>
-          <strong>该尝试没有文件改动</strong>
-          <p>只读步骤或尚未产生变更的尝试不会生成 Diff。请选择带有改动证据的尝试。</p>
+          {!selectedAttempt ? (
+            <strong>该项目的执行记录不可用，请重新选择。</strong>
+          ) : focus?.path ? (
+            <strong>本次执行没有文件 {focus.path} 的改动，请重新选择。</strong>
+          ) : (
+            <>
+              <strong>该尝试没有文件改动</strong>
+              <p>只读步骤或尚未产生变更的尝试不会生成 Diff。请选择带有改动证据的尝试。</p>
+            </>
+          )}
         </div>
       ) : (
         <>
@@ -691,7 +758,7 @@ export default function DiffTab({ projection, conversationId }: BenchPaneProps) 
               <button
                 type="button"
                 className="bench-btn bench-btn--sm"
-                onClick={() => setReloadKey((key) => key + 1)}
+                onClick={nextCursor ? loadMore : () => setReloadKey((key) => key + 1)}
               >
                 重试
               </button>
@@ -705,13 +772,24 @@ export default function DiffTab({ projection, conversationId }: BenchPaneProps) 
           ) : null}
 
           <div className="diff-notes-bar">
-            <span className="diff-notes-title">
-              <MessageSquare size={13} aria-hidden="true" />
-              批注 <b>{openNotesCount}</b> 未解决
-              {notesSummary ? ` / ${notesSummary.total} 条` : ''}
-              {staleNotesCount ? ` · ${staleNotesCount} 已过期` : ''}
-              {notesLoading ? <LoaderCircle size={12} className="bench-spin" /> : null}
-            </span>
+            <div className="diff-notes-summary">
+              <span className="diff-notes-title">
+                <MessageSquare size={13} aria-hidden="true" />
+                <span>
+                  未解决 <b>{openNotesCount}</b>{notesSummary ? `/${notesSummary.total}` : ''}
+                  {staleNotesCount ? ` · 已过期 ${staleNotesCount}` : ''}
+                </span>
+                {notesLoading ? <LoaderCircle size={12} className="bench-spin" /> : null}
+              </span>
+              <button
+                type="button"
+                className="bench-btn bench-btn--sm diff-notes-toggle"
+                onClick={() => setNotesPanelOpen((open) => !open)}
+                aria-expanded={notesPanelOpen}
+              >
+                {notesPanelOpen ? '收起列表' : `批注列表 ${filteredNotes.length}`}
+              </button>
+            </div>
             <span className="diff-notes-filters">
               <select
                 aria-label="按状态过滤批注"
@@ -741,20 +819,12 @@ export default function DiffTab({ projection, conversationId }: BenchPaneProps) 
               />
               <button
                 type="button"
-                className="bench-btn bench-btn--sm"
-                onClick={() => setNotesPanelOpen((open) => !open)}
-                aria-expanded={notesPanelOpen}
-              >
-                {notesPanelOpen ? '收起列表' : `批注列表 ${filteredNotes.length}`}
-              </button>
-              <button
-                type="button"
                 className="bench-btn bench-btn--sm diff-note-accent"
                 onClick={quoteAllUnresolved}
                 disabled={openNotes.length === 0}
                 title="将全部未解决批注加入草稿（不会自动发送）"
               >
-                <MessageSquare size={12} /> 全部未解决引用到草稿
+                <MessageSquare size={12} /> 引用全部未解决 ({openNotes.length})
               </button>
             </span>
           </div>
@@ -823,14 +893,8 @@ export default function DiffTab({ projection, conversationId }: BenchPaneProps) 
             </section>
           ) : null}
 
-          {!loading && !error && rows.length === 0 ? (
-            <div className="bench-empty">
-              <strong>没有可显示的差异行</strong>
-              <p>{evidence ? '该文件可能为空补丁或二进制文件。' : '该尝试缺少改动证据。'}</p>
-            </div>
-          ) : null}
           {!loading && rows.length > 0 ? (
-            <section className="source" aria-label="Diff 内容">
+            <section className="source" ref={sourceRef} aria-label="Diff 内容">
               <div className="hunk">
                 @@ {selectedFile.path} @@{meta ? ` · ${shortHash(meta.baseCommit)} → ${shortHash(meta.commit)}` : ''}
               </div>
@@ -851,6 +915,7 @@ export default function DiffTab({ projection, conversationId }: BenchPaneProps) 
                       type="button"
                       className={`code-row ${kindClass}`}
                       aria-pressed={lineSelection.isSelected(index)}
+                      data-row={index}
                       title={`${title} · Shift 连选`}
                       onClick={(event) => lineSelection.select(index, event.shiftKey)}
                     >
@@ -882,7 +947,16 @@ export default function DiffTab({ projection, conversationId }: BenchPaneProps) 
                 </div>
               ) : null}
             </section>
-          ) : null}
+          ) : (
+            <div className="source bench-empty">
+              {!loading && !error ? (
+                <>
+                  <strong>没有可显示的差异行</strong>
+                  <p>{evidence ? '该文件可能为空补丁或二进制文件。' : '该尝试缺少改动证据。'}</p>
+                </>
+              ) : null}
+            </div>
+          )}
 
           {notesPanelOpen ? (
             <section className="diff-notes-panel" aria-label="Diff 批注列表">
@@ -899,8 +973,10 @@ export default function DiffTab({ projection, conversationId }: BenchPaneProps) 
           ) : null}
 
           <div className="codefooter between">
-            <code title={effectivePatchHash ? `patch ${effectivePatchHash}` : undefined}>
-              {shortHash(baseCommit)} → {shortHash(headCommit)}
+            <code style={{ minInlineSize: '20ch' }} title={effectivePatchHash ? `patch ${effectivePatchHash}` : undefined}>
+              {loading ? '正在核对版本…' : error && !meta ? '差异未加载' : (
+                <>{fallbackNotice ? '本地补丁 · ' : ''}{shortHash(baseCommit)} → {shortHash(headCommit)}</>
+              )}
             </code>
             <span className="bench-row bench-code-actions">
               {lineSelection.selection ? (

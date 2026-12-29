@@ -26,6 +26,7 @@ import {
 } from '../components/ui'
 import { collabStore } from './collabStore'
 import {
+  countUnreadMessages,
   filterMessages,
   findTask,
   isMessageUnread,
@@ -84,6 +85,13 @@ interface Props {
   tasks: CollabTask[]
 }
 
+interface ReplySnapshot {
+  targetKey: string
+  kind: string
+  deliver: boolean
+  focus: HTMLElement | null
+}
+
 export default function MessageFeed({ run, participants, messages, tasks }: Props) {
   const [search, setSearch] = useState('')
   const [kindFilter, setKindFilter] = useState('')
@@ -93,11 +101,14 @@ export default function MessageFeed({ run, participants, messages, tasks }: Prop
   const [body, setBody] = useState('')
   const [deliver, setDeliver] = useState(true)
   const [replyTarget, setReplyTarget] = useState<CollabMessage | null>(null)
+  const [replyAutoTargetKey, setReplyAutoTargetKey] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [errorDetail, setErrorDetail] = useState<string | null>(null)
   const logRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
   const stickRef = useRef(true)
+  const replySnapshotRef = useRef<ReplySnapshot | null>(null)
 
   const closed = runIsClosed(run.state)
   const activeParticipants = useMemo(
@@ -105,7 +116,7 @@ export default function MessageFeed({ run, participants, messages, tasks }: Prop
     [participants],
   )
   const sorted = useMemo(() => sortMessagesChronologically(messages), [messages])
-  const unreadCount = useMemo(() => sorted.filter(isMessageUnread).length, [sorted])
+  const unreadCount = useMemo(() => countUnreadMessages(sorted), [sorted])
   const filtered = useMemo(
     () =>
       filterMessages(
@@ -134,22 +145,88 @@ export default function MessageFeed({ run, participants, messages, tasks }: Prop
 
   const target = parseTargetKey(targetKey)
 
+  const targetLabelFor = (key: string): string => {
+    const parsed = parseTargetKey(key)
+    if (parsed.kind === 'broadcast') return '@broadcast · 所有参与者'
+    if (parsed.kind === 'coordinator') {
+      const coordinatorId = parsed.sessionId ?? run.coordinatorSessionId
+      const coordinator = coordinatorId
+        ? activeParticipants.find((participant) => participant.sessionId === coordinatorId)
+        : null
+      const name = coordinator
+        ? coordinator.title || coordinator.agentName || coordinator.agentId || coordinator.sessionId
+        : coordinatorId
+      return name ? `@coordinator · ${name}` : '@coordinator · 共享收件箱'
+    }
+    const participant = activeParticipants.find(
+      (item) => item.sessionId === parsed.sessionId,
+    )
+    const name = participant
+      ? participant.title || participant.agentName || participant.agentId || participant.sessionId
+      : parsed.sessionId
+    return `@session · ${name || '未知会话'}`
+  }
+
+  const clearError = () => {
+    if (error) setError(null)
+    if (errorDetail) setErrorDetail(null)
+  }
+
   const startReply = (message: CollabMessage) => {
+    if (!replySnapshotRef.current) {
+      replySnapshotRef.current = {
+        targetKey,
+        kind,
+        deliver,
+        focus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+      }
+    }
+    const nextTargetKey = message.fromSessionId
+      ? `session:${message.fromSessionId}`
+      : message.fromKind === 'operator' &&
+          message.toKind === 'session' &&
+          message.toSessionId
+        ? `session:${message.toSessionId}`
+        : 'coordinator'
     setReplyTarget(message)
     setKind('reply')
-    if (message.fromSessionId) {
-      setTargetKey(`session:${message.fromSessionId}`)
-    } else if (message.fromKind === 'operator' && message.toKind === 'session' && message.toSessionId) {
-      setTargetKey(`session:${message.toSessionId}`)
-    } else {
-      setTargetKey('coordinator')
+    setTargetKey(nextTargetKey)
+    setReplyAutoTargetKey(
+      nextTargetKey !== replySnapshotRef.current.targetKey ? nextTargetKey : null,
+    )
+    clearError()
+  }
+
+  const restoreReplySnapshot = (focusMode: 'opener' | 'composer') => {
+    const snapshot = replySnapshotRef.current
+    replySnapshotRef.current = null
+    setReplyTarget(null)
+    setReplyAutoTargetKey(null)
+    if (snapshot) {
+      setTargetKey(snapshot.targetKey)
+      setKind(snapshot.kind)
+      setDeliver(snapshot.deliver)
+    } else if (kind === 'reply') {
+      setKind('info')
     }
+    window.requestAnimationFrame(() => {
+      const focusTarget = focusMode === 'opener' ? snapshot?.focus : inputRef.current
+      if (
+        focusTarget?.isConnected &&
+        !(focusTarget instanceof HTMLButtonElement && focusTarget.disabled)
+      ) {
+        focusTarget.focus({ preventScroll: true })
+      } else if (focusMode === 'composer') {
+        inputRef.current?.focus({ preventScroll: true })
+      }
+    })
   }
 
   const submit = async () => {
     if (busy) return
     if (closed) {
       setError('Run 已关闭，不能继续发送消息。')
+      setErrorDetail(null)
       return
     }
     const validation = validateOperatorMessageInput({
@@ -161,10 +238,12 @@ export default function MessageFeed({ run, participants, messages, tasks }: Prop
     })
     if (validation) {
       setError(validation)
+      setErrorDetail(null)
       return
     }
     setBusy(true)
     setError(null)
+    setErrorDetail(null)
     try {
       await collabStore.sendMessage(run.id, {
         kind,
@@ -175,11 +254,11 @@ export default function MessageFeed({ run, participants, messages, tasks }: Prop
         ...(target.kind === 'broadcast' ? {} : { deliver }),
       })
       setBody('')
-      setReplyTarget(null)
+      restoreReplySnapshot('composer')
       stickRef.current = true
-      window.setTimeout(() => inputRef.current?.focus(), 0)
     } catch (caught) {
-      setError(studioErrorText(caught))
+      setError('发送失败，正文和目标已保留。请重试。')
+      setErrorDetail(studioErrorText(caught))
     } finally {
       setBusy(false)
     }
@@ -229,11 +308,12 @@ export default function MessageFeed({ run, participants, messages, tasks }: Prop
               checked={unreadOnly}
               onChange={(event) => setUnreadOnly(event.target.checked)}
             />
-            只看未读（{unreadCount}）
+            只看我未读（{unreadCount}）
           </label>
         </div>
         <small className="cf-muted">
-          共 {sorted.length} 条消息{filtered.length !== sorted.length ? ` · 筛选后 ${filtered.length} 条` : ''}
+          共 {sorted.length} 条消息 · 我未读 {unreadCount} 条
+          {filtered.length !== sorted.length ? ` · 筛选后 ${filtered.length} 条` : ''}
         </small>
       </div>
 
@@ -256,7 +336,7 @@ export default function MessageFeed({ run, participants, messages, tasks }: Prop
             description={
               sorted.length === 0
                 ? '在下方以操作员身份发送消息给协调者、指定会话或广播；Agent 与系统消息会实时出现在这里。'
-                : '尝试清除搜索词、消息类型筛选或取消“只看未读”。'
+                : '尝试清除搜索词、消息类型筛选或取消“只看我未读”。'
             }
           />
         ) : (
@@ -294,7 +374,11 @@ export default function MessageFeed({ run, participants, messages, tasks }: Prop
                     <CfPill tone={messageStateTone(message.state)}>
                       {messageStateLabel(message.state)}
                     </CfPill>
-                    {unread ? <CfPill tone="warn">未读</CfPill> : null}
+                    {unread ? (
+                      <CfPill tone="warn" title="需要操作员查看的入站消息">
+                        我未读
+                      </CfPill>
+                    ) : null}
                     {message.hops > 0 ? (
                       <small className="cf-mono cf-muted">hops {message.hops}</small>
                     ) : null}
@@ -345,21 +429,29 @@ export default function MessageFeed({ run, participants, messages, tasks }: Prop
           <div className="cf-reply-banner">
             <div className="cf-reply-banner-text">
               <Reply size={13} aria-hidden="true" />
-              <span>
-                回复 <b>{messageAuthorLabel(replyTarget, participants)}</b>：
-                {replyTarget.body.length > 120
-                  ? `${replyTarget.body.slice(0, 120)}…`
-                  : replyTarget.body}
-              </span>
+              <div className="cf-reply-banner-copy">
+                <span>
+                  引用 <b>{messageAuthorLabel(replyTarget, participants)}</b>：
+                  {replyTarget.body.length > 120
+                    ? `${replyTarget.body.slice(0, 120)}…`
+                    : replyTarget.body}
+                </span>
+                <span className="cf-reply-banner-dest">
+                  将发送给 <b>{targetLabelFor(targetKey)}</b>
+                </span>
+                {replyAutoTargetKey && targetKey === replyAutoTargetKey ? (
+                  <small className="cf-reply-banner-note">
+                    接收者已根据原消息自动切换，可手动修改；取消后恢复原目标。
+                  </small>
+                ) : null}
+              </div>
             </div>
             <button
               type="button"
               className="icon"
-              aria-label="取消回复"
-              onClick={() => {
-                setReplyTarget(null)
-                if (kind === 'reply') setKind('info')
-              }}
+              aria-label="取消回复并恢复原发送设置"
+              title="取消回复并恢复原发送设置"
+              onClick={() => restoreReplySnapshot('opener')}
             >
               <X size={14} aria-hidden="true" />
             </button>
@@ -370,7 +462,10 @@ export default function MessageFeed({ run, participants, messages, tasks }: Prop
             <select
               className="cf-select"
               value={targetKey}
-              onChange={(event) => setTargetKey(event.target.value)}
+              onChange={(event) => {
+                setTargetKey(event.target.value)
+                clearError()
+              }}
               disabled={busy || closed}
               aria-label="消息接收目标"
             >
@@ -395,6 +490,7 @@ export default function MessageFeed({ run, participants, messages, tasks }: Prop
                 const next = event.target.value
                 setKind(next)
                 if (next !== 'reply') setReplyTarget(null)
+                clearError()
               }}
               disabled={busy || closed || Boolean(replyTarget)}
               aria-label="消息类型"
@@ -415,7 +511,10 @@ export default function MessageFeed({ run, participants, messages, tasks }: Prop
               <input
                 type="checkbox"
                 checked={deliver}
-                onChange={(event) => setDeliver(event.target.checked)}
+                onChange={(event) => {
+                  setDeliver(event.target.checked)
+                  clearError()
+                }}
                 disabled={busy || closed}
               />
               立即投递到目标会话
@@ -431,7 +530,10 @@ export default function MessageFeed({ run, participants, messages, tasks }: Prop
             ref={inputRef}
             className="cf-textarea"
             value={body}
-            onChange={(event) => setBody(event.target.value)}
+            onChange={(event) => {
+              setBody(event.target.value)
+              clearError()
+            }}
             onKeyDown={onKeyDown}
             rows={3}
             placeholder={
@@ -460,7 +562,7 @@ export default function MessageFeed({ run, participants, messages, tasks }: Prop
           </button>
         </div>
         <small className="cf-muted">Ctrl+Enter 发送 · 消息长度上限 16000 字符</small>
-        <CfError message={error} />
+        <CfError summary={error} message={errorDetail} />
       </div>
     </div>
   )

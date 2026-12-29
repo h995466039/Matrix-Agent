@@ -1,5 +1,16 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react'
+import {
+  CheckCircle2,
+  CircleAlert,
+  Clock3,
   FileDiff,
   FileText,
   GitBranch,
@@ -69,11 +80,44 @@ function receiptTone(state: string): PillTone {
 
 function receiptStateLabel(state: string): string {
   if (state === 'completed') return '已完成'
+  if (state === 'confirmed') return '已确认'
   if (state === 'pending') return '待确认'
   if (state === 'failed') return '失败'
   if (state === 'rejected') return '已拒绝'
   if (state === 'canceled' || state === 'cancelled') return '已取消'
   return state
+}
+
+function receiptSucceeded(state: string): boolean {
+  return state === 'completed' || state === 'confirmed'
+}
+
+function receiptFailed(state: string): boolean {
+  return state === 'failed' || state === 'rejected'
+}
+
+function receiptCanceled(state: string): boolean {
+  return state === 'canceled' || state === 'cancelled'
+}
+
+function actionKindLabel(kind: string | null): string {
+  if (kind === 'changes') return '查看改动'
+  if (kind === 'read') return '读取文件'
+  if (kind === 'test') return '测试'
+  if (kind === 'preview') return '预览'
+  if (kind === 'edit') return '修改'
+  if (kind === 'undo') return '撤销'
+  return '项目动作'
+}
+
+function receiptErrorText(error: unknown): string | null {
+  if (typeof error === 'string' && error.trim()) return error.trim()
+  if (error && typeof error === 'object') {
+    const record = error as Record<string, unknown>
+    if (typeof record.message === 'string' && record.message.trim()) return record.message.trim()
+    if (typeof record.reason === 'string' && record.reason.trim()) return record.reason.trim()
+  }
+  return null
 }
 
 function describeScope(scope: unknown): string {
@@ -142,8 +186,10 @@ function ProjectActionsInner({
   const [busy, setBusy] = useState<QuickAction | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [receipt, setReceipt] = useState<ProjectActionReceipt | null>(null)
+  const [lastAction, setLastAction] = useState<QuickAction | null>(null)
   const [readPath, setReadPath] = useState('')
   const headSeq = useRef(0)
+  const receiptRef = useRef<HTMLElement | null>(null)
 
   const loadHead = useCallback(
     async (announce = false): Promise<void> => {
@@ -180,6 +226,7 @@ function ProjectActionsInner({
     setHeadError(null)
     setError(null)
     setReceipt(null)
+    setLastAction(null)
     setReadPath('')
     if (!projectId || replayAt !== null) {
       setHeadLoading(false)
@@ -190,6 +237,14 @@ function ProjectActionsInner({
       headSeq.current += 1
     }
   }, [loadHead, projectId, replayAt])
+
+  useEffect(() => {
+    if (!receipt) return
+    const frame = window.requestAnimationFrame(() => {
+      receiptRef.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [receipt])
 
   const refreshHead = () => {
     if (headLoading) return
@@ -226,6 +281,7 @@ function ProjectActionsInner({
       return
     }
     setBusy(action)
+    setLastAction(action)
     setError(null)
     try {
       const body: ProjectActionBody = {
@@ -237,11 +293,18 @@ function ProjectActionsInner({
       }
       const res = await p2Api.createProjectAction(conversationId, body)
       setReceipt(res)
+      const actionLabel = actionKindLabel(action)
       const stateText = receiptStateLabel(res.state)
-      toast.success(
-        '项目动作已受理',
-        `${stateText} · 修订 ${res.revision}${res.summary ? ` · ${res.summary}` : ''}`,
-      )
+      const detail = `${stateText} · 修订 ${res.revision}${res.summary ? ` · ${res.summary}` : ''}`
+      if (receiptSucceeded(res.state)) {
+        toast.success(`${actionLabel}已完成`, detail)
+      } else if (res.state === 'pending') {
+        toast.info(`${actionLabel}等待确认`, detail)
+      } else if (receiptFailed(res.state) || receiptCanceled(res.state)) {
+        toast.error(`${actionLabel}未完成`, detail)
+      } else {
+        toast.info(`${actionLabel}已返回回执`, detail)
+      }
       void actions.refreshProjection(conversationId)
       onChanged?.()
     } catch (err) {
@@ -444,6 +507,20 @@ function ProjectActionsInner({
           </div>
         </section>
 
+        {receipt ? (
+          <ReceiptCard
+            receipt={receipt}
+            action={lastAction}
+            retrying={busy !== null}
+            cardRef={receiptRef}
+            onRetry={
+              lastAction === 'read'
+                ? () => void run('read')
+                : () => void run('changes')
+            }
+          />
+        ) : null}
+
         <IdeTestPanel
           conversationId={conversationId}
           projectId={projectId}
@@ -451,17 +528,50 @@ function ProjectActionsInner({
           readOnly={replayAt !== null}
           onChanged={onChanged}
         />
-
-        {receipt ? <ReceiptCard receipt={receipt} /> : null}
       </div>
     </div>
   )
 }
 
-function ReceiptCard({ receipt }: { receipt: ProjectActionReceipt }) {
+const RECEIPT_FILE_LIMIT = 20
+const RECEIPT_DIFF_LIMIT = 6000
+
+function ReceiptCard({
+  receipt,
+  action,
+  retrying,
+  onRetry,
+  cardRef,
+}: {
+  receipt: ProjectActionReceipt
+  action: QuickAction | null
+  retrying?: boolean
+  onRetry?: () => void
+  cardRef?: RefObject<HTMLElement | null>
+}) {
+  const [showAllFiles, setShowAllFiles] = useState(false)
+  const [showFullDiff, setShowFullDiff] = useState(false)
   const result =
     receipt.result && typeof receipt.result === 'object' ? (receipt.result as Record<string, unknown>) : null
   const kind = typeof result?.kind === 'string' ? result.kind : null
+  const actionLabel = actionKindLabel(kind ?? action)
+  const succeeded = receiptSucceeded(receipt.state)
+  const failed = receiptFailed(receipt.state)
+  const canceled = receiptCanceled(receipt.state)
+  const pending = receipt.state === 'pending'
+  const failureReason = receiptErrorText(receipt.error) ?? receipt.summary ?? null
+  const heading = failed
+    ? receipt.state === 'rejected'
+      ? `${actionLabel}被拒绝`
+      : `${actionLabel}失败`
+    : canceled
+      ? `${actionLabel}已取消`
+      : pending
+        ? `${actionLabel}等待确认`
+        : succeeded
+          ? `${actionLabel}完成`
+          : '最近回执'
+  const StateIcon = failed || canceled ? CircleAlert : pending ? Clock3 : succeeded ? CheckCircle2 : ListChecks
   const readContent = typeof result?.content === 'string' ? result.content : null
   const readMissing = kind === 'read' && result?.content === null
   const resultBranch = typeof result?.branch === 'string' ? result.branch : null
@@ -472,12 +582,27 @@ function ReceiptCard({ receipt }: { receipt: ProjectActionReceipt }) {
     : []
   const changeDiff = typeof result?.diff === 'string' ? result.diff : ''
   const rows = receipt.diff?.rows ?? []
+  const visibleFiles = showAllFiles ? changeFiles : changeFiles.slice(0, RECEIPT_FILE_LIMIT)
+  const filesTruncated = changeFiles.length > RECEIPT_FILE_LIMIT
+  const diffTruncated = changeDiff.length > RECEIPT_DIFF_LIMIT
+  let diffPreview = changeDiff
+  if (diffTruncated) {
+    const slice = changeDiff.slice(0, RECEIPT_DIFF_LIMIT)
+    const boundary = slice.lastIndexOf('\n')
+    diffPreview = boundary > RECEIPT_DIFF_LIMIT * 0.6 ? slice.slice(0, boundary) : slice
+  }
+  const shownDiff = showFullDiff ? changeDiff : diffPreview
 
   return (
-    <section className="mt-card" aria-label="最近回执">
+    <section
+      ref={cardRef}
+      className="mt-card mt-receipt"
+      data-state={receipt.state}
+      aria-label="最近回执"
+    >
       <div className="mt-card__head">
-        <h4 className="mt-title">
-          <ListChecks size={14} aria-hidden="true" /> 最近回执
+        <h4 className="mt-title mt-receipt__title" data-state={receipt.state}>
+          <StateIcon size={14} aria-hidden="true" /> {heading}
         </h4>
         <Pill tone={receiptTone(receipt.state)}>{receiptStateLabel(receipt.state)}</Pill>
         <Pill tone="neutral">修订 {receipt.revision}</Pill>
@@ -526,13 +651,45 @@ function ReceiptCard({ receipt }: { receipt: ProjectActionReceipt }) {
         ) : null}
       </dl>
 
+      {failed || canceled ? (
+        <Notice
+          tone={failed ? 'error' : 'warn'}
+          action={
+            onRetry ? (
+              <button
+                type="button"
+                className="mt-btn"
+                onClick={onRetry}
+                disabled={retrying}
+              >
+                {retrying ? (
+                  <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
+                ) : (
+                  <RefreshCw size={14} aria-hidden="true" />
+                )}
+                {retrying ? '重试中…' : `重试${actionLabel}`}
+              </button>
+            ) : null
+          }
+        >
+          {failed ? `${actionLabel}失败` : `${actionLabel}已取消`}
+          {failureReason ? `：${failureReason}` : '。'}
+        </Notice>
+      ) : null}
+
+      {pending ? (
+        <Notice tone="warn">
+          {actionLabel}正在等待确认，尚未完成。完成前请不要把该回执当作最终结果。
+        </Notice>
+      ) : null}
+
       {kind === 'test' || kind === 'preview' ? (
         <Notice tone="warn">
           {kind === 'test' ? '测试' : '预览'}不可用：当前部署未配置对应的受控执行器，请通过工程任务执行。
         </Notice>
       ) : null}
 
-      {kind === 'changes' ? (
+      {kind === 'changes' && succeeded ? (
         <Notice tone="info">
           已读取当前工作树改动{resultBranch ? ` · 分支 ${resultBranch}` : ''}
           {changeFiles.length > 0 ? ` · ${changeFiles.length} 个文件` : ' · 工作树干净'}。
@@ -540,23 +697,61 @@ function ReceiptCard({ receipt }: { receipt: ProjectActionReceipt }) {
       ) : null}
 
       {kind === 'changes' && changeFiles.length > 0 ? (
-        <ul className="mt-files">
-          {changeFiles.slice(0, 20).map((file, index) => (
-            <li key={`${String(file.path ?? index)}-${index}`} className="mt-file">
-              <span className="mt-file__path">{String(file.path ?? '')}</span>
-              <Pill tone="neutral">{String(file.status ?? 'modified')}</Pill>
-            </li>
-          ))}
-        </ul>
+        <>
+          <div className="mt-receipt-scope">
+            <span>
+              已列出 {visibleFiles.length} / {changeFiles.length} 个文件
+            </span>
+            {filesTruncated ? (
+              <button
+                type="button"
+                className="mt-btn"
+                onClick={() => setShowAllFiles((value) => !value)}
+                aria-expanded={showAllFiles}
+              >
+                {showAllFiles
+                  ? '收起文件列表'
+                  : `展开其余 ${changeFiles.length - RECEIPT_FILE_LIMIT} 个文件`}
+              </button>
+            ) : null}
+          </div>
+          <ul className="mt-files">
+            {visibleFiles.map((file, index) => (
+              <li key={`${String(file.path ?? index)}-${index}`} className="mt-file">
+                <span className="mt-file__path">{String(file.path ?? '')}</span>
+                <Pill tone="neutral">{String(file.status ?? 'modified')}</Pill>
+              </li>
+            ))}
+          </ul>
+        </>
       ) : null}
 
       {kind === 'changes' && changeDiff ? (
-        <pre className="mt-pre" aria-label="Git 补丁预览">
-          {changeDiff.slice(0, 6000)}
-        </pre>
+        <>
+          {diffTruncated ? (
+            <div className="mt-receipt-scope">
+              <span>
+                {showFullDiff
+                  ? `已显示全部 ${changeDiff.length.toLocaleString('zh-CN')} 个字符`
+                  : `已显示前 ${shownDiff.length.toLocaleString('zh-CN')} / ${changeDiff.length.toLocaleString('zh-CN')} 个字符`}
+              </span>
+              <button
+                type="button"
+                className="mt-btn"
+                onClick={() => setShowFullDiff((value) => !value)}
+                aria-expanded={showFullDiff}
+              >
+                {showFullDiff ? '收起差异' : '展开完整差异'}
+              </button>
+            </div>
+          ) : null}
+          <pre className="mt-pre" aria-label="Git 补丁预览">
+            {shownDiff}
+          </pre>
+        </>
       ) : null}
 
-      {kind === 'read' ? (
+      {kind === 'read' && succeeded ? (
         readContent !== null ? (
           <pre className="mt-pre" aria-label="读取到的文件内容">
             {readContent}

@@ -36,6 +36,7 @@ import {
   ToneBadge,
 } from './SharedBits'
 import { useStudioActions, useStudioStore } from '../store'
+import { requestBenchFocus } from '../bench/benchFocus'
 import {
   buildReviewNotesDraftText,
   listReviewNotes,
@@ -48,6 +49,7 @@ import {
 import { FailureNote } from '../failurePresentation'
 import HandoffCard from './HandoffCard'
 import { useActionRunner } from './useActionRunner'
+import { prefersReducedMotion } from '../shell/motion'
 import {
   acceptanceStateLabel,
   acceptanceStateTone,
@@ -91,6 +93,16 @@ function CheckList({ checks }: { checks: Array<{ name?: string; passed?: boolean
       ))}
     </ul>
   )
+}
+
+function revealReviewTarget(target: HTMLElement | null) {
+  if (!target) return
+  target.scrollIntoView({
+    block: 'center',
+    inline: 'nearest',
+    behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+  })
+  target.focus({ preventScroll: true })
 }
 
 function ReviewNotesCard({
@@ -226,6 +238,9 @@ export default function ReviewView({ projection, conversationId, onChanged }: Re
   const [notesError, setNotesError] = useState<string | null>(null)
   const [notesRefreshKey, setNotesRefreshKey] = useState(0)
   const notesRequestSeq = useRef(0)
+  const notesAnchorRef = useRef<HTMLDivElement>(null)
+  const gateAnchorRef = useRef<HTMLDivElement>(null)
+  const verificationAnchorRef = useRef<HTMLDivElement>(null)
 
   const loadNotes = useCallback(async () => {
     const seq = ++notesRequestSeq.current
@@ -320,10 +335,36 @@ export default function ReviewView({ projection, conversationId, onChanged }: Re
   const gateEnabled = gate?.enabled === true
   const joint = projection.jointTest
   const planSteps = sortedSteps(plan)
+  const pendingDecisions = projection.decisions ?? []
+  const pendingRecovery = projection.recovery ?? []
+  const hasReviewTodos = pendingDecisions.length > 0 || pendingRecovery.length > 0
+  const reviewTodoSections = (
+    <>
+      {pendingDecisions.length > 0 ? (
+        <DecisionsSection
+          projection={projection}
+          conversationId={conversationId}
+          onChanged={onChanged}
+        />
+      ) : null}
+      {pendingRecovery.length > 0 ? (
+        <RecoverySection
+          projection={projection}
+          conversationId={conversationId}
+          onChanged={onChanged}
+        />
+      ) : null}
+    </>
+  )
 
   if (!delivery) {
     return (
       <div className="ev-root" data-view="review">
+        {hasReviewTodos ? (
+          <div className="ev-review-todos" aria-label="决定与恢复核对">
+            {reviewTodoSections}
+          </div>
+        ) : null}
         <EmptyCard
           icon={<ShieldCheck size={20} />}
           title="尚无交付修订"
@@ -346,8 +387,9 @@ export default function ReviewView({ projection, conversationId, onChanged }: Re
           </div>
         </EmptyCard>
         {notesCard}
-        <DecisionsSection projection={projection} conversationId={conversationId} onChanged={onChanged} />
-        <RecoverySection projection={projection} conversationId={conversationId} onChanged={onChanged} />
+        {!hasReviewTodos ? (
+          <p className="ev-review-quiet-line">当前没有待决定事项或恢复核对。</p>
+        ) : null}
       </div>
     )
   }
@@ -552,6 +594,13 @@ export default function ReviewView({ projection, conversationId, onChanged }: Re
   }
 
   const latestJoint = joint?.latest ?? null
+  const unresolvedNoteCount = notesSummary?.unresolved ?? 0
+  const staleNoteCount = notesSummary?.stale ?? 0
+  const failedVerificationCount = verification?.failed ?? 0
+  const hasReviewPriorities =
+    (gateEnabled && blockers.length > 0) ||
+    unresolvedNoteCount > 0 ||
+    failedVerificationCount > 0
 
   const heroTitleSource = evidence?.planSummary || plan?.summary || ''
   const summaryParts: string[] = []
@@ -593,6 +642,9 @@ export default function ReviewView({ projection, conversationId, onChanged }: Re
         : step.description || '无执行尝试'
     return {
       id: step.stepId,
+      projectId: step.projectId,
+      attemptId: step.attemptId,
+      path: files[0]?.path,
       title: `${step.projectCode || shortId(step.projectId, 6)} · ${step.title || step.stepId}`,
       detail,
       icon: hasTests ? FlaskConical : hasFiles ? Files : FileText,
@@ -610,6 +662,12 @@ export default function ReviewView({ projection, conversationId, onChanged }: Re
           <strong>调度已暂缓</strong>
           <span> · {projection.dispatchControl?.reason || '恢复调度后才能启动新的联调或继续执行。'}</span>
         </InlineNotice>
+      ) : null}
+
+      {hasReviewTodos ? (
+        <div className="ev-review-todos" aria-label="决定与恢复核对">
+          {reviewTodoSections}
+        </div>
       ) : null}
 
       <div className="ev-review-layout">
@@ -644,7 +702,12 @@ export default function ReviewView({ projection, conversationId, onChanged }: Re
                       key={row.id}
                       type="button"
                       className="ev-result"
-                      onClick={() => actions.setBenchTab(row.benchTab)}
+                      onClick={() => {
+                        const target = { conversationId, projectId: row.projectId, attemptId: row.attemptId }
+                        if (row.benchTab === 'diff') requestDiffFocus({ ...target, path: row.path })
+                        if (row.benchTab === 'trace') requestBenchFocus({ kind: 'trace', ...target })
+                        actions.setBenchTab(row.benchTab)
+                      }}
                       title={`在右侧工作台查看${row.benchLabel}`}
                     >
                       <span className="ev-result-icon">
@@ -742,6 +805,64 @@ export default function ReviewView({ projection, conversationId, onChanged }: Re
             </details>
           </section>
 
+          {hasReviewPriorities ? (
+            <nav className="ev-review-priority" aria-label="审阅待办摘要">
+              <span className="ev-review-priority-label">先处理</span>
+              <div className="ev-review-priority-list">
+                {gateEnabled && blockers.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => revealReviewTarget(gateAnchorRef.current)}
+                  >
+                    <ShieldCheck size={14} aria-hidden="true" />
+                    <span>
+                      <strong>交付门禁</strong>
+                      <small>{blockers.length} 项阻塞</small>
+                    </span>
+                    <ArrowRight size={13} aria-hidden="true" />
+                  </button>
+                ) : null}
+                {unresolvedNoteCount > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => revealReviewTarget(notesAnchorRef.current)}
+                  >
+                    <MessageSquare size={14} aria-hidden="true" />
+                    <span>
+                      <strong>Diff 批注</strong>
+                      <small>
+                        {unresolvedNoteCount} 条未解决
+                        {staleNoteCount > 0 ? ` · ${staleNoteCount} 条已过期` : ''}
+                      </small>
+                    </span>
+                    <ArrowRight size={13} aria-hidden="true" />
+                  </button>
+                ) : null}
+                {failedVerificationCount > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => revealReviewTarget(verificationAnchorRef.current)}
+                  >
+                    <FlaskConical size={14} aria-hidden="true" />
+                    <span>
+                      <strong>验证结果</strong>
+                      <small>{failedVerificationCount} 项失败</small>
+                    </span>
+                    <ArrowRight size={13} aria-hidden="true" />
+                  </button>
+                ) : null}
+              </div>
+            </nav>
+          ) : null}
+
+          <div
+            ref={notesAnchorRef}
+            className="ev-review-anchor"
+            tabIndex={-1}
+          >
+            {notesCard}
+          </div>
+
           <HandoffCard
             key={`${conversationId}:${delivery.id}`}
             projection={projection}
@@ -749,77 +870,87 @@ export default function ReviewView({ projection, conversationId, onChanged }: Re
             conversationId={conversationId}
           />
 
-          {notesCard}
-
           <div className="ev-two-col">
-            <SectionCard
-              title="交付门禁"
-              icon={<ShieldCheck size={15} />}
-              extra={
-                <ToneBadge tone={!gateEnabled ? 'idle' : blockers.length ? 'warn' : 'ok'}>
-                  {!gateEnabled ? '未启用' : blockers.length ? `${blockers.length} 项阻塞` : '门禁通过'}
-                </ToneBadge>
-              }
+            <div
+              ref={gateAnchorRef}
+              className="ev-review-anchor"
+              tabIndex={-1}
             >
-              <div className="ev-kv-grid">
-                <div>
-                  <span className="ev-field-label">状态</span>
-                  <span>{gate ? (gateEnabled ? '已启用' : '未启用') : '投影未提供'}</span>
+              <SectionCard
+                title="交付门禁"
+                icon={<ShieldCheck size={15} />}
+                extra={
+                  <ToneBadge tone={!gateEnabled ? 'idle' : blockers.length ? 'warn' : 'ok'}>
+                    {!gateEnabled ? '未启用' : blockers.length ? `${blockers.length} 项阻塞` : '门禁通过'}
+                  </ToneBadge>
+                }
+              >
+                <div className="ev-kv-grid">
+                  <div>
+                    <span className="ev-field-label">状态</span>
+                    <span>{gate ? (gateEnabled ? '已启用' : '未启用') : '投影未提供'}</span>
+                  </div>
+                  <div>
+                    <span className="ev-field-label">报告序号</span>
+                    <span className="ev-mono">#{gate?.reportSeq ?? delivery.reportSeq ?? '—'}</span>
+                  </div>
+                  <div>
+                    <span className="ev-field-label">签收动作</span>
+                    <span className="ev-mono" title={actionId}>
+                      {shortId(actionId, 14)}
+                    </span>
+                  </div>
                 </div>
-                <div>
-                  <span className="ev-field-label">报告序号</span>
-                  <span className="ev-mono">#{gate?.reportSeq ?? delivery.reportSeq ?? '—'}</span>
-                </div>
-                <div>
-                  <span className="ev-field-label">签收动作</span>
-                  <span className="ev-mono" title={actionId}>
-                    {shortId(actionId, 14)}
-                  </span>
-                </div>
-              </div>
-              {!gateEnabled ? (
-                <p className="ev-muted">
-                  {gate ? '交付门禁未启用，不参与交付签收校验。' : '当前投影没有交付门禁信息。'}
-                </p>
-              ) : blockers.length > 0 ? (
-                <ul className="ev-blocker-list">
-                  {blockers.map((blocker, index) => (
-                    <li key={`blocker-${index}`} className="ev-blocker">
-                      <AlertTriangle size={13} />
-                      <span>{blocker}</span>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="ev-ok-text">
-                  <CheckCircle2 size={14} />
-                  全部门禁条件已满足，可以签收本次交付。
-                </p>
-              )}
-            </SectionCard>
-
-            <SectionCard
-              title="验证结果"
-              icon={<BadgeCheck size={15} />}
-              extra={
-                verification ? (
-                  <span className="counts">
-                    <b>{verification.passed} 通过</b>
-                    <b>{verification.failed} 失败</b>
-                  </span>
-                ) : undefined
-              }
-            >
-              {verification ? (
-                verification.checks?.length ? (
-                  <CheckList checks={verification.checks} />
+                {!gateEnabled ? (
+                  <p className="ev-muted">
+                    {gate ? '交付门禁未启用，不参与交付签收校验。' : '当前投影没有交付门禁信息。'}
+                  </p>
+                ) : blockers.length > 0 ? (
+                  <ul className="ev-blocker-list">
+                    {blockers.map((blocker, index) => (
+                      <li key={`blocker-${index}`} className="ev-blocker">
+                        <AlertTriangle size={13} />
+                        <span>{blocker}</span>
+                      </li>
+                    ))}
+                  </ul>
                 ) : (
-                  <p className="ev-muted ev-inline-empty">验证汇总没有逐项检查明细。</p>
-                )
-              ) : (
-                <p className="ev-muted ev-inline-empty">本次交付证据未附带验证结果汇总。</p>
-              )}
-            </SectionCard>
+                  <p className="ev-ok-text">
+                    <CheckCircle2 size={14} />
+                    全部门禁条件已满足，可以签收本次交付。
+                  </p>
+                )}
+              </SectionCard>
+            </div>
+
+            <div
+              ref={verificationAnchorRef}
+              className="ev-review-anchor"
+              tabIndex={-1}
+            >
+              <SectionCard
+                title="验证结果"
+                icon={<BadgeCheck size={15} />}
+                extra={
+                  verification ? (
+                    <span className="counts">
+                      <b>{verification.passed} 通过</b>
+                      <b>{verification.failed} 失败</b>
+                    </span>
+                  ) : undefined
+                }
+              >
+                {verification ? (
+                  verification.checks?.length ? (
+                    <CheckList checks={verification.checks} />
+                  ) : (
+                    <p className="ev-muted ev-inline-empty">验证汇总没有逐项检查明细。</p>
+                  )
+                ) : (
+                  <p className="ev-muted ev-inline-empty">本次交付证据未附带验证结果汇总。</p>
+                )}
+              </SectionCard>
+            </div>
           </div>
 
           <SectionCard
@@ -1254,8 +1385,9 @@ export default function ReviewView({ projection, conversationId, onChanged }: Re
         </aside>
       </div>
 
-      <DecisionsSection projection={projection} conversationId={conversationId} onChanged={onChanged} />
-      <RecoverySection projection={projection} conversationId={conversationId} onChanged={onChanged} />
+      {!hasReviewTodos ? (
+        <p className="ev-review-quiet-line">当前没有待决定事项或恢复核对。</p>
+      ) : null}
     </div>
   )
 }

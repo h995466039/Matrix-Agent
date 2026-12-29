@@ -1,24 +1,37 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { CircleAlert, CircleCheck, Info, TriangleAlert, X } from 'lucide-react'
 import { useStudio, useStudioActions, useStudioStore } from '../store'
-import { reveal } from './motion'
 
 function toastDurationMs(toast: { tone: string; action?: unknown }): number {
   if (toast.action) return 7000
   return toast.tone === 'error' ? 6000 : 3600
 }
 
+function topModalDialog(): HTMLElement | null {
+  if (typeof document === 'undefined') return null
+  let modalDialogs: HTMLDialogElement[] = []
+  try {
+    modalDialogs = Array.from(document.querySelectorAll<HTMLDialogElement>('dialog:modal'))
+  } catch {
+    modalDialogs = []
+  }
+  if (modalDialogs.length > 0) return modalDialogs[modalDialogs.length - 1]
+  const openDialogs = Array.from(document.querySelectorAll<HTMLDialogElement>('dialog[open]'))
+  return openDialogs[openDialogs.length - 1] ?? null
+}
+
 export default function Toast() {
   const toast = useStudio((state) => state.toast)
   const actions = useStudioActions()
   const store = useStudioStore()
-  const ref = useRef<HTMLDivElement | null>(null)
   const toastId = toast?.id ?? null
   const duration = toast ? toastDurationMs(toast) : 0
   const remainingRef = useRef(0)
   const startedAtRef = useRef(0)
   const [hovered, setHovered] = useState(false)
   const [focusWithin, setFocusWithin] = useState(false)
+  const [portalHost, setPortalHost] = useState<HTMLElement | null>(null)
   const paused = hovered || focusWithin
 
   // Give every fresh toast its full countdown.
@@ -51,11 +64,28 @@ export default function Toast() {
     setFocusWithin(false)
   }, [toastId])
 
-  // Prototype `toast()` uses reveal(el, 'translateY(6px)') with the 360ms ease.
-  useEffect(() => {
-    if (!toast) return
-    reveal(ref.current, 'translateY(6px)', 0, 360)
-  }, [toast?.id])
+  // Native modal dialogs live in the browser top layer, above a toast rendered
+  // by the shell. Move the active toast into the topmost modal while one is
+  // open so feedback stays readable and its close/action buttons stay clickable.
+  useLayoutEffect(() => {
+    if (toastId == null) {
+      setPortalHost(null)
+      return
+    }
+    const syncHost = () => {
+      const next = topModalDialog()
+      setPortalHost((current) => (current === next ? current : next))
+    }
+    syncHost()
+    const observer = new MutationObserver(syncHost)
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['open'],
+    })
+    return () => observer.disconnect()
+  }, [toastId])
 
   if (!toast) return null
   const Icon =
@@ -67,10 +97,9 @@ export default function Toast() {
           ? CircleAlert
           : Info
 
-  return (
+  const content = (
     <div
       id="toast"
-      ref={ref}
       className="studio-toast"
       role="status"
       aria-live="polite"
@@ -118,4 +147,5 @@ export default function Toast() {
       </button>
     </div>
   )
+  return portalHost ? createPortal(content, portalHost) : content
 }

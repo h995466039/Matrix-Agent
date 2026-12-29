@@ -280,7 +280,10 @@ process.stdin.on('end', () => { void shutdown() })
     writeFileSync(scriptPath, serverSource, 'utf8')
     const child = spawn(process.execPath, ['--import', 'tsx', scriptPath], {
       cwd: backendDir,
-      env: isolatedEnv(root),
+      // This legacy smoke intentionally exercises the deterministic demo
+      // targets (mdl-chat, ag-qh and bot-release). Production starts without
+      // those fixtures unless this flag is explicit.
+      env: { ...isolatedEnv(root), RELAY_STUDIO_DEMO_CATALOG: '1' },
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     })

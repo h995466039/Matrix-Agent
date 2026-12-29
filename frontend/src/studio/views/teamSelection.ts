@@ -3,6 +3,7 @@ import { useSyncExternalStore } from 'react'
 export interface TeamSelection {
   conversationId: string
   nodeKey: string
+  trigger: HTMLElement | null
 }
 
 export const TEAM_NODE_PROJECT_PREFIX = 'project:'
@@ -24,8 +25,9 @@ function getSnapshot(): TeamSelection | null {
 }
 
 export function selectTeamNode(conversationId: string, nodeKey: string): void {
-  if (selection?.conversationId === conversationId && selection.nodeKey === nodeKey) return
-  selection = { conversationId, nodeKey }
+  const active = document.activeElement
+  const trigger = active instanceof HTMLElement && active.closest('.ev-team-root') ? active : null
+  selection = { conversationId, nodeKey, trigger }
   emit()
 }
 

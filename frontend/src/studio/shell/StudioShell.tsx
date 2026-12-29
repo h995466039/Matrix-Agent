@@ -3,14 +3,24 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react'
 import { useStudio, useStudioActions } from '../store'
+import {
+  SETTINGS_NAV_WIDTH_MIN as NAV_MIN,
+  SETTINGS_BENCH_WIDTH_MIN as BENCH_MIN,
+  computeStudioLayout,
+} from '../pages/settings/settingsUx'
 import { clamp } from './utils'
 import { playPageEntrance, playSurfaceEntrance, reveal } from './motion'
+import {
+  getWallpaperSnapshot,
+  subscribeWallpaper,
+} from '../wallpaper'
 import TitleBar from './TitleBar'
 import Nav from './Nav'
 import StatusBar from './StatusBar'
@@ -35,19 +45,8 @@ import {
 } from '../pages'
 import './shell.css'
 
-// The numbers mirror the prototype's `sizePanes()`/prefs defaults: widths of 0
-// in the store mean "auto" and resolve against the current viewport here.
-const NAV_MIN = 228
-const NAV_MAX = 340
-const NAV_PREF_MIN = 244
-const NAV_PREF_MAX = 268
-const BENCH_MIN = 280
-const BENCH_MAX = 680
-const BENCH_PREF_MAX = 340
-const MIN_CENTER = 560
-const RAIL_WIDTH = 44
-const NAV_SLOT_FALLBACK = 217
-const TOOLS_SLOT_FALLBACK = 340
+const TOOLS_SLOT_COMPACT = 340
+const TOOLS_SLOT_DESKTOP = 400
 
 function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState(() =>
@@ -90,8 +89,9 @@ function useWindowWidth(): number {
 interface DragState {
   kind: 'nav' | 'bench'
   pointerId: number
-  width: number
-  frame: number
+  startWidth: number
+  startX: number
+  handle: HTMLDivElement
 }
 
 function focusBarButton(action: 'nav' | 'bench') {
@@ -100,6 +100,28 @@ function focusBarButton(action: 'nav' | 'bench') {
       .querySelector<HTMLElement>(`#bar [data-action="${action}"]`)
       ?.focus({ preventScroll: true })
   })
+}
+
+// Chromium can move Tab to the browser chrome at the ends of a native modal.
+// Resolve the innermost dialog at key time so nested confirmations work too.
+function keepDialogFocus(event: ReactKeyboardEvent<HTMLDivElement>) {
+  if (event.key !== 'Tab' || event.defaultPrevented || !(event.target instanceof HTMLElement)) return
+  const dialog = event.target.closest('dialog[open]')
+  if (!dialog) return
+  const focusable = Array.from(dialog.querySelectorAll<HTMLElement>(
+    'button, input, textarea, select, a[href], [tabindex], [contenteditable="true"], summary',
+  )).filter((element) =>
+    element.tabIndex >= 0 && !element.matches(':disabled') && !element.closest('[inert]') &&
+    element.closest('dialog') === dialog && element.checkVisibility({ visibilityProperty: true }),
+  )
+  const first = focusable[0]
+  const last = focusable.at(-1)
+  if (!first || !last) return
+  if (event.target === (event.shiftKey ? first : last)) {
+    event.preventDefault()
+    const next = event.shiftKey ? last : first
+    next.focus()
+  }
 }
 
 export default function StudioShell() {
@@ -118,6 +140,11 @@ export default function StudioShell() {
   const benchWidth = useStudio((state) => state.benchWidth)
   const fontScale = useStudio((state) => state.fontScale)
   const theme = useStudio((state) => state.theme)
+  const wallpaper = useSyncExternalStore(
+    subscribeWallpaper,
+    getWallpaperSnapshot,
+    getWallpaperSnapshot,
+  )
   const actions = useStudioActions()
   const {
     tasks: activeTasks,
@@ -127,14 +154,18 @@ export default function StudioShell() {
   } = useDesktopActivity()
 
   const narrow = useMediaQuery('(max-width: 830px)')
-  const compact = useMediaQuery('(max-width: 1130px)')
+  const compact = useMediaQuery('(max-width: 1023px)')
   const viewportWidth = useWindowWidth()
   const [addProjectOpen, setAddProjectOpen] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+  const benchExpanded = expanded && benchOpen && page === 'conversation'
 
-  const appRef = useRef<HTMLDivElement | null>(null)
+  useLayoutEffect(() => {
+    setExpanded(false)
+  }, [activeTab, page, benchOpen])
+
   const barRef = useRef<HTMLElement | null>(null)
-  const navDragRef = useRef<DragState | null>(null)
-  const benchDragRef = useRef<DragState | null>(null)
+  const dragRef = useRef<DragState | null>(null)
 
   // On small viewports the side panes start collapsed into rails/drawers.
   const initialViewport = useRef({ narrow, compact })
@@ -152,7 +183,14 @@ export default function StudioShell() {
     previousMedia.current = { narrow, compact }
   }, [narrow, compact, navOpen, benchOpen, actions])
 
-  useEffect(() => () => document.body.classList.remove('resizing'), [])
+  useLayoutEffect(() => () => {
+    const drag = dragRef.current
+    if (!drag) return
+    dragRef.current = null
+    drag.handle.style.removeProperty('transform')
+    if (drag.handle.hasPointerCapture(drag.pointerId)) drag.handle.releasePointerCapture(drag.pointerId)
+    document.body.classList.remove('resizing')
+  }, [navOpen, benchOpen, benchExpanded, viewportWidth])
 
   useEffect(() => {
     if (typeof document === 'undefined') return
@@ -160,93 +198,61 @@ export default function StudioShell() {
     document.documentElement.dataset.textSize = fontScale
   }, [fontScale])
 
-  const navDocked = navOpen && !narrow
-  const benchDocked = benchOpen && !compact
-  const splitterHidden = !benchOpen || compact
+  const {
+    navDocked,
+    benchDocked,
+    navMax,
+    effNav,
+    benchMax,
+    effBench,
+  } = computeStudioLayout({
+    viewportWidth,
+    navOpen,
+    benchOpen,
+    narrow,
+    compact,
+    benchExpanded,
+    navWidth,
+    benchWidth,
+  })
 
-  const navMax = Math.min(
-    NAV_MAX,
-    Math.max(NAV_MIN, viewportWidth - MIN_CENTER - (splitterHidden ? RAIL_WIDTH : BENCH_MIN)),
-  )
-  const navPreferred = navWidth > 0 ? navWidth : clamp(viewportWidth * 0.18, NAV_PREF_MIN, NAV_PREF_MAX)
-  const effNav = clamp(navPreferred, NAV_MIN, navMax)
-  const benchMax = Math.min(
-    BENCH_MAX,
-    Math.max(BENCH_MIN, viewportWidth - (navDocked ? effNav : RAIL_WIDTH) - MIN_CENTER),
-  )
-  const benchPreferred = benchWidth > 0 ? benchWidth : Math.min(BENCH_PREF_MAX, viewportWidth * 0.25)
-  const effBench = clamp(benchPreferred, BENCH_MIN, benchMax)
+  const navSlot = effNav
+  const toolsSlot = benchDocked ? effBench : compact ? TOOLS_SLOT_COMPACT : TOOLS_SLOT_DESKTOP
 
-  const navSlot = navDocked ? effNav : NAV_SLOT_FALLBACK
-  const toolsSlot = benchDocked ? effBench : TOOLS_SLOT_FALLBACK
-
-  const boundsRef = useRef({ navMax, benchMax })
-  boundsRef.current = { navMax, benchMax }
-
-  const applyPaneWidth = (kind: DragState['kind'], value: number) => {
-    if (kind === 'nav') {
-      const nav = document.getElementById('hNav')
-      if (nav) nav.style.width = `${value}px`
-      barRef.current?.style.setProperty('--nav-slot', `${value}px`)
-    } else {
-      appRef.current?.style.setProperty('--studio-bench-width', `${value}px`)
-      barRef.current?.style.setProperty('--tools-slot', `${value}px`)
-    }
-  }
-
-  const dragValueFor = (kind: DragState['kind'], clientX: number): number => {
-    const bounds = boundsRef.current
-    return kind === 'nav'
-      ? clamp(clientX, NAV_MIN, bounds.navMax)
-      : clamp(window.innerWidth - clientX, BENCH_MIN, bounds.benchMax)
+  const dragValueFor = (drag: DragState, clientX: number): number => {
+    const delta = Math.round(clientX - drag.startX)
+    return drag.kind === 'nav'
+      ? clamp(drag.startWidth + delta, NAV_MIN, navMax)
+      : clamp(drag.startWidth - delta, BENCH_MIN, benchMax)
   }
 
   const startDrag = (kind: DragState['kind'], event: ReactPointerEvent<HTMLDivElement>, width: number) => {
-    if (event.button !== 0) return
+    if (event.button !== 0 || dragRef.current) return
     event.preventDefault()
     event.currentTarget.setPointerCapture(event.pointerId)
     document.body.classList.add('resizing')
-    const state: DragState = { kind, pointerId: event.pointerId, width, frame: 0 }
-    if (kind === 'nav') navDragRef.current = state
-    else benchDragRef.current = state
+    dragRef.current = { kind, pointerId: event.pointerId, startWidth: width, startX: event.clientX, handle: event.currentTarget }
   }
 
-  const moveDrag = (kind: DragState['kind'], event: ReactPointerEvent<HTMLDivElement>) => {
-    const drag = kind === 'nav' ? navDragRef.current : benchDragRef.current
+  // Move only the divider during a drag. Editors and chat reflow once, on release.
+  const moveDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current
     if (!drag || drag.pointerId !== event.pointerId) return
-    drag.width = dragValueFor(kind, event.clientX)
-    if (drag.frame) return
-    drag.frame = window.requestAnimationFrame(() => {
-      const active = kind === 'nav' ? navDragRef.current : benchDragRef.current
-      if (!active) return
-      active.frame = 0
-      applyPaneWidth(kind, active.width)
-    })
+    const delta = dragValueFor(drag, event.clientX) - drag.startWidth
+    drag.handle.style.transform = `translateX(${drag.kind === 'nav' ? delta : -delta}px)`
   }
 
-  const endDrag = (kind: DragState['kind'], event: ReactPointerEvent<HTMLDivElement>) => {
-    const drag = kind === 'nav' ? navDragRef.current : benchDragRef.current
-    if (!drag) return
-    if (drag.frame) {
-      window.cancelAnimationFrame(drag.frame)
-      drag.frame = 0
-    }
-    if (event.type === 'pointerup' && Number.isFinite(event.clientX)) {
-      drag.width = dragValueFor(kind, event.clientX)
-    }
-    if (kind === 'nav') navDragRef.current = null
-    else benchDragRef.current = null
+  const endDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
+    dragRef.current = null
+    drag.handle.style.removeProperty('transform')
     document.body.classList.remove('resizing')
-    try {
-      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-        event.currentTarget.releasePointerCapture(event.pointerId)
-      }
-    } catch {
-      // ignore pointer capture release failures
-    }
-    applyPaneWidth(kind, drag.width)
-    if (kind === 'nav') actions.setNavWidth(Math.round(drag.width))
-    else actions.setBenchWidth(Math.round(drag.width))
+    if (event.type !== 'pointerup') return
+    const width = dragValueFor(drag, event.clientX)
+    if (width === drag.startWidth) return
+    if (drag.kind === 'nav') actions.setNavWidth(width)
+    else actions.setBenchWidth(width)
   }
 
   const onNavSizerKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -293,7 +299,7 @@ export default function StudioShell() {
     setInert('#hBench', leftDrawer)
   }, [leftDrawer, rightDrawer, page, activeTab])
 
-  // Prototype `reveal` on pane open (translateX -18px for nav, +18px for bench).
+  // Docked controls stay aligned with the title bar while the pane fades in.
   const paneStateRef = useRef({ navOpen, benchOpen })
   useLayoutEffect(() => {
     const previous = paneStateRef.current
@@ -302,13 +308,15 @@ export default function StudioShell() {
     const animations: Animation[] = []
     if (!previous.navOpen && navOpen) {
       const nav = document.getElementById('hNav')
-      const animation = reveal(nav, 'translateX(-18px)')
+      const animation = narrow
+        ? reveal(nav, 'translateX(-6px)')
+        : reveal(document.getElementById('navTree'), 'none', 0, 150)
       if (animation) animations.push(animation)
       if (narrow) nav?.querySelector<HTMLElement>('button:enabled')?.focus({ preventScroll: true })
     }
     if (!previous.benchOpen && benchOpen) {
       const bench = document.getElementById('hBench')
-      const animation = reveal(bench, 'translateX(18px)')
+      const animation = reveal(bench, compact ? 'translateX(6px)' : 'none')
       if (animation) animations.push(animation)
       if (compact) bench?.querySelector<HTMLElement>('button:enabled')?.focus({ preventScroll: true })
     }
@@ -337,6 +345,7 @@ export default function StudioShell() {
   }, [page, activeTab, view, lens])
 
   const latestRef = useRef({
+    benchExpanded,
     quickSwitchOpen,
     pendingOpen,
     navOpen,
@@ -349,6 +358,7 @@ export default function StudioShell() {
     rightDrawer,
   })
   latestRef.current = {
+    benchExpanded,
     quickSwitchOpen,
     pendingOpen,
     navOpen,
@@ -378,7 +388,12 @@ export default function StudioShell() {
           actions.setPendingOpen(false)
           return
         }
-        if (typeof document !== 'undefined' && document.querySelector('dialog[open]')) return
+        if (document.querySelector('dialog[open], [data-studio-menu], [role="menu"]:not([hidden])')) return
+        if (current.benchExpanded) {
+          event.preventDefault()
+          setExpanded(false)
+          return
+        }
         if (current.leftDrawer) {
           event.preventDefault()
           actions.toggleNav(false)
@@ -471,17 +486,32 @@ export default function StudioShell() {
 
   const appStyle = {
     '--studio-bench-width': benchDocked ? `${Math.round(effBench)}px` : undefined,
+    '--wallpaper-strength': `${wallpaper.opacity / 100}`,
   } as CSSProperties
 
   return (
-    <div className="studio-app" ref={appRef} data-font={fontScale} data-theme={theme} style={appStyle}>
+    <div
+      className="studio-app"
+      data-font={fontScale}
+      data-theme={theme}
+      data-wallpaper={wallpaper.imageUrl ? 'true' : undefined}
+      data-wallpaper-opacity={wallpaper.opacity}
+      style={appStyle}
+      onKeyDown={keepDialogFocus}
+    >
+      {wallpaper.imageUrl ? (
+        <div className="studio-wallpaper" aria-hidden="true">
+          <img src={wallpaper.imageUrl} alt="" draggable={false} />
+          <span />
+        </div>
+      ) : null}
       <TitleBar
         barRef={barRef}
         navSlot={navSlot}
         toolsSlot={toolsSlot}
         onAddProject={() => setAddProjectOpen(true)}
       />
-      <div id="shell">
+      <div id="shell" data-bench-expanded={benchExpanded || undefined}>
         <div id="veil" onClick={dismissDrawers} hidden={!drawerOpen} />
         {navDocked ? (
           <>
@@ -496,10 +526,10 @@ export default function StudioShell() {
               aria-valuemax={Math.floor(navMax)}
               aria-valuenow={Math.round(effNav)}
               onPointerDown={(event) => startDrag('nav', event, effNav)}
-              onPointerMove={(event) => moveDrag('nav', event)}
-              onPointerUp={(event) => endDrag('nav', event)}
-              onPointerCancel={(event) => endDrag('nav', event)}
-              onLostPointerCapture={(event) => endDrag('nav', event)}
+              onPointerMove={moveDrag}
+              onPointerUp={endDrag}
+              onPointerCancel={endDrag}
+              onLostPointerCapture={endDrag}
               onDoubleClick={() => actions.setNavWidth(0)}
               onKeyDown={onNavSizerKeyDown}
             />
@@ -508,7 +538,7 @@ export default function StudioShell() {
           <Nav narrow={narrow} onAddProject={() => setAddProjectOpen(true)} />
         )}
         {(page === 'conversation' || Boolean(activeTab)) ? <ConversationArea /> : null}
-        {benchDocked ? (
+        {benchDocked && !benchExpanded ? (
           <div
             id="splitter"
             tabIndex={0}
@@ -519,15 +549,15 @@ export default function StudioShell() {
             aria-valuemax={Math.floor(benchMax)}
             aria-valuenow={Math.round(effBench)}
             onPointerDown={(event) => startDrag('bench', event, effBench)}
-            onPointerMove={(event) => moveDrag('bench', event)}
-            onPointerUp={(event) => endDrag('bench', event)}
-            onPointerCancel={(event) => endDrag('bench', event)}
-            onLostPointerCapture={(event) => endDrag('bench', event)}
+            onPointerMove={moveDrag}
+            onPointerUp={endDrag}
+            onPointerCancel={endDrag}
+            onLostPointerCapture={endDrag}
             onDoubleClick={() => actions.setBenchWidth(0)}
             onKeyDown={onSplitterKeyDown}
           />
         ) : null}
-        <WorkbenchPanel />
+        <WorkbenchPanel expanded={benchExpanded} onToggleExpanded={() => setExpanded((value) => !value)} />
       </div>
       <StatusBar />
       {pageNode}

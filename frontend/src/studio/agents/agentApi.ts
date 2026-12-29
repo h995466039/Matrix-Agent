@@ -205,9 +205,10 @@ export async function deleteAgentProfile(profileId: string): Promise<{ deleted: 
 export async function listAgentSessions(
   filters: Partial<AgentSessionFilters> = {},
   limit = 60,
+  cursor: string | null = null,
 ): Promise<{ items: AgentSession[]; nextCursor: string | null }> {
   const data = await apiRequest<unknown>(
-    `/studio/agent-sessions${buildAgentSessionsQuery(filters, limit)}`,
+    `/studio/agent-sessions${buildAgentSessionsQuery(filters, limit, cursor)}`,
   )
   return normalizeAgentSessionList(data)
 }

@@ -2998,3 +2998,105 @@ test('automation retries stop at retryMax and pending retries are canceled when 
     0,
   )
 })
+
+test('automation runtime counts pending retries and supports idempotent single-retry cancellation', async context => {
+  const { app, services, space, orders } = await setupStudio(
+    context,
+    'relay-automation-cancel-retry-',
+  )
+
+  async function createPendingRetry(name: string, now: string) {
+    const created = await post(app, '/api/v1/studio/automations', {
+      name,
+      owner: { ...AGENT },
+      spaceId: space.id,
+      projectIds: [orders.id],
+      instruction: '只读检查项目状态',
+      schedule: 'manual',
+      at: '09:30',
+      timeZone: 'Asia/Shanghai',
+      enabled: true,
+      precheck: { command: 'node -e "process.exit(2)"' },
+      retryMax: 1,
+      retryBackoffSec: 300,
+    })
+    assert.equal(created.statusCode, 201, created.body)
+    const automation = created.json().data.item as { id: string }
+    const run = await post(app, `/api/v1/studio/automations/${automation.id}/runs`, {
+      expectedVersion: 1,
+      dryRun: false,
+      now,
+    })
+    assert.equal(run.statusCode, 202, run.body)
+    const parentRun = run.json().data as { runId: string; state: string }
+    assert.equal(parentRun.state, 'precheck_failed')
+    const retry = services.db
+      .prepare(
+        "SELECT id, state FROM studio_automation_runs WHERE automation_id = ? AND state = 'retry_scheduled'",
+      )
+      .get(automation.id) as { id: string; state: string } | undefined
+    assert.ok(retry, 'a failed formal run should schedule its configured retry')
+    return { automationId: automation.id, parentRunId: parentRun.runId, retryId: retry.id }
+  }
+
+  const first = await createPendingRetry('取消第一条重试', '2026-12-23T04:00:00.000Z')
+  const second = await createPendingRetry('保留第二条重试', '2026-12-23T04:10:00.000Z')
+
+  const runtimeBefore = await app.inject({
+    method: 'GET',
+    url: '/api/v1/studio/automations/runtime',
+  })
+  assert.equal(runtimeBefore.statusCode, 200, runtimeBefore.body)
+  const before = runtimeBefore.json().data.runtime as {
+    pendingRetryTasks: number
+    pendingRetryRuns: number
+  }
+  assert.equal(before.pendingRetryTasks, 2)
+  assert.equal(before.pendingRetryRuns, 2)
+
+  const cancelKey = key('cancel-retry')
+  const cancelUrl =
+    `/api/v1/studio/automations/${first.automationId}/runs/${first.retryId}/cancel-retry`
+  const canceled = await post(app, cancelUrl, {}, cancelKey)
+  assert.equal(canceled.statusCode, 200, canceled.body)
+  assert.equal(canceled.json().data.run.runId, first.retryId)
+  assert.equal(canceled.json().data.run.state, 'canceled')
+  assert.match(canceled.json().data.run.error ?? '', /用户已取消自动重试/)
+  assert.ok(canceled.json().data.run.endedAt)
+
+  const replayed = await post(app, cancelUrl, {}, cancelKey)
+  assert.equal(replayed.statusCode, 200, replayed.body)
+  assert.equal(replayed.json().data.run.state, 'canceled')
+  assert.equal(replayed.json().data.run.endedAt, canceled.json().data.run.endedAt)
+
+  const firstRows = services.db
+    .prepare('SELECT id, state FROM studio_automation_runs WHERE automation_id = ? ORDER BY rowid ASC')
+    .all(first.automationId) as Array<{ id: string; state: string }>
+  assert.equal(firstRows.find((row) => row.id === first.parentRunId)?.state, 'precheck_failed')
+  assert.equal(firstRows.find((row) => row.id === first.retryId)?.state, 'canceled')
+  const secondRetry = services.db
+    .prepare('SELECT state FROM studio_automation_runs WHERE id = ?')
+    .get(second.retryId) as { state: string }
+  assert.equal(secondRetry.state, 'retry_scheduled')
+
+  const runtimeAfter = await app.inject({
+    method: 'GET',
+    url: '/api/v1/studio/automations/runtime',
+  })
+  assert.equal(runtimeAfter.statusCode, 200, runtimeAfter.body)
+  const after = runtimeAfter.json().data.runtime as {
+    pendingRetryTasks: number
+    pendingRetryRuns: number
+  }
+  assert.equal(after.pendingRetryTasks, 1)
+  assert.equal(after.pendingRetryRuns, 1)
+
+  const invalid = await post(
+    app,
+    `/api/v1/studio/automations/${first.automationId}/runs/${first.parentRunId}/cancel-retry`,
+    {},
+  )
+  assert.equal(invalid.statusCode, 409, invalid.body)
+  assert.equal(invalid.json().error.code, 'INVALID_STATE_TRANSITION')
+  assert.equal(invalid.json().error.details.state, 'precheck_failed')
+})

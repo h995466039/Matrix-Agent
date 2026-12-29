@@ -4,7 +4,9 @@ import {
   attemptIsReadOnly,
   attemptIsWrite,
   attemptKindLabel,
+  attemptTitle,
   deliveryGateBlockers,
+  focusedAttempt,
   projectNodeStatus,
   projectNodes,
 } from '../src/studio/views/viewUtils.ts'
@@ -90,6 +92,37 @@ function makeProjection(overrides = {}) {
     ...overrides,
   }
 }
+
+test('bench jumps select the requested attempt even with another project running', () => {
+  const web = makeAttempt('WEB-3', 'WEB', { outcome: 'pending' })
+  const latest = makeAttempt('ORD-4', 'ORD')
+  const previous = makeAttempt('ORD-1', 'ORD')
+  const attempts = [web, latest, previous]
+  const target = { conversationId: 'CNV-1', projectId: 'ORD' }
+  const running = (attempt) => attempt === web
+  assert.equal(focusedAttempt(attempts, null, running), null)
+  assert.equal(focusedAttempt(attempts, { conversationId: 'CNV-1' }, running), web)
+  assert.equal(focusedAttempt(attempts, target, running), latest)
+  assert.equal(focusedAttempt(attempts, { ...target, attemptId: 'ORD-1' }, running), previous)
+  assert.equal(focusedAttempt(attempts, { ...target, attemptId: 'WEB-3' }, running), null)
+  assert.equal(focusedAttempt(attempts, { ...target, attemptId: 'missing' }, running), null)
+  assert.equal(focusedAttempt(attempts, { ...target, conversationId: 'CNV-2' }, running), null)
+})
+
+test('team rows prefer the matching delivery over another attempt in the same project', () => {
+  const latest = makeAttempt('ORD-4', 'P1')
+  const older = makeAttempt('ORD-1', 'P1')
+  const projection = makeProjection({
+    attempts: [makeAttempt('WEB-3', 'P2', { memberId: latest.memberId }), latest, older],
+    plan: { steps: [{ projectId: 'P1', attemptId: older.id, title: 'Implement refunds' }] },
+    currentDelivery: {
+      evidence: { steps: [{ projectId: 'P1', attemptId: latest.id, title: 'Check replay window' }] },
+    },
+  })
+  assert.equal(attemptTitle(latest, projection), 'Check replay window')
+  assert.equal(attemptTitle(older, projection), 'Implement refunds')
+  assert.equal(projectNodeStatus(projectNodes(projection)[0], projection, new Set()).latestAttempt, latest)
+})
 
 test('disabled delivery gate placeholders are not blockers while enabled gate blockers stay intact', () => {
   assert.deepEqual(

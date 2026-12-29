@@ -28,6 +28,8 @@ import {
   GitBranch,
   Keyboard,
   LoaderCircle,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pencil,
   RefreshCw,
   RotateCcw,
@@ -38,8 +40,10 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import type { EditorProps } from '@monaco-editor/react'
+import type { DiffEditorProps, EditorProps } from '@monaco-editor/react'
 import type * as MonacoApi from 'monaco-editor'
+import { ModalDialog } from '../components/ui'
+import { studioCodeFont } from '../theme'
 import { useStudio } from '../store'
 import {
   NoConversation,
@@ -64,6 +68,7 @@ import {
   workspaceErrorInfo,
   type WorkspaceEntry,
   type WorkspaceErrorInfo,
+  type WorkspaceFile,
   type WorkspaceInfo,
   type WorkspaceLspDiagnostic,
   type WorkspaceLspLanguage,
@@ -87,6 +92,7 @@ type Monaco = typeof MonacoApi
 
 interface MonacoRuntime {
   Editor: ComponentType<EditorProps>
+  DiffEditor: ComponentType<DiffEditorProps>
   monaco: Monaco
 }
 
@@ -96,6 +102,7 @@ interface WorkerModule {
 
 interface ReactMonacoModule {
   Editor: ComponentType<EditorProps>
+  DiffEditor: ComponentType<DiffEditorProps>
   loader?: { config: (config: { monaco: Monaco }) => void }
 }
 
@@ -124,7 +131,12 @@ function defineMatrixThemes(monaco: Monaco): void {
     colors: {
       'editor.background': '#15181b',
       'editor.foreground': '#ced3d9',
-      'editorLineNumber.foreground': '#56606b',
+      'editorLineNumber.foreground': '#929da9',
+      'menu.background': '#20252a',
+      'menu.foreground': '#ecf0f4',
+      'menu.border': '#454e57',
+      'menu.selectionBackground': '#3b4d2a',
+      'menu.selectionForeground': '#ffffff',
       'editorLineNumber.activeForeground': '#a5aeb9',
       'editorCursor.foreground': '#c0f868',
       'editor.selectionBackground': '#3b4d2a',
@@ -166,7 +178,12 @@ function defineMatrixThemes(monaco: Monaco): void {
     colors: {
       'editor.background': '#f7f8fa',
       'editor.foreground': '#384454',
-      'editorLineNumber.foreground': '#8b95a1',
+      'editorLineNumber.foreground': '#67717c',
+      'menu.background': '#ffffff',
+      'menu.foreground': '#19212b',
+      'menu.border': '#c4cbd3',
+      'menu.selectionBackground': '#d7e8c8',
+      'menu.selectionForeground': '#19212b',
       'editorLineNumber.activeForeground': '#19212b',
       'editorCursor.foreground': '#367716',
       'editor.selectionBackground': '#d7e8c8',
@@ -288,7 +305,7 @@ function loadMonacoRuntime(): Promise<MonacoRuntime> {
     reactModule.loader?.config({ monaco })
     defineMatrixThemes(monaco)
     configureMonacoLanguages(monaco)
-    return { Editor: reactModule.Editor, monaco }
+    return { Editor: reactModule.Editor, DiffEditor: reactModule.DiffEditor, monaco }
   })().catch((error) => {
     runtimePromise = null
     throw error
@@ -443,6 +460,14 @@ interface OpenTab {
   saving: boolean
   savedAt: string | null
   error: WorkspaceErrorInfo | null
+}
+
+interface FilePrompt {
+  path: string
+  action: 'close' | 'reload'
+  disk?: WorkspaceFile
+  error?: string
+  busy?: boolean
 }
 
 interface DirState {
@@ -737,7 +762,7 @@ function IssueNotice({
         {onReload ? (
           <button type="button" className="mt-btn" onClick={onReload}>
             <RefreshCw size={13} aria-hidden="true" />
-            <span>重新加载</span>
+            <span>{info.conflict ? '比较磁盘版本' : '重新加载'}</span>
           </button>
         ) : null}
         {onRetry ? (
@@ -1345,6 +1370,8 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null)
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [deleteBusy, setDeleteBusy] = useState(false)
+  const [filePrompt, setFilePrompt] = useState<FilePrompt | null>(null)
+  const [treeVisible, setTreeVisible] = useState(true)
   const [helpOpen, setHelpOpen] = useState(false)
   const [viewModes, setViewModes] = useState<Record<string, IdeViewMode>>({})
   const [lspStatus, setLspStatus] = useState<WorkspaceLspStatus | null>(null)
@@ -1363,6 +1390,8 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
   const reloadingRef = useRef(new Set<string>())
   const searchSeqRef = useRef(0)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
+  const panelRef = useRef<HTMLDivElement | null>(null)
+  const openModels = useRef(new Set<string>())
   const saveRef = useRef<() => void>(() => {})
   const saveAllRef = useRef<() => void>(() => {})
   const formatRef = useRef<() => void>(() => {})
@@ -1486,6 +1515,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
     setEntryFormError(null)
     setDeleteTarget(null)
     setDeleteError(null)
+    setFilePrompt(null)
     setMarkers(EMPTY_MARKERS)
     searchSeqRef.current += 1
     if (!projectId) return
@@ -1493,6 +1523,32 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
   }, [projectId, loadDirectory])
 
   const activePathForMarkers = projectId ? projectStates[projectId]?.activePath ?? null : null
+
+  // Monaco keeps inactive models alive when switching files. Match their lifetime
+  // to the tabs, so a discarded buffer can never reuse a fresh disk version.
+  useEffect(() => {
+    if (!runtime) return
+    const { monaco } = runtime
+    const paths = new Set<string>()
+    for (const [pid, state] of Object.entries(projectStates)) {
+      for (const tab of state.tabs) {
+        if (!tab.loading) paths.add(modelPathFor(pid, tab.path))
+      }
+    }
+    for (const path of openModels.current) {
+      if (!paths.has(path)) monaco.editor.getModel(monaco.Uri.parse(path))?.dispose()
+    }
+    openModels.current = paths
+  }, [projectStates, runtime])
+
+  useEffect(() => {
+    if (!runtime) return
+    const { monaco } = runtime
+    return () => {
+      for (const path of openModels.current) monaco.editor.getModel(monaco.Uri.parse(path))?.dispose()
+      openModels.current.clear()
+    }
+  }, [runtime])
 
   // Recompute the active model's Monaco markers when the visible file changes.
   useEffect(() => {
@@ -1526,7 +1582,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
   // Escape closes the top-most IDE dialog.
   useEffect(() => {
     const onEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
+      if (event.key !== 'Escape' || event.isComposing || !panelRef.current?.getClientRects().length) return
       if (deleteTarget && !deleteBusy) {
         event.preventDefault()
         setDeleteTarget(null)
@@ -1710,15 +1766,12 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
   )
 
   const closeTab = useCallback(
-    (pid: string, filePath: string) => {
+    (pid: string, filePath: string, confirmed = false) => {
       const tab = projectStatesRef.current[pid]?.tabs.find((entry) => entry.path === filePath)
-      if (!tab) return
-      if (!tab.loading && tab.content !== tab.savedContent) {
-        const confirmed =
-          typeof window === 'undefined'
-            ? true
-            : window.confirm(`“${filePath}”有未保存的更改，仍要关闭吗？`)
-        if (!confirmed) return
+      if (!tab || tab.loading || (tab.saving && !confirmed)) return
+      if (!confirmed && (tab.content !== tab.savedContent || tab.error?.conflict)) {
+        setFilePrompt({ path: filePath, action: 'close' })
+        return
       }
       updateProject(pid, (state) => {
         const index = state.tabs.findIndex((entry) => entry.path === filePath)
@@ -1757,12 +1810,9 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
       if (!tab || tab.loading || tab.saving) return
       const reloadKey = `${pid}\u0000${filePath}`
       if (reloadingRef.current.has(reloadKey)) return
-      if (!tab.loading && tab.content !== tab.savedContent) {
-        const confirmed =
-          typeof window === 'undefined'
-            ? true
-            : window.confirm(`重新加载会丢弃“${filePath}”未保存的更改，继续吗？`)
-        if (!confirmed) return
+      if (tab.content !== tab.savedContent || tab.error?.conflict) {
+        setFilePrompt({ path: filePath, action: 'reload' })
+        return
       }
       reloadingRef.current.add(reloadKey)
       patchTab(pid, filePath, { loading: true, error: null })
@@ -1797,26 +1847,14 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
     [conversationId, patchTab, updateProject],
   )
 
-  const discardTabChanges = useCallback(
-    (pid: string, filePath: string) => {
-      updateProject(pid, (state) => ({
-        ...state,
-        tabs: state.tabs.map((tab) =>
-          tab.path === filePath ? { ...tab, content: tab.savedContent, error: null } : tab,
-        ),
-      }))
-    },
-    [updateProject],
-  )
-
   const saveTab = useCallback(
     async (pid: string, filePath: string) => {
-      if (replayReadOnly) return
+      if (replayReadOnly) return false
       const tab = projectStatesRef.current[pid]?.tabs.find((entry) => entry.path === filePath)
-      if (!tab || tab.loading || tab.saving) return
-      if (tab.content === tab.savedContent) return
+      if (!tab || tab.loading || tab.saving || tab.error?.conflict) return false
+      if (tab.content === tab.savedContent) return true
       const lockKey = `${pid}\u0000${filePath}`
-      if (savingRef.current.has(lockKey)) return
+      if (savingRef.current.has(lockKey)) return false
       savingRef.current.add(lockKey)
       const snapshot = tab.content
       patchTab(pid, filePath, { saving: true, error: null })
@@ -1839,11 +1877,18 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
               : entry,
           ),
         }))
+        const current = projectStatesRef.current[pid]?.tabs.find((entry) => entry.path === filePath)
+        if (current?.content !== snapshot) {
+          toast.info('已保存上一次修改', `${filePath} 仍有新的更改待保存。`)
+          return false
+        }
         toast.success('文件已保存', `${filePath} · ${formatSize(result.bytes)}`)
+        return true
       } catch (error) {
         const info = workspaceErrorInfo(error)
         patchTab(pid, filePath, { saving: false, error: info })
         toast.error(info.conflict ? '保存冲突，草稿已保留' : '保存失败', info.message)
+        return false
       } finally {
         savingRef.current.delete(lockKey)
       }
@@ -2117,6 +2162,59 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
   }, [projectId, refreshTree])
 
   const projectState = projectId ? projectStates[projectId] : undefined
+  const promptTab = projectState?.tabs.find((tab) => tab.path === filePrompt?.path)
+  const comparePath = filePrompt?.action === 'reload' || promptTab?.error?.conflict
+    ? promptTab?.path
+    : undefined
+  useEffect(() => {
+    if (!projectId || !comparePath) return
+    let cancelled = false
+    void readWorkspaceFile(conversationId, projectId, comparePath)
+      .then((disk) => {
+        if (!cancelled) setFilePrompt((prompt) => prompt && { ...prompt, disk })
+      })
+      .catch((error: unknown) => {
+        const message = workspaceErrorInfo(error).message
+        if (!cancelled) setFilePrompt((prompt) => prompt && { ...prompt, error: message })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [conversationId, projectId, comparePath])
+
+  const discardChanges = () => {
+    if (!projectId || !filePrompt || !promptTab || filePrompt.busy) return
+    if (filePrompt.action === 'close') {
+      closeTab(projectId, promptTab.path, true)
+    } else {
+      const disk = filePrompt.disk
+      if (!disk) return
+      // setValue also clears this model's undo history, including discarded edits.
+      const uri = runtime?.monaco.Uri.parse(modelPathFor(projectId, promptTab.path))
+      if (uri) runtime?.monaco.editor.getModel(uri)?.setValue(disk.content)
+      patchTab(projectId, promptTab.path, {
+        content: disk.content,
+        savedContent: disk.content,
+        sha256: disk.sha256,
+        size: disk.size,
+        savedAt: null,
+        error: null,
+      })
+    }
+    setFilePrompt(null)
+  }
+
+  const saveAndClose = async () => {
+    if (!projectId || !filePrompt || !promptTab || filePrompt.busy) return
+    setFilePrompt({ ...filePrompt, busy: true })
+    if (await saveTab(projectId, promptTab.path)) {
+      closeTab(projectId, promptTab.path, true)
+    } else {
+      updateProject(projectId, (state) => ({ ...state, activePath: promptTab.path }))
+    }
+    setFilePrompt(null)
+  }
+
   const activeTab = useMemo(() => {
     if (!projectState?.activePath) return null
     return projectState.tabs.find((tab) => tab.path === projectState.activePath) ?? null
@@ -2124,6 +2222,11 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
   const activePreviewSurface = activeTab ? previewSurfaceForPath(activeTab.path) : null
   const activeDelimitedKind = activeTab ? delimitedKindForPath(activeTab.path) : null
   const activeViewKey = activeTab && projectId ? `${projectId}\u0000${activeTab.path}` : ''
+  useEffect(() => {
+    if (activeViewKey) {
+      panelRef.current?.querySelector('.ide-tab.is-active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    }
+  }, [activeViewKey])
   const activeViewMode = resolveViewMode(
     activePreviewSurface,
     activeViewKey ? viewModes[activeViewKey] : undefined,
@@ -2497,6 +2600,10 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return
+      if (event.isComposing || event.defaultPrevented || filePrompt || deleteTarget || helpOpen) return
+      const panel = panelRef.current
+      if (!panel?.getClientRects().length || !(event.target instanceof Node)) return
+      if (!(panel.closest('#hBench') ?? panel).contains(event.target)) return
       const key = event.key.toLowerCase()
       if (key === 's') {
         if (event.shiftKey) {
@@ -2511,13 +2618,16 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
         saveRef.current()
       } else if (key === 'p' && !event.shiftKey) {
         event.preventDefault()
-        searchInputRef.current?.focus()
-        searchInputRef.current?.select()
+        setTreeVisible(true)
+        window.requestAnimationFrame(() => {
+          searchInputRef.current?.focus()
+          searchInputRef.current?.select()
+        })
       }
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [activeTab])
+  }, [activeTab, filePrompt, deleteTarget, helpOpen])
 
   const onEditorMount = useCallback(
     (editor: Parameters<NonNullable<EditorProps['onMount']>>[0], monaco: Monaco) => {
@@ -2582,7 +2692,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
       readOnly: replayReadOnly,
       readOnlyMessage: { value: '历史回放为只读，不能编辑或保存文件。' },
       automaticLayout: true,
-      fontFamily: "'IBM Plex Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace",
+      fontFamily: studioCodeFont(),
       fontSize: 13,
       lineHeight: 20,
       fontLigatures: false,
@@ -2730,12 +2840,17 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
 
   const trimmedQuery = searchQuery.trim()
   const searchActive = trimmedQuery.length > 0
+  const affectedDrafts = deleteTarget
+    ? [...dirtyPaths].filter((path) => deleteTarget.kind === 'directory'
+        ? isUnderPath(path, deleteTarget.path)
+        : path === deleteTarget.path)
+    : []
   let statusText = '未打开文件'
   if (activeTab) {
     if (activeTab.loading) statusText = '正在读取…'
     else if (activeTab.saving) statusText = '正在保存…'
-    else if (activeTab.error?.conflict) statusText = '保存冲突 · 草稿未写入'
-    else if (dirty) statusText = '有未保存更改'
+    else if (activeTab.error?.conflict) statusText = '保存冲突'
+    else if (dirty) statusText = '未保存'
     else if (activeTab.savedAt) statusText = `已保存 ${formatClock(activeTab.savedAt)}`
     else statusText = '已保存'
   }
@@ -2857,6 +2972,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
           language={fileLanguage}
           theme={monacoTheme}
           value={activeTab.content}
+          keepCurrentModel
           onChange={(value) => {
             if (projectId) changeTabContent(projectId, activeTab.path, value ?? '')
           }}
@@ -2965,9 +3081,20 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
     ) : null
 
   return (
-    <div className="mt ide" aria-label="代码编辑器">
+    <div className="mt ide" aria-label="代码编辑器" ref={panelRef}>
       <div className="ide-bar">
         <div className="ide-bar__main">
+          <button
+            type="button"
+            className="icon ide-icon-btn"
+            aria-expanded={treeVisible}
+            aria-controls="ide-files"
+            aria-label={treeVisible ? '收起文件树' : '展开文件树'}
+            title={treeVisible ? '收起文件树' : '展开文件树'}
+            onClick={() => setTreeVisible((visible) => !visible)}
+          >
+            {treeVisible ? <PanelLeftClose size={15} aria-hidden="true" /> : <PanelLeftOpen size={15} aria-hidden="true" />}
+          </button>
           <ProjectSelect
             projects={projects}
             value={projectId}
@@ -3072,7 +3199,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
       </div>
 
       <div className="ide-body">
-        <aside className="ide-sidebar" aria-label="工作树文件">
+        <aside id="ide-files" className="ide-sidebar" aria-label="工作树文件" hidden={!treeVisible}>
           <div className="ide-search">
             <Search size={14} aria-hidden="true" />
             <input
@@ -3081,9 +3208,12 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
               value={searchQuery}
               onChange={(event) => setSearchQuery(event.target.value)}
               onKeyDown={(event: ReactKeyboardEvent<HTMLInputElement>) => {
+                if (event.nativeEvent.isComposing) return
                 if (event.key === 'Escape') {
                   event.preventDefault()
+                  event.stopPropagation()
                   setSearchQuery('')
+                  editorRef.current?.focus()
                   return
                 }
                 if (
@@ -3100,7 +3230,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
                   }
                 }
               }}
-              placeholder="搜索并打开文件…"
+              placeholder="搜索文件…"
               aria-label="搜索并打开文件"
               autoComplete="off"
               spellCheck={false}
@@ -3296,6 +3426,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
                   <button
                     type="button"
                     className="ide-tab__close"
+                    disabled={tab.saving || tab.loading}
                     aria-label={`关闭 ${tab.path}`}
                     title="关闭标签页"
                     onClick={() => projectId && closeTab(projectId, tab.path)}
@@ -3342,7 +3473,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
                 }
                 onDiscard={
                   dirty && projectId && !activeTab.error.conflict
-                    ? () => discardTabChanges(projectId, activeTab.path)
+                    ? () => void reloadTab(projectId, activeTab.path)
                     : undefined
                 }
               />
@@ -3357,8 +3488,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
                 </span>
                 <strong>选择文件开始编辑</strong>
                 <span>
-                  在左侧文件树中选择文本/代码文件，或按 Ctrl+P 搜索文件名。编辑内容只会在点击“保存”或按 Ctrl+S
-                  时写入工作树。
+                  在文件树中打开文件，或按 Ctrl+P 搜索。按 Ctrl+S 保存到工作树。
                 </span>
               </div>
             ) : activeTab.loading ? (
@@ -3455,6 +3585,90 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
         </section>
       </div>
 
+      {filePrompt && promptTab ? (
+        <ModalDialog
+          title={comparePath ? '比较磁盘版本与本地草稿' : '要保存更改吗？'}
+          subtitle={promptTab.path}
+          size={comparePath ? 'wide' : 'narrow'}
+          className="ide-file-dialog"
+          onClose={() => setFilePrompt(null)}
+          busy={filePrompt.busy}
+          footer={
+            <>
+              <button type="button" className="btn" disabled={filePrompt.busy} onClick={() => setFilePrompt(null)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn cf-btn-danger"
+                disabled={filePrompt.busy || Boolean(comparePath && !filePrompt.disk)}
+                onClick={discardChanges}
+              >
+                {filePrompt.action === 'close' ? '放弃并关闭' : '采用磁盘版本'}
+              </button>
+              {!comparePath ? (
+                <button type="button" className="btn primary" disabled={filePrompt.busy} onClick={() => void saveAndClose()}>
+                  {filePrompt.busy ? '保存中…' : '保存并关闭'}
+                </button>
+              ) : null}
+            </>
+          }
+        >
+          {comparePath ? (
+            filePrompt.error ? (
+              <div role="alert">无法读取磁盘版本，已保留草稿。{filePrompt.error}</div>
+            ) : filePrompt.disk ? (
+              <>
+                <div className="ide-compare-head">
+                  <strong>磁盘版本</strong>
+                  <strong>本地草稿</strong>
+                </div>
+                {runtime ? (
+                  <runtime.DiffEditor
+                    original={filePrompt.disk.content}
+                    modified={promptTab.content}
+                    keepCurrentOriginalModel
+                    keepCurrentModifiedModel
+                    onMount={(editor) => {
+                      // Monaco 0.58 requires the diff widget to detach before its models are disposed.
+                      const models = editor.getModel()
+                      editor.onDidDispose(() => {
+                        queueMicrotask(() => {
+                          models?.original.dispose()
+                          models?.modified.dispose()
+                        })
+                      })
+                    }}
+                    language={languageForPath(promptTab.path)}
+                    theme={monacoTheme}
+                    height="min(48vh, 460px)"
+                    options={{
+                      automaticLayout: true,
+                      readOnly: true,
+                      renderSideBySide: true,
+                      useInlineViewWhenSpaceIsLimited: false,
+                      ignoreTrimWhitespace: false,
+                      renderIndicators: true,
+                      scrollBeyondLastLine: false,
+                      minimap: { enabled: false },
+                      wordWrap: 'on',
+                    }}
+                  />
+                ) : (
+                  <div className="ide-compare-head">
+                    <pre>{filePrompt.disk.content}</pre>
+                    <pre>{promptTab.content}</pre>
+                  </div>
+                )}
+                <p>取消可继续编辑本地草稿。{filePrompt.action === 'close' ? '放弃并关闭' : '采用磁盘版本'}会清除草稿和撤销记录。</p>
+              </>
+            ) : <div role="status">正在读取磁盘版本…</div>
+          ) : (
+            <p>放弃并关闭会清除这个文件的未保存更改和撤销记录。</p>
+          )}
+        </ModalDialog>
+      ) : null}
+
       {deleteTarget ? (
         <div
           className="ide-modal-backdrop"
@@ -3493,19 +3707,13 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
             </div>
             <p id="ide-delete-desc" className="ide-modal__text">
               {deleteTarget.kind === 'directory'
-                ? '确认删除这个文件夹？非空文件夹必须显式勾选递归删除；受保护目录、敏感文件与符号链接会被服务端拒绝。'
+                ? '默认只删除空文件夹。勾选下方选项会一并删除其中的全部内容，删除后无法撤销。'
                 : '确认删除这个文件？删除后无法撤销。'}
             </p>
-            {deleteTarget.kind === 'file' &&
-            (projectState?.tabs ?? []).some(
-              (tab) =>
-                tab.path === deleteTarget.path &&
-                !tab.loading &&
-                tab.content !== tab.savedContent,
-            ) ? (
+            {affectedDrafts.length > 0 ? (
               <div className="ide-modal__warn" role="note">
                 <AlertTriangle size={13} aria-hidden="true" />
-                <span>该文件还有未保存的草稿，删除后草稿会一并丢弃。</span>
+                <span>{affectedDrafts.length} 个文件还有未保存的更改，删除后会一并丢弃。{affectedDrafts.join('、')}</span>
               </div>
             ) : null}
             {deleteTarget.kind === 'directory' ? (
@@ -3520,7 +3728,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
                     )
                   }
                 />
-                <span>递归删除文件夹内的全部文件与子目录</span>
+                <span>同时删除全部文件和子文件夹</span>
               </label>
             ) : null}
             {deleteError ? (
@@ -3549,7 +3757,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
                 ) : (
                   <Trash2 size={13} aria-hidden="true" />
                 )}
-                <span>{deleteBusy ? '删除中…' : '确认删除'}</span>
+                <span>{deleteBusy ? '删除中…' : deleteTarget.recursive ? '删除文件夹及全部内容' : '确认删除'}</span>
               </button>
             </div>
           </div>

@@ -193,6 +193,96 @@ try {
   assert.equal(self.session.id, s1.id)
   assert.equal(self.workspaceId, workspace.id)
 
+  // A send response that arrives after switching sessions must stay isolated:
+  // it may not leak into B, and returning to A must show it once as delivered.
+  browser = await launchBrowser(false)
+  const lateContext = await browser.newContext({
+    baseURL: server.baseUrl,
+    viewport: { width: 1400, height: 900 },
+    reducedMotion: 'reduce',
+  })
+  const latePage = await lateContext.newPage()
+  const lateText = 'late-reply-isolation-A'
+  let releaseLateResponse
+  let markLateRequestSeen
+  const lateResponseGate = new Promise((resolve) => {
+    releaseLateResponse = resolve
+  })
+  const lateRequestSeen = new Promise((resolve) => {
+    markLateRequestSeen = resolve
+  })
+  await latePage.route(
+    `**/api/v1/studio/agent-sessions/${encodeURIComponent(s1.id)}/messages`,
+    async (route) => {
+      markLateRequestSeen()
+      const response = await route.fetch()
+      await lateResponseGate
+      await route.fulfill({ response })
+    },
+  )
+  await latePage.goto(`/#/agents/sessions/${encodeURIComponent(s1.id)}`)
+  const lateComposer = latePage.locator('textarea[aria-label="消息内容"]')
+  await lateComposer.waitFor({ state: 'visible', timeout: 15_000 })
+  await latePage.waitForFunction(
+    () => !document.querySelector('textarea[aria-label="消息内容"]')?.disabled,
+  )
+  await lateComposer.fill(lateText)
+  await latePage.locator('.cf-send-btn').click()
+  await Promise.race([
+    lateRequestSeen,
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('timed out waiting for delayed A message')), 10_000),
+    ),
+  ])
+  await latePage.locator('.cf-session-topline').getByRole('button', { name: 'Agents' }).click()
+  const secondSessionCard = latePage
+    .locator('.cf-session-card')
+    .filter({ hasText: '检查幂等逻辑' })
+  await secondSessionCard.waitFor({ state: 'visible', timeout: 15_000 })
+  await secondSessionCard.getByRole('button', { name: '打开' }).click()
+  await latePage.waitForSelector('textarea[aria-label="消息内容"]', { timeout: 15_000 })
+  await latePage.waitForFunction(
+    () => !document.body.textContent?.includes('late-reply-isolation-A'),
+  )
+  releaseLateResponse()
+  await latePage.waitForTimeout(500)
+  const secondTimelineText = await latePage.locator('.cf-timeline').innerText()
+  assert.ok(
+    !secondTimelineText.includes(lateText),
+    'a delayed response from A must never leak into session B',
+  )
+
+  await latePage.locator('.cf-session-topline').getByRole('button', { name: 'Agents' }).click()
+  const firstSessionCard = latePage
+    .locator('.cf-session-card')
+    .filter({ hasText: '修复支付回调' })
+  await firstSessionCard.waitFor({ state: 'visible', timeout: 15_000 })
+  await firstSessionCard.getByRole('button', { name: '打开' }).click()
+  await latePage.waitForSelector('textarea[aria-label="消息内容"]', { timeout: 15_000 })
+  await latePage.waitForFunction(
+    (text) =>
+      Array.from(
+        document.querySelectorAll('.cf-timeline-row--user .cf-bubble-body'),
+      ).filter((node) => node.textContent?.includes(text)).length === 1,
+    lateText,
+    { timeout: 15_000 },
+  )
+  await latePage.waitForTimeout(400)
+  const lateBubble = latePage
+    .locator('.cf-timeline-row--user .cf-bubble-body')
+    .filter({ hasText: lateText })
+  assert.equal(await lateBubble.count(), 1, 'late A message must be merged exactly once')
+  const lateBubbleRowText = await lateBubble
+    .locator('xpath=ancestor::article[1]')
+    .innerText()
+  assert.ok(
+    !lateBubbleRowText.includes('排队中'),
+    `delivered late message must not remain queued: ${lateBubbleRowText}`,
+  )
+  await lateContext.close()
+  await browser.close()
+  browser = undefined
+
   // Stop session 1, then restart backend: recovery marks active rows unknown without replay.
   const stopped = expectOk(
     await api('POST', `/studio/agent-sessions/${s1.id}/actions`, { action: 'stop' }),

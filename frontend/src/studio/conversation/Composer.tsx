@@ -39,6 +39,7 @@ import {
   MessageSquarePlus,
   Paperclip,
   PencilLine,
+  Pin,
   Play,
   Plus,
   Search,
@@ -120,6 +121,7 @@ import {
   type FollowUpQueueApi,
 } from './FollowUpQueue'
 import { GenerationBar, QueueStrip } from './StatusBars'
+import { clearDraftWithUndo } from './draftUndo'
 import { draftLimitNotice, sendMenuState } from './sendActionModel'
 import { promptHistoryEntries, stepPromptHistory, type PromptHistoryCursor } from './promptHistory'
 import {
@@ -141,7 +143,6 @@ import {
   findOpenCodeGoTarget,
   formatBytes,
   formatTokens,
-  hasOtherRealModelTarget,
   isDirectOpenCodeGoTarget,
   isReadOnlyProjection,
   restoredConversationTurn,
@@ -163,6 +164,7 @@ import {
   type PickerGroupIcon,
 } from './modelPicker'
 import { extractGroupMentionIds } from './groupMentions'
+import GroupChatDialog from '../shell/GroupChatDialog'
 
 export interface ComposerProps {
   activeTab: string
@@ -587,11 +589,13 @@ function AttachmentChip({
   readOnly,
   onRemove,
   onPreview,
+  onRetry,
 }: {
   attachment: StudioDraftAttachment
   readOnly: boolean
   onRemove: (id: string) => void
   onPreview: (attachment: StudioDraftAttachment) => void
+  onRetry: (attachment: StudioDraftAttachment) => void
 }) {
   const image = isImageAttachment(attachment)
   const stateLabel = attachmentStateLabel(attachment)
@@ -623,13 +627,25 @@ function AttachmentChip({
       ) : (
         <Paperclip size={12} aria-hidden="true" />
       )}
-      <span className="ellipsis">{attachment.name}</span>
-      {attachment.size != null ? <small>{formatBytes(attachment.size)}</small> : null}
+      <span className="conv-ref-name ellipsis">
+        <bdi dir="ltr">{attachment.name}</bdi>
+      </span>
+      {attachment.size != null && !attachment.error ? <small>{formatBytes(attachment.size)}</small> : null}
       <small className="conv-ref-state">{stateLabel}</small>
       {attachment.error ? (
-        <small className="conv-ref-error" title={attachment.error}>
+        <small className="conv-ref-error" role="alert" title={attachment.error}>
           {attachment.error}
         </small>
+      ) : null}
+      {!readOnly && attachment.state === 'error' && !attachment.needsReselection && attachment.uploadConversationId ? (
+        <button
+          type="button"
+          className="conv-ref-retry"
+          aria-label={`重新上传 ${attachment.name}`}
+          onClick={() => onRetry(attachment)}
+        >
+          重试
+        </button>
       ) : null}
       {!readOnly ? (
         <button
@@ -679,8 +695,10 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
   const storedDraft = useStudio((state) => (state.activeTab ? state.drafts[state.activeTab] ?? null : null))
   const targets = useStudio((state) => state.targets)
   const projects = useStudio((state) => state.projects)
+  const projectFilter = useStudio((state) => state.activeProjectFilter)
   const conversations = useStudio((state) => state.conversations)
   const sending = useStudio((state) => state.sending)
+  const pendingSubmit = useStudio((state) => state.sendingDraft)
   const lastError = useStudio((state) => state.lastError)
   const capabilities = useStudio((state) => state.capabilities)
   const modelCatalog = useModelCatalog()
@@ -688,6 +706,8 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const attachmentTrayRef = useRef<HTMLDivElement>(null)
+  const attachmentCountRef = useRef(0)
   const composeRef = useRef<HTMLDivElement>(null)
   const sendMenuRef = useRef<HTMLDivElement>(null)
   const sendMenuTriggerRef = useRef<HTMLButtonElement>(null)
@@ -784,6 +804,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
   )
   const target = targetResolution.target
   const groupRoom = !isDraft ? projection?.studio?.group ?? null : null
+  const [editingGroup, setEditingGroup] = useState<string | null>(null)
   const groupMentionIds = useMemo(
     () => (groupRoom ? extractGroupMentionIds(draft.body ?? '', groupRoom.members) : []),
     [groupRoom, draft.body],
@@ -793,13 +814,22 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
         .map((profileId) => groupRoom.members.find((member) => member.profileId === profileId))
         .filter((member): member is NonNullable<typeof member> => Boolean(member))
     : []
-  const groupDisabledMentions = groupMentionMembers.filter((member) => !member.enabled)
-  const groupDefaultMember = groupRoom?.members.find((member) => member.enabled) ?? null
+  const groupDisabledMentions = groupMentionMembers.filter((member) => !member.enabled || !member.target)
+  const groupDefaultMember = groupRoom?.members.find((member) => member.enabled && member.target)
+  const groupSendIssue = groupRoom && !groupDefaultMember
+    ? '群聊没有可用成员'
+    : groupDisabledMentions.length
+      ? `请移除不可用的提及：${groupDisabledMentions.map((member) => '@' + member.name).join('、')}`
+      : ''
+  const groupRouteDetail = groupRoom && !groupSendIssue
+    ? `${groupMentionMembers.length
+      ? groupMentionMembers.map((member) => member.name).join(' → ')
+      : groupDefaultMember?.name} · 回复中 @ 可交棒，最多 ${groupRoom.maxHops} 跳`
+    : groupSendIssue
   const groupTargetLabel = groupRoom ? 'Bot 群聊' : ''
   const targetUnavailable = targetResolution.unavailable
   const targetAvailability = targetAvailabilityInfo(target)
   const targetTaskBlocked = isTargetTaskBlocked(target)
-  const draftScopeRecord = storedDraft as (DraftState & { projectScopeKnown?: boolean }) | null
   const conversationTurnRestored = useMemo(() => {
     if (isDraft || storedDraft) return null
     return restoredConversationTurn(projection)
@@ -811,6 +841,11 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
   const taskCapable = isTargetTaskCapable(target)
   const routeTaskBlocked = targetTaskBlocked && effectiveRoute === 'task'
   const attachments = (draft.attachments ?? []) as StudioDraftAttachment[]
+  useLayoutEffect(() => {
+    const tray = attachmentTrayRef.current
+    if (tray && attachments.length > attachmentCountRef.current) tray.scrollTop = tray.scrollHeight
+    attachmentCountRef.current = attachments.length
+  }, [attachments.length])
   const draftProjectIds = conversationTurnRestored?.projectScopeKnown
     ? conversationTurnRestored.projectIds
     : draft.projectIds ?? EMPTY_IDS
@@ -820,8 +855,8 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
   // expanded from full membership.
   const draftScopeKnown = isDraft
     ? true
-    : draftScopeRecord
-      ? draftScopeRecord.projectScopeKnown !== false
+    : storedDraft
+      ? storedDraft.projectScopeKnown !== false
       : Boolean(conversationTurnRestored?.projectScopeKnown)
   const selectedProjects = useMemo(
     () =>
@@ -830,18 +865,21 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
         .filter((project): project is Project => Boolean(project)),
     [projects, draftProjectIds],
   )
+  // Each streamed delta replaces the projection, but keeps its members. An
+  // unchanged scope must not restart file suggestions and skill loading.
+  const conversationMembers = projection?.members
   const existingMemberIds = useMemo(
-    () => new Set((projection?.members ?? []).map((member) => member.projectId)),
-    [projection],
+    () => new Set((conversationMembers ?? []).map((member) => member.projectId)),
+    [conversationMembers],
   )
   const memberProjects = useMemo(
     () =>
-      !isDraft && projection
-        ? projection.members
+      !isDraft && conversationMembers
+        ? conversationMembers
             .map((member) => projects.find((project) => project.id === member.projectId))
             .filter((project): project is Project => Boolean(project))
         : [],
-    [isDraft, projection, projects],
+    [isDraft, conversationMembers, projects],
   )
   const displayProjects = selectedProjects.length
     ? selectedProjects
@@ -909,11 +947,6 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     () => findOpenCodeGoTarget(targets, modelCatalog),
     [targets, modelCatalog],
   )
-  const otherRealModelAvailable = useMemo(
-    () => hasOtherRealModelTarget(targets, modelCatalog),
-    [targets, modelCatalog],
-  )
-  const offerOpenCodeGo = !otherRealModelAvailable && Boolean(openCodeGoTarget)
   const showTargetOnboarding = !readOnly && !target && !targetUnavailable
   const imageSupport = useMemo(
     () =>
@@ -940,12 +973,8 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
       }),
     [attachments, draft.body, effectiveRoute, imageSupport],
   )
-  const attachmentBlockReason =
-    attachments.length > 0 && attachmentSend.hasContent && !attachmentSend.ok
-      ? attachmentSend.reason
-      : hasImageAttachments && !imageSupport.allowed
-        ? imageSupport.reason
-        : ''
+  const showAttachmentBlock = attachmentSend.hasContent && !attachmentSend.ok &&
+    !attachments.some((item) => item.needsReselection || item.state === 'uploading')
   const followUp: FollowUpQueueApi = useFollowUpQueue({
     tabKey: activeTab,
     projection: isDraft ? null : projection,
@@ -969,20 +998,6 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     () => COMMANDS.filter((command) => commandAvailableForTargets(command.name, targets)),
     [targets],
   )
-  const pickerSearchPlaceholder = useMemo(() => {
-    const labels: string[] = []
-    const add = (label: string) => {
-      if (!labels.includes(label)) labels.push(label)
-    }
-    for (const group of pickerGroups) {
-      if (group.kind === 'agent') add('Agent')
-      else if (group.kind === 'bot') add('Bot')
-      else if (group.kind === 'team') add('协作')
-      else if (group.kind === 'engine') add('引擎')
-      else add('模型')
-    }
-    return labels.length ? `搜索${labels.join('、')}` : '搜索模型与对象'
-  }, [pickerGroups])
   const currentTargetKey = target ? targetKeyOf(target) : null
   const targetPickerGroup = useMemo(
     () => pickerGroupForTarget(pickerGroups, currentTargetKey),
@@ -1038,8 +1053,15 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
   )
     ? draft.reasoningEffort
     : 'auto'
-  const projectLabel =
-    displayProjects.map((project) => project.code || project.name).join(' + ') || '添加项目'
+  const filterProject = projectFilter
+    ? projects.find((project) => project.code === projectFilter) ?? null
+    : null
+  const filterInOperation = Boolean(
+    filterProject && displayProjects.some((project) => project.id === filterProject.id),
+  )
+  const suggestedProject = filterProject && !filterInOperation ? filterProject : null
+  const projectLabel = displayProjects.map((project) => project.code || project.name).join(' + ')
+    || '未选择项目'
   const ProjectIcon = displayProjects.length >= 2 ? GitFork : FolderGit2
   const targetName = target
     ? isDirectGoTarget
@@ -1516,16 +1538,14 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
 
   const handleBlur = (event: ReactFocusEvent<HTMLTextAreaElement>) => {
     const next = event.relatedTarget as Node | null
-    if (next && composeRef.current?.contains(next)) return
+    if (next && document.getElementById('conv-suggest-list')?.contains(next)) return
     suppressRef.current = null
     setSuggest(null)
   }
 
   const openProjectMenu = () => {
     setSuggest(null)
-    const storedDraftNow = store.getState().drafts[activeTab] as
-      | (DraftState & { projectScopeKnown?: boolean })
-      | undefined
+    const storedDraftNow = store.getState().drafts[activeTab]
     const latestDraft = storedDraftNow ?? draft
     const currentProjection = store.getState().projections[activeTab] ?? projection
     const restoredNow =
@@ -1564,16 +1584,15 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
 
   const submit = async (submitOptions: { steer?: boolean } = {}) => {
     const studioState = store.getState()
-    const storedLatest = studioState.drafts[activeTab] as
-      | (DraftState & { projectScopeKnown?: boolean })
-      | undefined
+    const storedLatest = studioState.drafts[activeTab]
     const submitProjection = isDraft ? null : studioState.projections[activeTab] ?? projection
     const submitRestored =
       !isDraft && !storedLatest && submitProjection
         ? restoredConversationTurn(submitProjection)
         : null
     const latestBase = storedLatest ?? draft
-    let latest: DraftState & { projectScopeKnown?: boolean } = submitRestored
+    if (studioState.sendingDraft === latestBase) return
+    let latest: DraftState = submitRestored
       ? {
           ...latestBase,
           ...(submitRestored.projectScopeKnown
@@ -1590,6 +1609,10 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     const submitAttachments = (latest.attachments ?? []) as StudioDraftAttachment[]
     if (readOnly) {
       actions.showToast('当前会话只读', readOnlyReason || undefined, 'warn')
+      return
+    }
+    if (groupSendIssue) {
+      textareaRef.current?.focus({ preventScroll: true })
       return
     }
     if (body.length > 40_000) {
@@ -1610,6 +1633,8 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
         } catch {
           // resolveTypedSlashSkills reports the real unsupported/disabled reason.
         }
+        const current = store.getState()
+        if (current.activeTab !== activeTab || current.drafts[activeTab] !== storedLatest || current.sendingDraft === latestBase) return
       }
       const slashResolution = resolveTypedSlashSkills({
         body,
@@ -1729,7 +1754,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
       route: routeForSend,
     })
     if (!attachmentCheck.hasContent) {
-      actions.showToast('还没有内容', '先写下要发送的消息。', 'warn')
+      actions.showToast(attachmentCheck.reason || '还没有内容', undefined, 'warn')
       textareaRef.current?.focus({ preventScroll: true })
       return
     }
@@ -1820,11 +1845,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
       actions.updateDraft(activeTab, { body: '', attachments: [], skillBindings: [] })
       suppressRef.current = null
       setSuggest(null)
-      actions.showToast(
-        '已加入排队跟进',
-        '当前回复完成后自动发送下一条；可在输入框上方编辑、排序或立即发送。',
-        'info',
-      )
+      setAttachmentError('')
       window.requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }))
       return
     }
@@ -1832,69 +1853,17 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     suppressRef.current = null
     setSuggest(null)
     setOpenMenu(null)
+    setAttachmentError('')
     if (submitOptions.steer && activeTaskId) {
-      void actions.send(activeTab, body, {
+      await actions.send(activeTab, body, {
         ...overrides,
         route: 'task',
         timing: 'steer',
         targetAttemptId: activeTaskId,
       })
-      return
+    } else {
+      await actions.send(activeTab, body, Object.keys(overrides).length ? overrides : undefined)
     }
-    void actions.send(
-      activeTab,
-      body,
-      Object.keys(overrides).length ? overrides : undefined,
-    )
-  }
-
-  const clearDraftWithUndo = (removeRange?: { start: number; end: number }) => {
-    const current = store.getState().drafts[activeTab] ?? draft
-    const currentBody = current.body ?? ''
-    let snapshotBody = currentBody
-    if (removeRange) {
-      const value = textareaRef.current?.value ?? currentBody
-      const start = Math.max(0, Math.min(removeRange.start, value.length))
-      const end = Math.max(start, Math.min(removeRange.end, value.length))
-      snapshotBody = value.slice(0, start) + value.slice(end)
-    }
-    const snapshot = {
-      body: snapshotBody,
-      attachments: [...((current.attachments ?? []) as StudioDraftAttachment[])],
-      skillBindings: [...(current.skillBindings ?? [])],
-    }
-    const hasContent =
-      snapshot.body.trim().length > 0 ||
-      snapshot.attachments.length > 0 ||
-      snapshot.skillBindings.length > 0
-    actions.clearDraft(activeTab)
-    setAttachmentError('')
-    if (!hasContent) {
-      window.requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }))
-      return
-    }
-    const attachmentIds = snapshot.attachments.map((attachment) => attachment.id).filter(Boolean)
-    const cleanupTimer = window.setTimeout(() => {
-      for (const id of attachmentIds) forgetDraftAttachment(id)
-    }, 8600)
-    actions.showToast(
-      '已清空草稿',
-      snapshot.attachments.length
-        ? '正文、附件与技能绑定已移除，可撤销恢复。'
-        : '正文与技能绑定已移除，可撤销恢复。',
-      'info',
-      {
-        label: '撤销',
-        onClick: () => {
-          window.clearTimeout(cleanupTimer)
-          if (!store.getState().drafts[activeTab]) return
-          actions.updateDraft(activeTab, snapshot)
-          pendingCaretRef.current = snapshot.body.length
-          setAttachmentError('')
-          window.requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }))
-        },
-      },
-    )
   }
 
   const acceptOption = (option: SuggestOption) => {
@@ -1991,7 +1960,8 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
         break
       }
       case '/clear': {
-        clearDraftWithUndo({ start: suggest.start, end: suggest.end })
+        clearDraftWithUndo(store, activeTab, before + after)
+        setAttachmentError('')
         break
       }
       case '/help': {
@@ -2091,7 +2061,10 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     ) {
       return
     }
-    if (event.key === 'Enter' && Date.now() - compositionEndAtRef.current < 60) return
+    if (event.key === 'Enter' && !event.shiftKey && (event.repeat || Date.now() - compositionEndAtRef.current < 60)) {
+      event.preventDefault()
+      return
+    }
 
     if (suggest) {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -2103,21 +2076,17 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
         }
         return
       }
-      if (
-        event.key === 'Tab' ||
-        (event.key === 'Enter' &&
-          !event.shiftKey &&
-          !event.altKey &&
-          !event.ctrlKey &&
-          !event.metaKey)
-      ) {
+      const plainKey = !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey
+      if (plainKey && (event.key === 'Tab' || event.key === 'Enter')) {
         if (activeOption) {
           event.preventDefault()
           acceptOption(activeOption)
           return
         }
+        if (event.key === 'Enter') event.preventDefault()
+        suppressRef.current = { type: suggest.type, start: suggest.start, query: suggest.query }
         setSuggest(null)
-        if (event.key === 'Tab') return
+        return
       } else if (event.key === 'Escape') {
         event.preventDefault()
         suppressRef.current = { type: suggest.type, start: suggest.start, query: suggest.query }
@@ -2182,7 +2151,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     compositionEndAtRef.current = Date.now()
     window.requestAnimationFrame(() => {
       const el = textareaRef.current
-      if (!el) return
+      if (!el || document.activeElement !== el) return
       syncSuggest(el.value, el.selectionStart ?? el.value.length)
     })
   }
@@ -2212,31 +2181,24 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     })
   }
 
-  const uploadAttachmentsInConversation = async (
+  const uploadAttachmentInConversation = async (
     conversationId: string,
-    list: StudioDraftAttachment[],
+    attachment: StudioDraftAttachment,
   ) => {
     try {
       await uploadDraftAttachments({
         conversationId,
-        attachments: list,
-        onProgress: (next) => {
-          const latestDraftNow = store.getState().drafts[activeTab] as
-            | { attachments?: StudioDraftAttachment[] }
-            | undefined
-          if (!latestDraftNow) return
-          const byId = new Map(next.map((attachment) => [attachment.id, attachment]))
-          const merged = ((latestDraftNow.attachments ?? []) as StudioDraftAttachment[]).map(
-            (attachment) => byId.get(attachment.id) ?? attachment,
-          )
-          actions.updateDraft(activeTab, { attachments: merged })
+        attachments: [attachment],
+        onProgress: ([next]) => {
+          const latest = store.getState().drafts[activeTab]?.attachments
+          if (!next || !latest?.some((item) => item.id === next.id)) return
+          actions.updateDraft(activeTab, {
+            attachments: latest.map((item) => item.id === next.id ? next : item),
+          })
         },
       })
-      setAttachmentError('')
-    } catch (caught) {
-      const message = errorText(caught)
-      setAttachmentError(message)
-      actions.showToast('附件上传失败', message, 'error')
+    } catch {
+      // The uploader already published the failure on this file's chip.
     }
   }
 
@@ -2258,13 +2220,14 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     if (result.acceptedCount > 0) {
       actions.updateDraft(activeTab, { attachments: result.attachments })
       if (!isDraft) {
-        void uploadAttachmentsInConversation(activeTab, result.attachments)
+        for (const attachment of result.attachments.slice(-result.acceptedCount)) {
+          void uploadAttachmentInConversation(activeTab, attachment)
+        }
       }
     }
     if (result.issues.length) {
       const detail = result.issues.map((issue) => `${issue.name}：${issue.reason}`).join('；')
       setAttachmentError(detail)
-      actions.showToast('附件未添加', detail, 'warn')
     } else {
       setAttachmentError('')
     }
@@ -2317,7 +2280,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     const next = (current.attachments ?? []).filter((attachment) => attachment.id !== id)
     forgetDraftAttachment(id)
     actions.updateDraft(activeTab, { attachments: next })
-    if (next.length === 0) setAttachmentError('')
+    setAttachmentError('')
   }
 
   const openPendingImageViewer = useCallback((attachment: StudioDraftAttachment) => {
@@ -2558,6 +2521,42 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     focusTextarea()
   }
 
+  const useFilterAsOperationProject = async () => {
+    if (!suggestedProject || projectBusy || readOnly) return
+    setProjectError(null)
+    if (isDraft) {
+      actions.updateDraft(activeTab, {
+        projectIds: [suggestedProject.id],
+        projectScopeKnown: true,
+      })
+      focusTextarea()
+      return
+    }
+    if (!existingMemberIds.has(suggestedProject.id)) {
+      setProjectBusy(true)
+      try {
+        const result = await store.attachProjectsChecked(
+          [suggestedProject.id],
+          '用户将筛选项目设为当前操作项目',
+          activeTab,
+        )
+        if (!result.ok) {
+          const message = result.message || '加入项目失败，草稿已保留，请重试。'
+          setProjectError(message)
+          actions.showToast('设为操作项目失败', message, 'error')
+          return
+        }
+      } finally {
+        setProjectBusy(false)
+      }
+    }
+    actions.updateDraft(activeTab, {
+      projectIds: [suggestedProject.id],
+      projectScopeKnown: true,
+    })
+    focusTextarea()
+  }
+
   const openProjectTools = () => {
     if (readOnly) return
     actions.setBenchTab('terminal')
@@ -2715,8 +2714,10 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
   const feedbackGuide =
     lastError && targetSource.isOpenCodeGo ? openCodeFailureGuide(lastError) : null
   const activeTaskAttemptId = isDraft ? null : activeAttemptIdOf(projection)
+  const submittingCurrent = pendingSubmit === draft
   const replyQueueMode =
     !isDraft &&
+    !submittingCurrent &&
     effectiveRoute === 'reply' &&
     (Boolean(followUp.activeGenerationId) ||
       sending ||
@@ -2735,18 +2736,20 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
   const contentReady = attachmentSend.hasContent && attachmentSend.ok
   const sendDisabled =
     readOnly ||
+    Boolean(groupSendIssue) ||
+    submittingCurrent ||
     !contentReady ||
     !target ||
     needsProjectAttach ||
     routeTaskBlocked ||
     bodyOverLimit ||
     (sending && !replyQueueMode)
-  const sendTitle = readOnly
+  const sendTitle = groupSendIssue || (readOnly
     ? readOnlyReason || '当前会话只读'
     : bodyOverLimit
       ? '正文超出 40000 字符上限，请精简后再发送'
-      : attachmentBlockReason
-        ? attachmentBlockReason
+      : attachmentSend.reason
+        ? attachmentSend.reason
         : sending && !replyQueueMode
           ? '正在发送…'
           : !target
@@ -2759,16 +2762,17 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
                   ? '输入内容后发送 · Enter'
                   : replyQueueMode
                     ? '加入排队 · Enter'
-                    : '发送 · Enter'
+                    : '发送 · Enter')
   const underHint = [contextualSend.hint || (readOnly ? '当前会话只读' : ''), limitNotice]
     .filter(Boolean)
     .join(' · ')
   const textareaDescribedBy =
     [
       readOnly ? 'conv-readonly-note' : '',
+      groupRoom ? 'conv-group-route' : '',
       projectProblem ? 'conv-project-problem' : '',
       feedback ? 'conv-feedback' : '',
-      attachmentBlockReason ? 'conv-attachment-block' : '',
+      showAttachmentBlock ? 'conv-attachment-block' : '',
       attachmentError ? 'conv-attachment-error' : '',
     ]
       .filter(Boolean)
@@ -2797,8 +2801,10 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
       <FollowUpQueueCard
         queue={followUp.queue}
         sendingNow={followUp.sendingNow}
+        generating={Boolean(followUp.activeGenerationId) || sending}
         readOnly={readOnly}
         onEdit={followUp.edit}
+        onFinishEdit={followUp.finishEdit}
         onRemove={followUp.remove}
         onMove={followUp.move}
         onSendNow={followUp.sendNow}
@@ -2896,118 +2902,6 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
             </button>
           </div>
         </div>
-      ) : !readOnly && targetSource.isDemo ? (
-        <div
-          className="conv-source-banner"
-          data-source="demo"
-          role="status"
-          title={
-            targetSource.taskToolReplyDemo
-              ? targetSource.detail
-              : offerOpenCodeGo && openCodeGoTarget
-                ? `${openCodeGoDisplayName(openCodeGoTarget, modelCatalog)} · ${OPENCODE_GO_SOURCE_LABEL}；仅切换不发送，明确选择后才会发往云端。`
-                : targetSource.detail
-          }
-        >
-          <FlaskConical size={13} aria-hidden="true" />
-          <span className="conv-source-copy">
-            <strong>
-              {targetSource.taskToolReplyDemo
-                ? targetSource.label
-                : offerOpenCodeGo
-                  ? `演示模式 · 可一键选择 ${openCodeGoDisplayName(openCodeGoTarget, modelCatalog)}`
-                  : otherRealModelAvailable
-                    ? '演示模型'
-                    : '演示模式 · 暂无真实可用模型'}
-            </strong>
-            <small>
-              {targetSource.taskToolReplyDemo
-                ? targetSource.detail
-                : offerOpenCodeGo
-                  ? `当前没有其他真实可用模型；消息由本地离线演示回复。可切换到 ${OPENCODE_GO_SOURCE_LABEL}（仅切换目标，不发送；登录由本机 OpenCode 管理，未在此验证，失败时会提示登录/安装）。`
-                  : otherRealModelAvailable
-                    ? '当前显式选择了本地演示对象，回复仅在本机生成，不会发送到外部服务。'
-                    : '当前没有真实可用模型，消息由本地离线演示回复；导入并启用模型后，新空草稿会默认优先使用真实模型。'}
-            </small>
-          </span>
-          {targetSource.taskToolReplyDemo ? (
-            taskCapable ? (
-              <button
-                type="button"
-                className="conv-source-action"
-                onClick={() => selectMode('auto')}
-                title="切换为工程任务路线，才会使用真实引擎执行"
-              >
-                切为工程任务
-              </button>
-            ) : null
-          ) : offerOpenCodeGo ? (
-            <button
-              type="button"
-              className="conv-source-action conv-source-action--opencode"
-              onClick={selectOpenCodeGo}
-              title={`仅切换目标，不发送消息；${OPENCODE_GO_SOURCE_LABEL}，明确选择后发送才会发往云端`}
-            >
-              选择 {openCodeGoDisplayName(openCodeGoTarget, modelCatalog)}
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="conv-source-action"
-              onClick={() => actions.openSettings('providers')}
-            >
-              去供应商设置
-            </button>
-          )}
-        </div>
-      ) : !readOnly && targetSource.isReal && targetSource.isOpenCodeGo ? (
-        <div
-          className="conv-source-banner conv-source-banner--real conv-source-banner--opencode"
-          data-source="opencode-go"
-          role="status"
-          title={targetSource.detail}
-        >
-          <Cloud size={13} aria-hidden="true" />
-          <span className="conv-source-copy">
-            <strong>来源：{OPENCODE_GO_SOURCE_LABEL}</strong>
-            <small>
-              {isDirectGoTarget
-                ? `${openCodeGoDisplayName(target, modelCatalog)} · 已明确选择，发送将发往云端生成；登录由本机 OpenCode 管理（未在此验证）`
-                : `${target?.name ?? ''}${target ? ` ${TARGET_KIND_LABEL[target.kind]}` : ''}${
-                    targetSource.modelName ? ` · 底层模型 ${targetSource.modelName}` : ''
-                  } · 发送将发往云端生成；登录由本机 OpenCode 管理（未在此验证）`}
-            </small>
-          </span>
-        </div>
-      ) : !readOnly && targetSource.isReal ? (
-        <div
-          className="conv-source-banner conv-source-banner--real"
-          data-source="real"
-          role="status"
-          title={targetSource.detail}
-        >
-          <ShieldCheck size={13} aria-hidden="true" />
-          <span className="conv-source-copy">
-            <strong>
-              {target &&
-              (targetSource.isTaskTool ||
-                target.kind === 'team' ||
-                target.kind === 'engine' ||
-                target.kind === 'agent')
-                ? targetSource.label
-                : `来源：${targetSource.provider ?? '真实模型'}`}
-            </strong>
-            <small>
-              {target &&
-              (targetSource.isTaskTool ||
-                target.kind === 'team' ||
-                target.kind === 'engine' ||
-                target.kind === 'agent')
-                ? `${target.name} · ${effectiveRoute === 'task' ? '工程任务路线' : '回复路线'} · ${targetRouteSummary(target)}`
-                : `${targetSource.modelName ? `${targetSource.modelName} · ` : ''}真实模型已启用，新空草稿默认使用`}
-            </small>
-          </span>
-        </div>
       ) : null}
       {readOnly ? (
         <div id="conv-readonly-note" className="conv-readonly" role="status">
@@ -3023,9 +2917,188 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
       {feedback ? (
         <div id="conv-feedback" className="feedback conv-feedback" role="status">
           {feedback}
-          {feedbackGuide ? (
+          {feedbackGuide && !feedback.includes(feedbackGuide) ? (
             <span className="conv-guide"> {feedbackGuide}</span>
           ) : null}
+        </div>
+      ) : null}
+
+      {!readOnly ? (
+        <div className="conv-project-bar">
+          <div className="row conv-project-bar-main">
+            <div
+              className="conv-dd conv-dd--project"
+              ref={(node) => {
+                popRootsRef.current.project = node
+              }}
+            >
+              <button
+                ref={(node) => {
+                  popTriggersRef.current.project = node
+                }}
+                type="button"
+                className="repo-pick conv-repo-pick conv-project-chip"
+                aria-haspopup="dialog"
+                aria-expanded={openMenu === 'project'}
+                aria-label={`操作项目 · ${projectLabel}`}
+                title={`操作项目 · ${projectLabel}`}
+                data-operation-project={projectLabel}
+                onClick={() => toggleMenu('project')}
+              >
+                <ProjectIcon size={14} aria-hidden="true" />
+                <span className="conv-project-label ellipsis">
+                  {displayProjects.length ? projectLabel : '选择项目'}
+                </span>
+                {displayProjects.length ? (
+                  <ChevronDown size={12} aria-hidden="true" />
+                ) : (
+                  <Plus size={13} aria-hidden="true" />
+                )}
+              </button>
+              {openMenu === 'project' ? (
+                <div
+                  className="conv-pop conv-pop--project"
+                  ref={(node) => {
+                    popRootsRef.current.project = node
+                  }}
+                  role="dialog"
+                  aria-label="选择操作项目"
+                  onKeyDown={handlePopKeys}
+                >
+                  <div className="conv-pop-title">操作项目</div>
+                  <div className="conv-pop-scroll">
+                    {projects.length ? (
+                      projects.map((project) => {
+                        const checked = stagedProjectIds.includes(project.id)
+                        const alreadyMember =
+                          !isDraft && Boolean(projection) && existingMemberIds.has(project.id)
+                        return (
+                          <button
+                            key={project.id}
+                            type="button"
+                            role="menuitemcheckbox"
+                            aria-checked={checked}
+                            data-pop-item
+                            data-member={alreadyMember ? 'true' : 'false'}
+                            className="conv-pop-item conv-pop-item--project"
+                            title={`${project.name} · ${project.code}${
+                              project.branch ? ` · ${project.branch}` : ''
+                            }${alreadyMember ? ' · 已在会话' : ''}`}
+                            onClick={() => toggleProject(project.id)}
+                          >
+                            <span className="conv-pop-check" aria-hidden="true">
+                              {checked ? <Check size={12} /> : null}
+                            </span>
+                            <span className="conv-pop-item-text">
+                              <span className="ellipsis conv-pop-item-name">
+                                {project.name} · {project.code}
+                                {alreadyMember ? (
+                                  <em className="conv-project-member-tag">已在会话</em>
+                                ) : null}
+                              </span>
+                              {project.branch ? <small>{project.branch}</small> : null}
+                            </span>
+                          </button>
+                        )
+                      })
+                    ) : (
+                      <p className="conv-pop-empty">
+                        还没有登记项目。无项目也可以直接问答；工程任务需要先登记并选择项目。
+                      </p>
+                    )}
+                  </div>
+                  <p className="conv-project-note">
+                    {isDraft
+                      ? stagedProjectIds.length
+                        ? `新建会话：将把 ${pendingProjectAddCodes || '所选项目'} 随首条消息加入会话。`
+                        : '新建会话：无项目也可以直接问答；工程任务需要先选择项目。'
+                      : pendingProjectAddIds.length
+                        ? `将把 ${pendingProjectAddCodes || '所选项目'} 加入当前会话（已在会话的成员不会重复加入）；加入后刷新会话版本，再允许发送。`
+                        : stagedProjectIds.length
+                          ? '所选项目已在会话中，不会重复加入；应用仅更新本轮项目范围。'
+                          : '已有会话成员不会被移除；请选择要用于本轮的项目。'}
+                  </p>
+                  {projectError ? (
+                    <div className="conv-project-error" role="alert">
+                      {projectError} 草稿内容已保留，可重试。
+                    </div>
+                  ) : null}
+                  <div className="conv-pop-footer conv-repo-foot">
+                    <div className="row conv-repo-batch">
+                      <button
+                        type="button"
+                        data-pop-item
+                        disabled={!projects.length || projectBusy}
+                        onClick={selectAllProjects}
+                      >
+                        全选
+                      </button>
+                      <button
+                        type="button"
+                        data-pop-item
+                        disabled={!stagedProjectIds.length || projectBusy}
+                        onClick={clearProjects}
+                      >
+                        无项目
+                      </button>
+                    </div>
+                    <div className="row conv-repo-actions">
+                      <button
+                        type="button"
+                        className="btn conv-repo-cancel"
+                        data-pop-item
+                        disabled={projectBusy}
+                        onClick={() => closeMenu(true)}
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        className="btn primary conv-repo-apply"
+                        data-pop-item
+                        disabled={projectBusy}
+                        onClick={() => void applyProjectScope()}
+                      >
+                        {projectBusy ? '正在加入会话…' : '应用操作项目'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+
+            {suggestedProject ? (
+              <button
+                type="button"
+                className="repo-pick conv-use-filter"
+                title={`把 ${suggestedProject.name || suggestedProject.code} 设为当前操作项目；会话筛选保持不变`}
+                aria-label={`将筛选项目 ${suggestedProject.code} 设为操作项目`}
+                onClick={() => void useFilterAsOperationProject()}
+              >
+                <Pin size={14} aria-hidden="true" />
+                <span className="conv-use-filter-label">设为操作项目</span>
+              </button>
+            ) : null}
+          </div>
+
+          <div className="row conv-project-bar-actions">
+            {!isDraft ? (
+              <div className="row conv-under-hint">
+                <small className={bodyOverLimit ? 'conv-hint-warn' : undefined}>{underHint}</small>
+              </div>
+            ) : null}
+            {!isDraft ? (
+              <button
+                type="button"
+                className="project-trigger conv-project-trigger"
+                title="打开工作台终端"
+                aria-label="打开终端"
+                onClick={openProjectTools}
+              >
+                <Terminal size={15} aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
         </div>
       ) : null}
 
@@ -3084,7 +3157,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
                     </Fragment>
                   )
                 })
-              ) : (
+              ) : (suggest.type === 'slash' ? skillsLoading : referenceLoading) ? null : (
                 <p className="conv-suggest-empty">
                   {suggest.type === 'slash'
                     ? `没有匹配 “/${suggest.query}” 的命令或已启用技能`
@@ -3092,7 +3165,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
                 </p>
               )}
               {suggest.type === 'slash' && skillsLoading ? (
-                <div className="conv-suggest-group conv-suggest-note">正在加载真实技能库…</div>
+                <div className="conv-suggest-group conv-suggest-note">正在加载技能库…</div>
               ) : null}
               {suggest.type === 'slash' && skillsError ? (
                 <div className="conv-suggest-group conv-suggest-note conv-suggest-note--warn">
@@ -3109,13 +3182,13 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
               ) : null}
               {suggest.type === 'mention' && suggestQuery.trim() && referenceProjects.length === 0 ? (
                 <div className="conv-suggest-group conv-suggest-note">
-                  先在项目范围选择项目后可搜索真实文件/目录
+                  选择项目后可搜索文件和目录
                 </div>
               ) : null}
             </div>
             <div className="conv-suggest-foot" aria-hidden="true">
-              <span>↑↓ 选择</span>
-              <span>Enter / Tab 确认</span>
+              {activeOption ? <span>↑↓ 选择</span> : null}
+              {activeOption ? <span>Enter / Tab 确认</span> : null}
               <span>Esc 关闭</span>
             </div>
           </div>
@@ -3155,11 +3228,11 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
               ))}
               <code>@</code>
               <span>
-                <b>引用</b> · 提及项目（同时加入本条范围）、对象、最近会话；输入内容后真实搜索会话项目文件/目录，插入 @PROJECT/path
+                <b>引用</b> · 提及项目、对象或最近会话，输入文件名可搜索项目内的文件和目录
               </span>
               <code>Ctrl/⌘ Enter</code>
               <span>
-                <b>插话</b> · 仅工程任务进行中且草稿路线为工程任务时，以 timing=steer + 当前活动 attempt id 发送；无活动任务或普通回复会明确提示不支持且不发送
+                <b>插话</b> · 选择工程任务路线后，可向正在执行的任务补充指令
               </span>
               <code>↑ / ↓</code>
               <span>
@@ -3212,7 +3285,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
           </div>
         ) : null}
         {attachments.length ? (
-          <div className="refs conv-refs" aria-label="草稿附件">
+          <div ref={attachmentTrayRef} className="refs conv-refs" aria-label="草稿附件">
             {attachments.map((attachment) => (
               <AttachmentChip
                 key={attachment.id}
@@ -3220,6 +3293,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
                 readOnly={readOnly}
                 onRemove={removeAttachment}
                 onPreview={openPendingImageViewer}
+                onRetry={(item) => void uploadAttachmentInConversation(item.uploadConversationId ?? activeTab, item)}
               />
             ))}
           </div>
@@ -3233,40 +3307,44 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
             )}
           </div>
         ) : null}
-        {attachmentBlockReason ? (
+        {showAttachmentBlock ? (
           <div id="conv-attachment-block" className="conv-attach-note conv-attach-error" role="alert">
-            {attachmentBlockReason}
+            {attachmentSend.reason}
           </div>
         ) : null}
         {attachmentError ? (
           <div id="conv-attachment-error" className="conv-attach-note conv-attach-error" role="alert">
-            {attachmentError}
+            <span>{attachmentError}</span>
+            <button type="button" className="conv-ref-x" aria-label="关闭附件提示" onClick={() => setAttachmentError('')}>
+              <X size={13} aria-hidden="true" />
+            </button>
           </div>
         ) : null}
         {groupRoom ? (
           <div className="conv-group-bar" role="group" aria-label="Bot 群聊成员与 @ 提及">
-            <div className="conv-group-bar-head">
-              <strong>Bot 群聊</strong>
-              <small
-                className={
-                  groupDisabledMentions.length > 0 ? 'conv-group-route warn' : 'conv-group-route'
-                }
-                data-group-route={
-                  groupMentionMembers.length ? 'mentioned' : groupDefaultMember ? 'default' : 'empty'
-                }
-              >
-                {groupDisabledMentions.length > 0
-                  ? `已提及停用成员：${groupDisabledMentions.map((member) => member.name).join('、')}，发送前请移除`
-                  : groupMentionMembers.length > 0
-                    ? `将按顺序回应：${groupMentionMembers.map((member) => member.name).join(' → ')}`
-                    : groupDefaultMember
-                      ? `未 @ 时由 ${groupDefaultMember.name} 默认回应`
-                      : '群聊中没有可用的 Bot 成员'}
-                {' · '}回复中的 @ 自动交棒（最多 {groupRoom.maxHops} 跳）
-              </small>
-            </div>
+            <span
+              id="conv-group-route"
+              className={groupSendIssue ? 'conv-group-route warn' : 'conv-group-route'}
+              data-group-route={!groupDefaultMember ? 'empty' : groupMentionMembers.length ? 'mentioned' : 'default'}
+              title={groupRouteDetail}
+              role="status"
+              tabIndex={0}
+            >
+              {groupSendIssue || (groupMentionMembers.length
+                ? `回复给 ${groupMentionMembers.length} 人`
+                : '默认回应')}
+            </span>
+            {!readOnly && groupSendIssue ? (
+              <div className="conv-group-recovery">
+                {!groupDefaultMember ? (
+                  <button type="button" onClick={() => setEditingGroup(activeTab)}>添加可用成员</button>
+                ) : null}
+                <button type="button" onClick={() => actions.openSettings('bots')}>启用成员</button>
+              </div>
+            ) : null}
             <div className="conv-group-members">
               {groupRoom.members.map((member) => {
+                const available = member.enabled && Boolean(member.target)
                 const mentioned = groupMentionIds.includes(member.profileId)
                 const isDefault =
                   !groupMentionMembers.length && member.profileId === groupDefaultMember?.profileId
@@ -3276,22 +3354,22 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
                     type="button"
                     className="conv-group-member"
                     data-group-mention={member.profileId}
-                    data-enabled={member.enabled ? 'true' : 'false'}
+                    data-enabled={available ? 'true' : 'false'}
                     data-mentioned={mentioned ? 'true' : undefined}
                     data-default-responder={isDefault ? 'true' : undefined}
-                    disabled={readOnly || !member.enabled}
-                    aria-label={`@${member.name}${isDefault ? '，未提及时默认回应' : ''}`}
+                    disabled={readOnly || !available}
+                    aria-label={`@${member.name}${mentioned ? '，已提及' : isDefault ? '，未提及时默认回应' : ''}`}
                     title={
-                      member.enabled
+                      available
                         ? `@${member.name}${member.bio ? ` · ${member.bio}` : ''}`
                         : `${member.name} 已停用或不可用`
                     }
                     onClick={() =>
-                      insertGroupMention(member.profileId, member.name, member.enabled)
+                      insertGroupMention(member.profileId, member.name, available)
                     }
                   >
-                    @{member.name}
-                    {isDefault ? <span className="conv-group-default">默认</span> : null}
+                    {mentioned || isDefault ? <Check size={13} aria-hidden="true" /> : null}
+                    <span className="ellipsis">@{member.name}</span>
                   </button>
                 )
               })}
@@ -3316,11 +3394,13 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
           placeholder={
             readOnly
               ? readOnlyReason || '当前会话只读'
-              : groupRoom
-                ? '给群聊发消息，输入 @ 提及成员…'
-                : target
-                  ? '输入消息，/ 使用命令，@ 引用上下文…'
-                  : '连接模型后开始输入消息…'
+              : attachmentSend.hasTextAttachments && !attachmentSend.hasContent
+                ? '写一句你希望我如何处理附件…'
+                : groupRoom
+                  ? '给群聊发消息，输入 @ 提及成员…'
+                  : target
+                    ? '输入消息，/ 使用命令，@ 引用上下文…'
+                    : '连接模型后开始输入消息…'
           }
           aria-label="写消息"
           aria-describedby={textareaDescribedBy}
@@ -3373,7 +3453,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
                   return <PermissionIcon size={14} aria-hidden="true" />
                 })()}
                 <span className="conv-perm-chip-label conv-perm-full ellipsis">
-                  {permissionMeta.label}
+                  {permissionMeta.warning ? '工具自动批准' : permissionMeta.label}
                 </span>
                 <span className="conv-perm-chip-label conv-perm-short ellipsis">
                   {permissionMeta.shortLabel}
@@ -3529,7 +3609,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
             type="button"
             className="icon"
             disabled={readOnly}
-            title="添加附件（发送时上传到本地 Relay）"
+            title={isDraft ? '添加附件，发送时上传到本地 Relay' : '添加附件并上传到本地 Relay'}
             aria-label="添加附件"
             onClick={() => fileInputRef.current?.click()}
           >
@@ -3571,10 +3651,10 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
               disabled={readOnly}
               aria-haspopup="dialog"
               aria-expanded={openMenu === 'target'}
-              aria-label={`发给 ${targetName}，切换对象`}
+              aria-label={`发给 ${targetName}${target ? `（${targetSource.shortLabel}）` : ''}，切换对象`}
               title={
-                targetSource.isOpenCodeGo
-                  ? `${OPENCODE_GO_SOURCE_LABEL} · 发给 ${targetName} · 切换对象`
+                target
+                  ? `${targetSource.label} · 发给 ${targetName} · 切换对象`
                   : `发给 ${targetName} · 切换对象`
               }
               onClick={() => toggleMenu('target')}
@@ -3597,9 +3677,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
                   }
                   title={targetSource.label}
                 >
-                  {targetSource.isDemo
-                    ? '演示'
-                    : targetSource.provider ?? targetSource.shortLabel}
+                  {targetSource.shortLabel}
                 </small>
               ) : null}
               {target && target.kind !== 'model' && target.harness ? (
@@ -3636,14 +3714,15 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
                           tabIndex={group.id === effectiveActiveGroupId ? 0 : -1}
                           aria-selected={group.id === effectiveActiveGroupId}
                           aria-label={group.label}
-                          title={`${group.label} · ${group.typeLabel}`}
+                          title={group.label === group.typeLabel ? group.label : `${group.label} · ${group.typeLabel}`}
                           className="conv-picker-tab"
                           data-picker-group={group.id}
                           data-kind={group.kind}
                           data-match={recipientQuery.trim() && matched ? 'true' : undefined}
                           onClick={() => switchPickerGroup(group.id, true)}
                         >
-                          <GroupIcon size={18} aria-hidden="true" />
+                          <GroupIcon size={16} aria-hidden="true" />
+                          <span className="ellipsis">{group.label}</span>
                           {recipientQuery.trim() && matched ? (
                             <span className="conv-picker-tab-match" aria-hidden="true" />
                           ) : null}
@@ -3672,7 +3751,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
                           }
                         }}
                         onKeyDown={handleRecipientSearchKey}
-                        placeholder={pickerSearchPlaceholder}
+                        placeholder="搜索模型、引擎或成员"
                         aria-label="搜索对象"
                         autoComplete="off"
                         role="combobox"
@@ -3999,167 +4078,9 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
         ) : null}
 
       </div>
-      <div className="conv-context-row between">
-        <div className="row conv-context-main">
-          <div
-            className="conv-dd conv-dd--project"
-            ref={(node) => {
-              popRootsRef.current.project = node
-            }}
-          >
-            <button
-              ref={(node) => {
-                popTriggersRef.current.project = node
-              }}
-              type="button"
-              className="repo-pick conv-repo-pick"
-              disabled={readOnly}
-              aria-haspopup="dialog"
-              aria-expanded={openMenu === 'project'}
-              aria-label={`项目范围 · ${projectLabel}`}
-              title={`项目范围 · ${projectLabel}`}
-              onClick={() => toggleMenu('project')}
-            >
-              {displayProjects.length ? (
-                <ProjectIcon size={15} aria-hidden="true" />
-              ) : (
-                <FolderGit2 size={15} aria-hidden="true" />
-              )}
-              <span className="ellipsis">{projectLabel}</span>
-              {displayProjects.length ? (
-                <ChevronDown size={11} aria-hidden="true" />
-              ) : (
-                <Plus size={14} aria-hidden="true" />
-              )}
-            </button>
-            {openMenu === 'project' ? (
-              <div
-                className="conv-pop conv-pop--project"
-                ref={(node) => {
-                  popRootsRef.current.project = node
-                }}
-                role="dialog"
-                aria-label="项目范围"
-                onKeyDown={handlePopKeys}
-              >
-                <div className="conv-pop-title">项目范围</div>
-                <div className="conv-pop-scroll">
-                  {projects.length ? (
-                    projects.map((project) => {
-                      const checked = stagedProjectIds.includes(project.id)
-                      const alreadyMember = !isDraft && Boolean(projection) && existingMemberIds.has(project.id)
-                      return (
-                        <button
-                          key={project.id}
-                          type="button"
-                          role="menuitemcheckbox"
-                          aria-checked={checked}
-                          data-pop-item
-                          data-member={alreadyMember ? 'true' : 'false'}
-                          className="conv-pop-item conv-pop-item--project"
-                          title={`${project.name} · ${project.code}${
-                            project.branch ? ` · ${project.branch}` : ''
-                          }${alreadyMember ? ' · 已在会话' : ''}`}
-                          onClick={() => toggleProject(project.id)}
-                        >
-                          <span className="conv-pop-check" aria-hidden="true">
-                            {checked ? <Check size={12} /> : null}
-                          </span>
-                          <span className="conv-pop-item-text">
-                            <span className="ellipsis conv-pop-item-name">
-                              {project.name} · {project.code}
-                              {alreadyMember ? (
-                                <em className="conv-project-member-tag">已在会话</em>
-                              ) : null}
-                            </span>
-                            {project.branch ? <small>{project.branch}</small> : null}
-                          </span>
-                        </button>
-                      )
-                    })
-                  ) : (
-                    <p className="conv-pop-empty">
-                      还没有登记项目。无项目也可以直接问答；工程任务需要先登记并选择项目。
-                    </p>
-                  )}
-                </div>
-                <p className="conv-project-note">
-                  {isDraft
-                    ? stagedProjectIds.length
-                      ? `新建会话：将把 ${pendingProjectAddCodes || '所选项目'} 随首条消息加入会话。`
-                      : '新建会话：无项目也可以直接问答；工程任务需要先选择项目。'
-                    : pendingProjectAddIds.length
-                      ? `将把 ${pendingProjectAddCodes || '所选项目'} 加入当前会话（已在会话的成员不会重复加入）；加入后刷新会话版本，再允许发送。`
-                      : stagedProjectIds.length
-                        ? '所选项目已在会话中，不会重复加入；应用仅更新本轮项目范围。'
-                        : '已有会话成员不会被移除；请选择要用于本轮的项目。'}
-                </p>
-                {projectError ? (
-                  <div className="conv-project-error" role="alert">
-                    {projectError} 草稿内容已保留，可重试。
-                  </div>
-                ) : null}
-                <div className="conv-pop-footer conv-repo-foot">
-                  <div className="row conv-repo-batch">
-                    <button
-                      type="button"
-                      data-pop-item
-                      disabled={!projects.length || projectBusy}
-                      onClick={selectAllProjects}
-                    >
-                      全选
-                    </button>
-                    <button
-                      type="button"
-                      data-pop-item
-                      disabled={!stagedProjectIds.length || projectBusy}
-                      onClick={clearProjects}
-                    >
-                      无项目
-                    </button>
-                  </div>
-                  <div className="row conv-repo-actions">
-                    <button
-                      type="button"
-                      className="btn conv-repo-cancel"
-                      data-pop-item
-                      disabled={projectBusy}
-                      onClick={() => closeMenu(true)}
-                    >
-                      取消
-                    </button>
-                    <button
-                      type="button"
-                      className="btn primary conv-repo-apply"
-                      data-pop-item
-                      disabled={projectBusy}
-                      onClick={() => void applyProjectScope()}
-                    >
-                      {projectBusy ? '正在加入会话…' : '应用范围'}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ) : null}
-          </div>
-
-          <button
-            type="button"
-            className="project-trigger conv-project-trigger"
-            disabled={readOnly}
-            title="操作项目 · 打开工作台终端"
-            aria-label="操作项目"
-            onClick={openProjectTools}
-          >
-            <Terminal size={15} aria-hidden="true" />
-            <span>操作项目</span>
-          </button>
-
-        </div>
-        <div className="row conv-under-hint">
-          <small className={bodyOverLimit ? 'conv-hint-warn' : undefined}>{underHint}</small>
-        </div>
-      </div>
+      {editingGroup === activeTab && groupRoom ? (
+        <GroupChatDialog roomId={editingGroup} onClose={() => setEditingGroup(null)} />
+      ) : null}
       {imageViewer ? (
         <ImageViewerDialog
           source={imageViewer}

@@ -730,7 +730,10 @@ export function filterTasks(
 
 export function buildTaskBoard(tasks: CollabTask[]): TaskBoardColumn[] {
   const sorted = sortTasks(tasks)
-  return TASK_BOARD_COLUMNS.map((column) => {
+  const columns = sorted.some((task) => task.state === 'canceled')
+    ? [...TASK_BOARD_COLUMNS, { state: 'canceled', label: '已取消' }]
+    : TASK_BOARD_COLUMNS
+  return columns.map((column) => {
     const columnTasks = sorted.filter((task) => task.state === column.state)
     return {
       state: column.state,
@@ -857,6 +860,10 @@ export function isMessageUnread(message: CollabMessage): boolean {
   if (message.fromKind === 'operator') return false
   if (message.readAt) return false
   return message.state === 'delivered' || message.state === 'queued'
+}
+
+export function countUnreadMessages(messages: CollabMessage[]): number {
+  return messages.filter(isMessageUnread).length
 }
 
 export function filterMessages(
@@ -1047,7 +1054,10 @@ export interface CollabRunCounts {
   unread: number
 }
 
-export function computeRunCounts(detail: CollabRunDetail): CollabRunCounts {
+export function computeRunCounts(
+  detail: CollabRunDetail,
+  messages?: CollabMessage[],
+): CollabRunCounts {
   const taskStats = computeTaskStats(detail.tasks)
   return {
     participantTotal: detail.participants.length,
@@ -1058,7 +1068,7 @@ export function computeRunCounts(detail: CollabRunDetail): CollabRunCounts {
     blockedTasks: taskStats.blocked,
     activeDispatches: activeDispatches(detail.dispatches).length,
     openGates: detail.openGates.length,
-    unread: detail.unreadCount,
+    unread: messages ? countUnreadMessages(messages) : detail.unreadCount,
   }
 }
 

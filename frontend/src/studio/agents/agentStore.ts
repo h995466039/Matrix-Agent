@@ -21,9 +21,11 @@ import {
   type CreateAgentSessionInput,
 } from './agentApi'
 import {
+  buildAgentSessionsQuery,
   DEFAULT_AGENT_SESSION_FILTERS,
   mergeMessageLists,
   messagesFromEvents,
+  reconcileAgentMessageState,
   normalizeAgentRuntimeList,
   normalizeAgentSession,
   type AgentEvent,
@@ -49,6 +51,9 @@ export interface AgentStoreState {
   sessionsLoading: boolean
   sessionsLoaded: boolean
   sessionsError: string | null
+  sessionsRefreshedAt: string | null
+  sessionsLoadingMore: boolean
+  sessionsLoadMoreError: string | null
   sessionFilters: AgentSessionFilters
   activeSessionId: string | null
   activeSession: AgentSession | null
@@ -75,6 +80,9 @@ const initialState: AgentStoreState = {
   sessionsLoading: false,
   sessionsLoaded: false,
   sessionsError: null,
+  sessionsRefreshedAt: null,
+  sessionsLoadingMore: false,
+  sessionsLoadMoreError: null,
   sessionFilters: { ...DEFAULT_AGENT_SESSION_FILTERS },
   activeSessionId: null,
   activeSession: null,
@@ -90,12 +98,27 @@ const initialState: AgentStoreState = {
 
 type Listener = () => void
 
+function mergeSessionLists(first: AgentSession[], second: AgentSession[]): AgentSession[] {
+  const seen = new Set<string>()
+  const merged: AgentSession[] = []
+  for (const session of [...first, ...second]) {
+    if (seen.has(session.id)) continue
+    seen.add(session.id)
+    merged.push(session)
+  }
+  return merged
+}
+
 export class AgentStore {
   private state: AgentStoreState = { ...initialState }
   private listeners = new Set<Listener>()
   private refreshTimer: ReturnType<typeof setTimeout> | null = null
   private refreshingSessionId: string | null = null
   private eventsEpoch = 0
+  private pendingSendCounts = new Map<string, number>()
+  private lateMessagesBySession = new Map<string, AgentMessage[]>()
+  private sessionsEpoch = 0
+  private sessionsListQueryKey = ''
 
   getState = (): AgentStoreState => this.state
 
@@ -109,6 +132,15 @@ export class AgentStore {
   private set(patch: Partial<AgentStoreState>): void {
     this.state = { ...this.state, ...patch }
     for (const listener of this.listeners) listener()
+  }
+
+  private isSendingFor(sessionId: string | null | undefined): boolean {
+    return Boolean(sessionId && (this.pendingSendCounts.get(sessionId) ?? 0) > 0)
+  }
+
+  private rememberLateMessage(sessionId: string, message: AgentMessage): void {
+    const existing = this.lateMessagesBySession.get(sessionId) ?? []
+    this.lateMessagesBySession.set(sessionId, mergeMessageLists(existing, [message]))
   }
 
   /* ------------------------------- Catalog -------------------------------- */
@@ -178,34 +210,101 @@ export class AgentStore {
 
   async loadSessions(
     filters?: Partial<AgentSessionFilters>,
-    options: { quiet?: boolean } = {},
+    options: { quiet?: boolean; preservePages?: boolean } = {},
   ): Promise<AgentSession[]> {
+    if (options.quiet && (this.state.sessionsLoading || this.state.sessionsLoadingMore)) {
+      return this.state.sessions
+    }
     const merged: AgentSessionFilters = {
       ...this.state.sessionFilters,
       ...filters,
     }
+    const queryKey = buildAgentSessionsQuery(merged, 0)
+    const listMatchesQuery = this.sessionsListQueryKey === queryKey
+    const preservePages = Boolean(
+      (options.preservePages ?? options.quiet) &&
+        listMatchesQuery &&
+        this.state.sessionsLoaded &&
+        this.state.sessions.length > 0,
+    )
+    const epoch = ++this.sessionsEpoch
     if (options.quiet) {
-      this.set({ sessionFilters: merged })
+      this.set({
+        sessionFilters: merged,
+        ...(listMatchesQuery
+          ? {}
+          : {
+              sessionsNextCursor: null,
+              sessionsLoadingMore: false,
+              sessionsLoadMoreError: null,
+            }),
+      })
     } else {
-      this.set({ sessionFilters: merged, sessionsLoading: true, sessionsError: null })
+      this.set({
+        sessionFilters: merged,
+        sessionsLoading: true,
+        sessionsError: null,
+        sessionsLoadingMore: false,
+        sessionsLoadMoreError: null,
+        ...(listMatchesQuery ? {} : { sessionsNextCursor: null }),
+      })
     }
     try {
       const result = await listAgentSessions(merged, 80)
+      if (epoch !== this.sessionsEpoch) return this.state.sessions
+      const sessions = preservePages
+        ? mergeSessionLists(result.items, this.state.sessions)
+        : result.items
+      this.sessionsListQueryKey = queryKey
       this.set({
-        sessions: result.items,
-        sessionsNextCursor: result.nextCursor,
+        sessions,
+        sessionsNextCursor: preservePages ? this.state.sessionsNextCursor : result.nextCursor,
         sessionsLoading: false,
         sessionsLoaded: true,
         sessionsError: null,
+        sessionsRefreshedAt: new Date().toISOString(),
+        sessionsLoadingMore: false,
+        sessionsLoadMoreError: null,
       })
       return result.items
     } catch (error) {
+      if (epoch !== this.sessionsEpoch) return this.state.sessions
       this.set({
         sessionsLoading: false,
-        sessionsLoaded: true,
         sessionsError: studioErrorText(error),
       })
       return this.state.sessions
+    }
+  }
+
+  async loadMoreSessions(): Promise<AgentSession[]> {
+    const cursor = this.state.sessionsNextCursor
+    if (!cursor || this.state.sessionsLoading || this.state.sessionsLoadingMore) return []
+    const filters = { ...this.state.sessionFilters }
+    if (this.sessionsListQueryKey !== buildAgentSessionsQuery(filters, 0)) return []
+    const epoch = ++this.sessionsEpoch
+    this.set({ sessionsLoadingMore: true, sessionsLoadMoreError: null })
+    try {
+      const result = await listAgentSessions(filters, 80, cursor)
+      if (epoch !== this.sessionsEpoch) return []
+      const existingIds = new Set(this.state.sessions.map((session) => session.id))
+      const appended = result.items.filter((session) => !existingIds.has(session.id))
+      this.set({
+        sessions: [...this.state.sessions, ...appended],
+        sessionsNextCursor: result.nextCursor === cursor ? null : result.nextCursor,
+        sessionsLoadingMore: false,
+        sessionsLoaded: true,
+        sessionsRefreshedAt: new Date().toISOString(),
+        sessionsLoadMoreError: null,
+      })
+      return appended
+    } catch (error) {
+      if (epoch !== this.sessionsEpoch) return []
+      this.set({
+        sessionsLoadingMore: false,
+        sessionsLoadMoreError: studioErrorText(error),
+      })
+      return []
     }
   }
 
@@ -220,6 +319,8 @@ export class AgentStore {
     this.set({
       sessions: [session, ...existing],
       sessionsLoaded: true,
+      sessionsRefreshedAt: new Date().toISOString(),
+      sessionsLoadMoreError: null,
       activeSessionId: session.id,
       activeSession: session,
       activeLoading: false,
@@ -228,6 +329,7 @@ export class AgentStore {
       eventsNextAfter: 0,
       eventsHasMore: false,
       messages: [],
+      sending: this.isSendingFor(session.id),
     })
     return session
   }
@@ -262,6 +364,7 @@ export class AgentStore {
     this.eventsEpoch += 1
     this.refreshingSessionId = null
     const cached = this.state.sessions.find((item) => item.id === sessionId) ?? null
+    const lateMessages = this.lateMessagesBySession.get(sessionId) ?? []
     this.set({
       activeSessionId: sessionId,
       activeSession: cached,
@@ -270,8 +373,8 @@ export class AgentStore {
       events: [],
       eventsNextAfter: 0,
       eventsHasMore: false,
-      messages: [],
-      sending: false,
+      messages: lateMessages,
+      sending: this.isSendingFor(sessionId),
       actionBusy: null,
     })
     await this.loadActive(sessionId)
@@ -308,6 +411,7 @@ export class AgentStore {
       ])
       if (this.state.activeSessionId !== sessionId || epoch !== this.eventsEpoch) return
       const derived = messagesFromEvents(eventsResult.events, sessionId)
+      const lateMessages = this.lateMessagesBySession.get(sessionId) ?? []
       this.set({
         activeSession: session,
         activeLoading: false,
@@ -315,7 +419,7 @@ export class AgentStore {
         events: eventsResult.events,
         eventsNextAfter: eventsResult.nextAfter,
         eventsHasMore: eventsResult.hasMore,
-        messages: mergeMessageLists(this.state.messages, derived),
+        messages: mergeMessageLists(mergeMessageLists(lateMessages, this.state.messages), derived),
         sessions: this.replaceSessionInList(session),
       })
     } catch (error) {
@@ -403,9 +507,26 @@ export class AgentStore {
       // Message events carry the *message* state (queued/delivered/failed),
       // never the session state. Patch only the matching message row.
       const messageId = nullableStr(payload.messageId ?? payload.message_id)
-      if (messageId && rawState && this.state.messages.some((message) => message.id === messageId)) {
+      const clientRequestId = nullableStr(
+        payload.clientRequestId ??
+          payload.client_request_id ??
+          payload.clientId ??
+          payload.client_id,
+      )
+      const matchesMessage = (message: AgentMessage) =>
+        Boolean(
+          (messageId && message.id === messageId) ||
+            (clientRequestId && message.clientRequestId === clientRequestId),
+        )
+      if (
+        (messageId || clientRequestId) &&
+        rawState &&
+        this.state.messages.some(matchesMessage)
+      ) {
         next.messages = this.state.messages.map((message) =>
-          message.id === messageId ? { ...message, state: rawState } : message,
+          matchesMessage(message)
+            ? { ...message, state: reconcileAgentMessageState(message.state, rawState) }
+            : message,
         )
       }
       if (Object.keys(next).length > 0) this.set(next)
@@ -464,28 +585,41 @@ export class AgentStore {
     body: string,
     timing: AgentTiming = 'auto',
   ): Promise<AgentSendResult> {
-    this.set({ sending: true })
+    const clientId = newStudioClientId('agent-msg')
+    this.pendingSendCounts.set(sessionId, (this.pendingSendCounts.get(sessionId) ?? 0) + 1)
+    if (this.state.activeSessionId === sessionId) this.set({ sending: true })
     try {
       const result = await sendAgentMessage(sessionId, {
-        clientId: newStudioClientId('agent-msg'),
+        clientId,
         body,
         timing,
       })
-      const next: Partial<AgentStoreState> = {
-        messages: mergeMessageLists(this.state.messages, [result.message]),
+      const stillActive = this.state.activeSessionId === sessionId
+      const next: Partial<AgentStoreState> = {}
+      if (stillActive) {
+        next.messages = mergeMessageLists(this.state.messages, [result.message])
+      } else {
+        this.rememberLateMessage(sessionId, result.message)
       }
-      if (this.state.activeSession?.id === sessionId && result.sessionState) {
-        const updated = { ...this.state.activeSession, state: result.sessionState }
-        next.activeSession = updated
+      const knownSession =
+        this.state.activeSession?.id === sessionId
+          ? this.state.activeSession
+          : this.state.sessions.find((item) => item.id === sessionId) ?? null
+      if (result.sessionState && knownSession) {
+        const updated = { ...knownSession, state: result.sessionState }
         next.sessions = this.replaceSessionInList(updated)
+        if (stillActive) next.activeSession = updated
       }
-      this.set(next)
-      if (this.state.activeSessionId === sessionId) {
+      if (Object.keys(next).length > 0) this.set(next)
+      if (stillActive) {
         this.scheduleActiveRefresh(sessionId, 80)
       }
       return result
     } finally {
-      this.set({ sending: false })
+      const remaining = (this.pendingSendCounts.get(sessionId) ?? 1) - 1
+      if (remaining > 0) this.pendingSendCounts.set(sessionId, remaining)
+      else this.pendingSendCounts.delete(sessionId)
+      this.set({ sending: this.isSendingFor(this.state.activeSessionId) })
     }
   }
 

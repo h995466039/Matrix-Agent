@@ -8,10 +8,20 @@ export interface ActionMessages {
   error?: string
 }
 
+export interface ActionRunOptions {
+  /** Keep failures beside the triggering control instead of duplicating them in a global toast. */
+  inlineError?: boolean
+}
+
 export interface ActionRunner {
   busy: string | null
   error: string | null
-  run: <T>(key: string, fn: () => Promise<T>, messages: ActionMessages) => Promise<T | null>
+  run: <T>(
+    key: string,
+    fn: () => Promise<T>,
+    messages: ActionMessages,
+    options?: ActionRunOptions,
+  ) => Promise<T | null>
   clearError: () => void
 }
 
@@ -22,7 +32,12 @@ export function useActionRunner(onChanged: () => void): ActionRunner {
   const inFlight = useRef(false)
 
   const run = useCallback(
-    async <T,>(key: string, fn: () => Promise<T>, messages: ActionMessages): Promise<T | null> => {
+    async <T,>(
+      key: string,
+      fn: () => Promise<T>,
+      messages: ActionMessages,
+      options?: ActionRunOptions,
+    ): Promise<T | null> => {
       if (inFlight.current) return null
       inFlight.current = true
       setBusy(key)
@@ -35,7 +50,9 @@ export function useActionRunner(onChanged: () => void): ActionRunner {
       } catch (caught) {
         const detail = p1ErrorMessage(caught, 'zh')
         setError(detail)
-        actions.showToast(messages.error ?? '操作失败', detail, 'error')
+        if (!options?.inlineError) {
+          actions.showToast(messages.error ?? '操作失败', detail, 'error')
+        }
         onChanged()
         return null
       } finally {

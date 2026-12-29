@@ -1,13 +1,33 @@
 import {
-  useEffect,
   useId,
   useLayoutEffect,
   useRef,
   type ReactNode,
 } from 'react'
 import { Loader2, X } from 'lucide-react'
+import { rememberTextSelection } from '../shell/utils'
 
 export type CfTone = 'ok' | 'warn' | 'info' | 'muted' | 'danger'
+
+const MODAL_FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled]):not([type="hidden"])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  'summary',
+  '[tabindex]:not([tabindex="-1"])',
+].join(', ')
+
+function modalFocusables(root: HTMLElement): HTMLElement[] {
+  return Array.from(root.querySelectorAll<HTMLElement>(MODAL_FOCUSABLE_SELECTOR)).filter((element) => {
+    if (element.hidden || element.getAttribute('aria-hidden') === 'true') return false
+    if (element.closest('[hidden], [inert], [aria-hidden="true"]')) return false
+    if (element.closest('fieldset:disabled')) return false
+    const style = window.getComputedStyle(element)
+    return style.display !== 'none' && style.visibility !== 'hidden' && element.getClientRects().length > 0
+  })
+}
 
 export function CfPill({
   tone = 'muted',
@@ -25,12 +45,31 @@ export function CfPill({
   )
 }
 
-export function CfError({ message, className = '' }: { message?: string | null; className?: string }) {
-  if (!message) return null
+export function CfError({
+  message,
+  summary,
+  className = '',
+}: {
+  message?: string | null
+  summary?: string | null
+  className?: string
+}) {
+  if (!message && !summary) return null
+  if (!summary || !message || summary === message) {
+    return (
+      <p className={`cf-error ${className}`.trim()} role="alert">
+        {summary ?? message}
+      </p>
+    )
+  }
   return (
-    <p className={`cf-error ${className}`.trim()} role="alert">
-      {message}
-    </p>
+    <div className={`cf-error cf-error--detail ${className}`.trim()} role="alert">
+      <p className="cf-error-summary">{summary}</p>
+      <details className="cf-error-details">
+        <summary>错误详情</summary>
+        <code>{message}</code>
+      </details>
+    </div>
   )
 }
 
@@ -89,12 +128,22 @@ export function ModalDialog({
   labelledBy,
 }: ModalDialogProps) {
   const ref = useRef<HTMLDialogElement>(null)
+  const openerRef = useRef<HTMLElement | null>(null)
   const generatedId = useId()
   const titleId = labelledBy ?? `cf-dialog-title-${generatedId.replace(/[^a-zA-Z0-9_-]/g, '')}`
 
   useLayoutEffect(() => {
     const element = ref.current
     if (!element) return
+    const active = document.activeElement
+    if (
+      active instanceof HTMLElement &&
+      active !== element &&
+      !element.contains(active)
+    ) {
+      openerRef.current = active
+    }
+    const restoreSelection = rememberTextSelection()
     if (!element.open) {
       try {
         element.showModal()
@@ -102,6 +151,13 @@ export function ModalDialog({
         element.setAttribute('open', '')
       }
     }
+    const focusables = modalFocusables(element)
+    const initialFocus =
+      focusables.find((focusable) => focusable.hasAttribute('data-initial-focus')) ??
+      focusables.find((focusable) => focusable.matches('input, select, textarea')) ??
+      focusables[0] ??
+      element
+    initialFocus?.focus({ preventScroll: true })
     return () => {
       if (element.open) {
         try {
@@ -109,28 +165,52 @@ export function ModalDialog({
         } catch {
           element.removeAttribute('open')
         }
+        restoreSelection?.()
       }
-    }
-  }, [])
-
-  useEffect(() => {
-    const element = ref.current
-    if (!element) return
-    const focusable = element.querySelector<HTMLElement>(
-      'input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled])',
-    )
-    if (focusable) {
-      window.setTimeout(() => {
-        if (element.isConnected && element.open) focusable.focus({ preventScroll: true })
-      }, 20)
+      const opener = openerRef.current
+      queueMicrotask(() => {
+        if (
+          opener?.isConnected &&
+          !opener.hasAttribute('disabled') &&
+          opener.getAttribute('aria-disabled') !== 'true'
+        ) {
+          opener.focus({ preventScroll: true })
+        }
+      })
     }
   }, [])
 
   return (
     <dialog
       ref={ref}
+      tabIndex={-1}
       className={`cf-dialog cf-dialog--${size} ${className}`.trim()}
       aria-labelledby={titleId}
+      aria-modal="true"
+      onKeyDown={(event) => {
+        if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) return
+        const focusables = modalFocusables(event.currentTarget)
+        if (focusables.length === 0) {
+          event.preventDefault()
+          event.currentTarget.focus({ preventScroll: true })
+          return
+        }
+        const first = focusables[0]
+        const last = focusables[focusables.length - 1]
+        const focused = document.activeElement
+        if (!(focused instanceof HTMLElement) || !event.currentTarget.contains(focused)) {
+          event.preventDefault()
+          ;(event.shiftKey ? last : first).focus({ preventScroll: true })
+          return
+        }
+        if (event.shiftKey && focused === first) {
+          event.preventDefault()
+          last.focus({ preventScroll: true })
+        } else if (!event.shiftKey && focused === last) {
+          event.preventDefault()
+          first.focus({ preventScroll: true })
+        }
+      }}
       onCancel={(event) => {
         event.preventDefault()
         if (!busy) onClose()
@@ -170,6 +250,7 @@ export interface ConfirmDialogProps {
   tone?: 'primary' | 'danger'
   busy?: boolean
   error?: string | null
+  errorDetail?: string | null
   onConfirm: () => void
   onClose: () => void
   disabled?: boolean
@@ -184,6 +265,7 @@ export function ConfirmDialog({
   tone = 'primary',
   busy = false,
   error,
+  errorDetail,
   onConfirm,
   onClose,
   disabled = false,
@@ -196,7 +278,7 @@ export function ConfirmDialog({
       busy={busy}
       footer={
         <>
-          <button type="button" className="btn" onClick={onClose} disabled={busy}>
+          <button type="button" className="btn" onClick={onClose} disabled={busy} data-initial-focus>
             {cancelLabel}
           </button>
           <button
@@ -213,7 +295,9 @@ export function ConfirmDialog({
     >
       {message ? <div className="cf-confirm-message">{message}</div> : null}
       {children}
-      <CfError message={error} />
+      <div className="cf-confirm-feedback" aria-live="polite">
+        <CfError summary={error} message={errorDetail} />
+      </div>
     </ModalDialog>
   )
 }
@@ -222,20 +306,40 @@ export function CfField({
   label,
   hint,
   htmlFor,
+  error,
+  errorId,
   children,
   className = '',
 }: {
   label: ReactNode
   hint?: ReactNode
   htmlFor?: string
+  error?: ReactNode
+  errorId?: string
   children: ReactNode
   className?: string
 }) {
+  const hasErrorSlot = error !== undefined
+  const hasError = Boolean(error)
   return (
-    <label className={`cf-field ${className}`.trim()} htmlFor={htmlFor}>
+    <label
+      className={`cf-field${hasError ? ' is-invalid' : ''} ${className}`.trim()}
+      htmlFor={htmlFor}
+    >
       <span className="cf-field-label">{label}</span>
       {children}
       {hint ? <small className="cf-field-hint">{hint}</small> : null}
+      {hasErrorSlot ? (
+        <small
+          id={errorId}
+          className={`cf-field-error${hasError ? ' is-visible' : ''}`}
+          aria-live="polite"
+          aria-atomic="true"
+          role={hasError ? 'alert' : undefined}
+        >
+          {error || '\u00a0'}
+        </small>
+      ) : null}
     </label>
   )
 }

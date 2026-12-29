@@ -424,10 +424,10 @@ function animatePanorama(root: HTMLElement | null): Animation[] {
     if (animation) animations.push(animation)
   }
   stage.querySelectorAll('.mx-repo,.mx-gate,.mx-bridge').forEach((node, index) => {
-    run(node, [{ opacity: 0.3, translate: '0 8px' }, { opacity: 1, translate: '0 0' }], 460, 50 + index * 55)
+    run(node, [{ opacity: 0.6 }, { opacity: 1 }], 150, index * 12)
   })
   stage.querySelectorAll('.mx-spine').forEach((path, index) => {
-    run(path, [{ strokeDasharray: '100 100', strokeDashoffset: 100 }, { strokeDasharray: '100 100', strokeDashoffset: 0 }], 580, index * 60)
+    run(path, [{ strokeDasharray: '100 100', strokeDashoffset: 100 }, { strokeDasharray: '100 100', strokeDashoffset: 0 }], 210, index * 16)
   })
   const transfer = stage.querySelector<HTMLElement>('.mx-transfer[data-tone="done"]')
   const signal = transfer?.querySelector<HTMLElement>('.mx-signal')
@@ -441,15 +441,15 @@ function animatePanorama(root: HTMLElement | null): Animation[] {
         { opacity: 1, offset: 0.8 },
         { transform: `translateY(${distance}px)`, opacity: 0 },
       ],
-      1200,
-      320,
+      360,
+      120,
     )
   }
   return animations
 }
 
 export default function StarPanorama({
-  nodes,
+  nodes: primary,
   bridge,
   gate,
   coordinator,
@@ -471,9 +471,8 @@ export default function StarPanorama({
     }
   }, [motionKey, live])
 
-  const primary = nodes.slice(0, 2)
-  const extra = nodes.slice(2)
   const positions = primary.length <= 1 ? [36] : [25, 75]
+  const coordinatorName = coordinator.name?.replace(/^协调员\s*|\s*协调员$/g, '') || 'Matrix'
 
   const changeZoom = useCallback(
     (next: number) => {
@@ -558,12 +557,12 @@ export default function StarPanorama({
             className="mx-button mx-end mx-lead"
             aria-pressed={selectedKey === 'lead'}
             onClick={() => onSelect('lead')}
-            title={`查看协调员 ${coordinator.name || 'Matrix'} 详情`}
+            title={`查看协调员 ${coordinatorName} 详情`}
           >
             <MatrixMedal />
             <span className="mx-label">
               <b>
-                协调员 <span>{coordinator.name || 'Matrix'}</span>
+                协调员 <span>{coordinatorName}</span>
               </b>
               <small>{coordinator.status}</small>
             </span>
@@ -595,10 +594,10 @@ export default function StarPanorama({
                 <span className="mx-info">
                   <span className="mx-project">
                     <b>{node.projectCode}</b>
-                    {node.projectName}
+                    <span className="ellipsis">{node.projectName}</span>
                   </span>
                   <span className="mx-person">
-                    {node.displayName} · {node.roleLabel}
+                    <span className="ellipsis">{node.displayName} · {node.roleLabel}</span>
                     <small>{access}</small>
                   </span>
                   <MxState tone={status.tone} label={status.label} />
@@ -642,24 +641,6 @@ export default function StarPanorama({
               <small>{gate.label}</small>
             </span>
           </button>
-
-          {extra.length > 0 ? (
-            <div className="ev-star-extra">
-              {extra.map((entry) => (
-                <button
-                  key={entry.node.key}
-                  type="button"
-                  className={`ev-star-extra-chip ev-ink--${entry.ink}`}
-                  aria-pressed={selectedKey === `project:${entry.node.projectId}`}
-                  onClick={() => onSelect(`project:${entry.node.projectId}`)}
-                  title={`${entry.node.projectCode} · ${entry.node.projectName}`}
-                >
-                  <b>{entry.node.projectCode}</b>
-                  <span>{entry.status.label}</span>
-                </button>
-              ))}
-            </div>
-          ) : null}
         </div>
       </div>
 

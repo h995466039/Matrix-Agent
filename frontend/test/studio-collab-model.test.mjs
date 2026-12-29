@@ -5,6 +5,7 @@ import {
   activeDispatchForTask,
   activeDispatches,
   buildTaskBoard,
+  countUnreadMessages,
   computeRunCounts,
   computeTaskStats,
   dispatchIsActive,
@@ -292,10 +293,15 @@ test('task board helpers group, sort, filter and compute stats', () => {
     ['CT-c', 'CT-b', 'CT-a', 'CT-d', 'CT-e', 'CT-f', 'CT-g', 'CT-h'],
   )
   const board = buildTaskBoard(tasks)
-  assert.equal(board.length, 5)
-  assert.deepEqual(board.map((column) => column.count), [1, 2, 1, 1, 2])
+  assert.equal(board.length, 6)
+  assert.deepEqual(board.map((column) => column.count), [1, 2, 1, 1, 2, 1])
   assert.deepEqual(board[1].tasks.map((task) => task.id), ['CT-c', 'CT-a'])
-  assert.equal(board.some((column) => column.tasks.some((task) => task.id === 'CT-h')), false)
+  assert.equal(board[5].state, 'canceled')
+  assert.deepEqual(board[5].tasks.map((task) => task.id), ['CT-h'])
+  assert.equal(
+    buildTaskBoard(tasks.filter((task) => task.state !== 'canceled')).length,
+    5,
+  )
 
   assert.deepEqual(taskStateCounts(tasks), {
     in_progress: 2,
@@ -378,6 +384,7 @@ test('message helpers filter, label, resolve replies and highlight unread rows',
   assert.equal(isMessageUnread(makeMessage({ fromKind: 'session', state: 'delivered', readAt: 't' })), false)
   assert.equal(isMessageUnread(makeMessage({ fromKind: 'session', state: 'replied' })), false)
   assert.equal(isMessageUnread(makeMessage({ fromKind: 'session', state: 'queued' })), true)
+  assert.equal(countUnreadMessages(messages), 3)
 
   assert.equal(messageAuthorLabel(messages[0], participants), '操作员')
   assert.equal(messageAuthorLabel(messages[1], participants), '支付 Worker · AGS-W')
@@ -482,4 +489,10 @@ test('computeRunCounts summarizes participants, tasks, dispatches, gates and unr
     openGates: 1,
     unread: 2,
   })
+  const liveCounts = computeRunCounts(detail, [
+    makeMessage({ fromKind: 'operator', state: 'delivered', readAt: null }),
+    makeMessage({ fromKind: 'session', state: 'delivered', readAt: null }),
+    makeMessage({ fromKind: 'session', state: 'delivered', readAt: 't' }),
+  ])
+  assert.equal(liveCounts.unread, 1)
 })

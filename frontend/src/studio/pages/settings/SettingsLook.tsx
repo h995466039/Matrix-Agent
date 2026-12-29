@@ -1,13 +1,40 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { RotateCcw, Search, X } from 'lucide-react'
+import {
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+} from 'react'
+import {
+  ImagePlus,
+  RotateCcw,
+  Search,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react'
 import type { StudioFontScale } from '../../types'
 import { useStudio, useStudioActions } from '../../store'
+import { macShortcuts, ShortcutKeys, useShortcutGroups } from '../../shortcuts'
 import {
   getThemeChoice,
   setStoredThemeChoice,
   subscribeTheme,
   type ThemeChoice,
 } from '../../theme'
+import {
+  DEFAULT_WALLPAPER_OPACITY,
+  WALLPAPER_MAX_OPACITY,
+  WALLPAPER_MIN_OPACITY,
+  clearWallpaper,
+  getWallpaperSnapshot,
+  prepareWallpaperFile,
+  resetWallpaperToDefaults,
+  setWallpaperImage,
+  setWallpaperOpacity,
+  subscribeWallpaper,
+  type WallpaperState,
+} from '../../wallpaper'
 import { PrefRow, PrefSection, PrefSwitch, usePersistentBoolean } from '../ui'
 import {
   SETTINGS_BENCH_WIDTH_AUTO,
@@ -17,18 +44,15 @@ import {
   SETTINGS_NAV_WIDTH_MAX,
   SETTINGS_NAV_WIDTH_MIN,
   filterSettingsShortcuts,
-  formatSettingsWidth,
+  computeStudioLayout,
   isDefaultLookSettings,
-  isMacShortcutPlatform,
-  localizeShortcutKey,
   settingsWidthSliderValue,
-  type ShortcutEntry,
 } from './settingsUx'
 
 const REDUCED_MOTION_KEY = 'matrix.studio.reducedMotion'
 
 const THEMES: Array<{ value: ThemeChoice; label: string }> = [
-  { value: 'light', label: '白色' },
+  { value: 'light', label: '浅色' },
   { value: 'dark', label: '深色' },
   { value: 'system', label: '跟随系统' },
 ]
@@ -49,6 +73,28 @@ function chooseTheme(next: ThemeChoice) {
   setStoredThemeChoice(next)
 }
 
+function useViewportWidth(): number {
+  const [width, setWidth] = useState(() =>
+    typeof window === 'undefined' ? 1440 : window.innerWidth,
+  )
+  useEffect(() => {
+    let frame = 0
+    const update = () => {
+      if (frame) return
+      frame = window.requestAnimationFrame(() => {
+        frame = 0
+        setWidth(window.innerWidth)
+      })
+    }
+    window.addEventListener('resize', update)
+    return () => {
+      window.removeEventListener('resize', update)
+      if (frame) window.cancelAnimationFrame(frame)
+    }
+  }, [])
+  return width
+}
+
 function TypographyPreview({ scale }: { scale: StudioFontScale }) {
   const meta = FONT_SCALE_META[scale]
   return (
@@ -58,16 +104,11 @@ function TypographyPreview({ scale }: { scale: StudioFontScale }) {
       role="group"
       aria-label={`字号预览：${meta.label}（${meta.size}px）`}
     >
-      <div className="pp-typography-preview__bar">
-        <span className="pp-typography-preview__title">字号预览</span>
-        <span className="pp-typography-preview__meta">{meta.label} · {meta.size}px</span>
-      </div>
+      <div className="pp-typography-preview__header">对话预览 · {meta.size}px</div>
       <div className="pp-typography-preview__msg pp-typography-preview__msg--user">
-        <span className="pp-typography-preview__role">你</span>
         <p>把说明文字调大一点，长会话读起来会更轻松。</p>
       </div>
       <div className="pp-typography-preview__msg pp-typography-preview__msg--assistant">
-        <span className="pp-typography-preview__role">助手</span>
         <p>消息、说明文字与输入区会保持同一阅读字号，代码块按等宽字体同步缩放。</p>
       </div>
       <pre className="pp-typography-preview__code"><code>npm run typecheck -- --pretty</code></pre>
@@ -75,13 +116,213 @@ function TypographyPreview({ scale }: { scale: StudioFontScale }) {
   )
 }
 
+interface WallpaperFeedback {
+  tone: 'info' | 'ok' | 'error'
+  message: string
+}
+
+function WallpaperSettings({ wallpaper }: { wallpaper: WallpaperState }) {
+  const inputRef = useRef<HTMLInputElement>(null)
+  const [busy, setBusy] = useState(false)
+  const [dragging, setDragging] = useState(false)
+  const [feedback, setFeedback] = useState<WallpaperFeedback | null>(null)
+
+  const applyFile = async (file: File | undefined) => {
+    if (!file || busy) return
+    setBusy(true)
+    setFeedback({ tone: 'info', message: '正在本地处理图片并生成壁纸预览…' })
+    try {
+      const imageUrl = await prepareWallpaperFile(file)
+      const result = setWallpaperImage(imageUrl)
+      if (!result.ok) throw new Error(result.error || '壁纸保存失败。')
+      setFeedback({ tone: 'ok', message: '壁纸已应用并保存在本机。' })
+    } catch (error) {
+      setFeedback({
+        tone: 'error',
+        message: error instanceof Error ? error.message : '无法处理这张图片。',
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const chooseFile = () => {
+    if (!busy) inputRef.current?.click()
+  }
+
+  const changeOpacity = (next: number) => {
+    const result = setWallpaperOpacity(next)
+    if (result.ok) {
+      setFeedback(null)
+      return
+    }
+    setFeedback({ tone: 'error', message: result.error || '透明度保存失败。' })
+  }
+
+  const removeWallpaper = () => {
+    const result = clearWallpaper()
+    if (result.ok) {
+      setFeedback({ tone: 'ok', message: '已清除全局壁纸。' })
+      return
+    }
+    setFeedback({ tone: 'error', message: result.error || '清除壁纸失败。' })
+  }
+
+  const resetOpacity = () => {
+    const result = setWallpaperOpacity(DEFAULT_WALLPAPER_OPACITY)
+    if (result.ok) {
+      setFeedback({ tone: 'ok', message: '壁纸强度已恢复为 55%。' })
+      return
+    }
+    setFeedback({ tone: 'error', message: result.error || '透明度保存失败。' })
+  }
+
+  return (
+    <PrefSection title="全局壁纸">
+      <div className="pp-wallpaper">
+        <input
+          ref={inputRef}
+          className="pp-wallpaper__file"
+          type="file"
+          tabIndex={-1}
+          accept="image/png,image/jpeg,image/webp,image/avif"
+          aria-label="选择本地壁纸图片"
+          onChange={(event) => {
+            const file = event.currentTarget.files?.[0]
+            event.currentTarget.value = ''
+            void applyFile(file)
+          }}
+        />
+        <button
+          type="button"
+          className="pp-wallpaper__preview"
+          data-empty={!wallpaper.imageUrl}
+          data-dragging={dragging || undefined}
+          aria-label={wallpaper.imageUrl ? '更换全局壁纸' : '选择全局壁纸'}
+          onClick={chooseFile}
+          onDragEnter={(event) => {
+            event.preventDefault()
+            setDragging(true)
+          }}
+          onDragOver={(event) => {
+            event.preventDefault()
+            event.dataTransfer.dropEffect = 'copy'
+            setDragging(true)
+          }}
+          onDragLeave={(event) => {
+            if (event.currentTarget.contains(event.relatedTarget as Node | null)) return
+            setDragging(false)
+          }}
+          onDrop={(event) => {
+            event.preventDefault()
+            setDragging(false)
+            void applyFile(event.dataTransfer.files[0])
+          }}
+        >
+          {wallpaper.imageUrl ? (
+            <img
+              src={wallpaper.imageUrl}
+              alt=""
+              style={{ opacity: wallpaper.opacity / 100 }}
+              draggable={false}
+            />
+          ) : (
+            <span className="pp-wallpaper__empty">
+              <ImagePlus size={22} aria-hidden="true" />
+              <b>添加一张全局壁纸</b>
+              <small>点击选择，或把图片拖到这里</small>
+            </span>
+          )}
+          <span className="pp-wallpaper__strength" aria-hidden="true">
+            {wallpaper.imageUrl ? `${wallpaper.opacity}%` : '未设置'}
+          </span>
+          {dragging ? <span className="pp-wallpaper__drop-hint">松开以应用壁纸</span> : null}
+        </button>
+
+        <div className="pp-wallpaper__controls">
+          <div className="pp-wallpaper__intro">
+            <b>全局透明壁纸</b>
+            <small>图片只在本机处理，覆盖会话、工作台、设置页与弹层。</small>
+          </div>
+          <div className="pp-wallpaper__actions">
+            <button type="button" className="btn primary" disabled={busy} onClick={chooseFile}>
+              <Upload size={14} aria-hidden="true" />
+              {busy ? '正在处理…' : wallpaper.imageUrl ? '更换图片' : '选择图片'}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy || !wallpaper.imageUrl}
+              onClick={removeWallpaper}
+            >
+              <Trash2 size={14} aria-hidden="true" />
+              清除
+            </button>
+          </div>
+          <small className="pp-wallpaper__formats">PNG、JPEG、WebP、AVIF · 最大 20 MB</small>
+        </div>
+      </div>
+
+      <div className="pp-wallpaper__opacity">
+        <div className="between">
+          <label htmlFor="wallpaper-opacity">
+            <b>壁纸透明度</b>
+            <small>0% 完全隐藏 · 100% 最明显</small>
+          </label>
+          <output htmlFor="wallpaper-opacity">{wallpaper.opacity}%</output>
+        </div>
+        <div className="pp-wallpaper__slider">
+          <input
+            id="wallpaper-opacity"
+            type="range"
+            min={WALLPAPER_MIN_OPACITY}
+            max={WALLPAPER_MAX_OPACITY}
+            step={1}
+            value={wallpaper.opacity}
+            aria-valuetext={`${wallpaper.opacity}%`}
+            style={{ '--wallpaper-progress': `${wallpaper.opacity}%` } as CSSProperties}
+            onChange={(event) => changeOpacity(Number(event.currentTarget.value))}
+          />
+          <button
+            type="button"
+            className="icon"
+            title={`恢复 ${DEFAULT_WALLPAPER_OPACITY}%`}
+            aria-label={`恢复默认壁纸透明度 ${DEFAULT_WALLPAPER_OPACITY}%`}
+            disabled={wallpaper.opacity === DEFAULT_WALLPAPER_OPACITY}
+            onClick={resetOpacity}
+          >
+            <RotateCcw size={13} aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      {feedback ? (
+        <p
+          className="pp-wallpaper__feedback"
+          data-tone={feedback.tone}
+          role={feedback.tone === 'error' ? 'alert' : 'status'}
+        >
+          {feedback.message}
+        </p>
+      ) : null}
+    </PrefSection>
+  )
+}
+
 export function LookSettings() {
   const actions = useStudioActions()
   const theme = useStudio((s) => s.theme)
   const fontScale = useStudio((s) => s.fontScale)
+  const themeButtonRefs = useRef<Record<ThemeChoice, HTMLButtonElement | null>>({
+    light: null,
+    dark: null,
+    system: null,
+  })
   const choice = useSyncExternalStore(subscribeTheme, getThemeChoice, getThemeChoice)
-  const [systemDark, setSystemDark] = useState(() =>
-    typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches,
+  const wallpaper = useSyncExternalStore(
+    subscribeWallpaper,
+    getWallpaperSnapshot,
+    getWallpaperSnapshot,
   )
   const [systemReduced, setSystemReduced] = useState(() =>
     typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
@@ -91,14 +332,9 @@ export function LookSettings() {
     themeChoice: choice,
     fontScale,
     reducedMotion: reduced,
+    wallpaperEnabled: Boolean(wallpaper.imageUrl),
+    wallpaperOpacity: wallpaper.opacity,
   })
-
-  useEffect(() => {
-    const media = window.matchMedia('(prefers-color-scheme: dark)')
-    const update = () => setSystemDark(media.matches)
-    media.addEventListener('change', update)
-    return () => media.removeEventListener('change', update)
-  }, [])
 
   useEffect(() => {
     const media = window.matchMedia('(prefers-reduced-motion: reduce)')
@@ -119,6 +355,10 @@ export function LookSettings() {
     chooseTheme('light')
     actions.setFontScale('standard')
     setReduced(false)
+    resetWallpaperToDefaults()
+    window.requestAnimationFrame(() => {
+      themeButtonRefs.current.light?.focus({ preventScroll: true })
+    })
   }
 
   return (
@@ -137,12 +377,22 @@ export function LookSettings() {
       </div>
 
       <PrefSection title="界面">
-        <PrefRow label="主题" description="选择浅色、深色或跟随系统，立即生效并保存在本机">
+        <PrefRow
+          label="主题"
+          description={
+            choice === 'system'
+              ? `跟随系统 · 当前为${theme === 'dark' ? '深色' : '浅色'}`
+              : '选择浅色、深色或跟随系统，立即生效并保存在本机'
+          }
+        >
           <div className="pref-options" role="group" aria-label="主题">
             {THEMES.map((item) => {
               const selected = choice === item.value
               return (
                 <button
+                  ref={(node) => {
+                    themeButtonRefs.current[item.value] = node
+                  }}
                   type="button"
                   key={item.value}
                   aria-pressed={selected}
@@ -153,16 +403,6 @@ export function LookSettings() {
               )
             })}
           </div>
-        </PrefRow>
-        <PrefRow
-          label="当前外观"
-          description={`当前生效：${theme === 'dark' ? '深色' : '白色'}${
-            choice === 'system' ? `（跟随系统，系统当前为${systemDark ? '深色' : '白色'}）` : ''
-          }`}
-        >
-          <span className="settings-current-theme">
-            {choice === 'system' ? '跟随系统' : theme === 'dark' ? '深色' : '浅色'}
-          </span>
         </PrefRow>
         <PrefRow label="对话字号" description="调整消息、活动和输入框的文字大小 · 默认 14 px">
           <div className="pref-options" role="group" aria-label="对话字号">
@@ -194,14 +434,9 @@ export function LookSettings() {
             onChange={setReduced}
           />
         </PrefRow>
-        <div className="pref-row pp-typography-row">
-          <div className="stack flex">
-            <b>实时预览</b>
-            <small>示例文字会随当前对话字号同步缩放</small>
-          </div>
-          <TypographyPreview scale={fontScale} />
-        </div>
+        <TypographyPreview scale={fontScale} />
       </PrefSection>
+      <WallpaperSettings wallpaper={wallpaper} />
     </>
   )
 }
@@ -213,6 +448,20 @@ export function LayoutSettings() {
   const navWidth = useStudio((s) => s.navWidth)
   const benchWidth = useStudio((s) => s.benchWidth)
   const benchTab = useStudio((s) => s.benchTab)
+  const viewportWidth = useViewportWidth()
+  const navSwitchRef = useRef<HTMLButtonElement>(null)
+  const navRangeRef = useRef<HTMLInputElement>(null)
+  const benchRangeRef = useRef<HTMLInputElement>(null)
+  const layout = computeStudioLayout({
+    viewportWidth,
+    navOpen,
+    benchOpen,
+    narrow: viewportWidth <= 830,
+    compact: viewportWidth <= 1023,
+    benchExpanded: false,
+    navWidth,
+    benchWidth,
+  })
   const layoutIsDefault = navOpen && !benchOpen && navWidth === 0 && benchWidth === 0
   const navSliderValue = settingsWidthSliderValue(
     navWidth,
@@ -226,12 +475,39 @@ export function LayoutSettings() {
     SETTINGS_BENCH_WIDTH_MAX,
     SETTINGS_BENCH_WIDTH_AUTO,
   )
+  const navExpected = navWidth > 0 ? Math.round(navWidth) : layout.navPreferred
+  const benchExpected = benchWidth > 0 ? Math.round(benchWidth) : layout.benchPreferred
+  const navValueText =
+    navWidth > 0
+      ? `期望 ${navExpected}px，当前 ${layout.effNav}px`
+      : `自动，当前 ${layout.effNav}px`
+  const benchValueText =
+    benchWidth > 0
+      ? `期望 ${benchExpected}px，当前 ${layout.effBench}px`
+      : `自动，当前 ${layout.effBench}px`
 
   const restoreLayoutDefaults = () => {
     actions.toggleNav(true)
     actions.toggleBench(false)
     actions.setNavWidth(0)
     actions.setBenchWidth(0)
+    window.requestAnimationFrame(() => {
+      navSwitchRef.current?.focus({ preventScroll: true })
+    })
+  }
+
+  const resetNavWidth = () => {
+    actions.setNavWidth(0)
+    window.requestAnimationFrame(() => {
+      navRangeRef.current?.focus({ preventScroll: true })
+    })
+  }
+
+  const resetBenchWidth = () => {
+    actions.setBenchWidth(0)
+    window.requestAnimationFrame(() => {
+      benchRangeRef.current?.focus({ preventScroll: true })
+    })
   }
 
   return (
@@ -250,14 +526,29 @@ export function LayoutSettings() {
       </div>
 
       <PrefSection title="桌面布局">
-        <PrefRow label="展开左侧栏" description="显示项目、最近会话和成员">
+        <PrefRow
+          label="展开左侧栏"
+          description={
+            navOpen
+              ? '显示项目、最近会话和成员'
+              : '当前已收起；展开后显示项目、最近会话和成员'
+          }
+        >
           <PrefSwitch
+            ref={navSwitchRef}
             checked={navOpen}
             label="展开左侧栏"
             onChange={(next) => actions.toggleNav(next)}
           />
         </PrefRow>
-        <PrefRow label="展开右侧栏" description="显示右侧工作台，面板页签随视图记忆">
+        <PrefRow
+          label="展开右侧栏"
+          description={
+            benchOpen
+              ? '显示右侧工作台，面板页签随视图记忆'
+              : '当前已收起；展开后显示右侧工作台'
+          }
+        >
           <PrefSwitch
             checked={benchOpen}
             label="展开右侧栏"
@@ -266,16 +557,21 @@ export function LayoutSettings() {
         </PrefRow>
         <PrefRow
           label="侧栏宽度"
-          description={`拖动滑块调整宽度；当前 左侧 ${navWidth > 0 ? `${navWidth}px` : '自动'} · 右侧 ${benchWidth > 0 ? `${benchWidth}px` : '自动'}`}
+          description="期望宽度会保存；实际宽度受窗口与对话最小宽度约束"
         >
           <div className="settings-range-stack">
             <div className="settings-range-row">
               <span className="settings-range-label">左侧导航</span>
-              <output className="settings-range-value" htmlFor="settings-nav-width">
-                {formatSettingsWidth(navWidth)}
+              <output
+                className="settings-range-value"
+                htmlFor="settings-nav-width"
+                data-nav-current={layout.effNav}
+              >
+                {navValueText}
               </output>
               <input
                 id="settings-nav-width"
+                ref={navRangeRef}
                 className="settings-range"
                 type="range"
                 min={SETTINGS_NAV_WIDTH_MIN}
@@ -283,11 +579,7 @@ export function LayoutSettings() {
                 step={4}
                 value={navSliderValue}
                 aria-label="左侧导航宽度"
-                aria-valuetext={
-                  navWidth > 0
-                    ? `${navWidth} 像素`
-                    : `自动（约 ${navSliderValue} 像素）`
-                }
+                aria-valuetext={`${navValueText}，最大可用 ${Math.floor(layout.navMax)} 像素`}
                 title={
                   navOpen
                     ? `${SETTINGS_NAV_WIDTH_MIN}–${SETTINGS_NAV_WIDTH_MAX}px`
@@ -301,18 +593,27 @@ export function LayoutSettings() {
                 disabled={navWidth === 0}
                 aria-label="左侧导航宽度设为自动"
                 title="恢复自动宽度"
-                onClick={() => actions.setNavWidth(0)}
+                onClick={resetNavWidth}
               >
                 自动
               </button>
             </div>
+            <small className="settings-range-limit">
+              最大可用 {Math.floor(layout.navMax)}px
+              {layout.navConstrained ? ' · 已为对话保留空间' : ''}
+            </small>
             <div className="settings-range-row">
               <span className="settings-range-label">右侧工作台</span>
-              <output className="settings-range-value" htmlFor="settings-bench-width">
-                {formatSettingsWidth(benchWidth)}
+              <output
+                className="settings-range-value"
+                htmlFor="settings-bench-width"
+                data-bench-current={layout.effBench}
+              >
+                {benchValueText}
               </output>
               <input
                 id="settings-bench-width"
+                ref={benchRangeRef}
                 className="settings-range"
                 type="range"
                 min={SETTINGS_BENCH_WIDTH_MIN}
@@ -320,11 +621,7 @@ export function LayoutSettings() {
                 step={10}
                 value={benchSliderValue}
                 aria-label="右侧工作台宽度"
-                aria-valuetext={
-                  benchWidth > 0
-                    ? `${benchWidth} 像素`
-                    : `自动（约 ${benchSliderValue} 像素）`
-                }
+                aria-valuetext={`${benchValueText}，最大可用 ${Math.floor(layout.benchMax)} 像素`}
                 title={
                   benchOpen
                     ? `${SETTINGS_BENCH_WIDTH_MIN}–${SETTINGS_BENCH_WIDTH_MAX}px`
@@ -338,33 +635,61 @@ export function LayoutSettings() {
                 disabled={benchWidth === 0}
                 aria-label="右侧工作台宽度设为自动"
                 title="恢复自动宽度"
-                onClick={() => actions.setBenchWidth(0)}
+                onClick={resetBenchWidth}
               >
                 自动
               </button>
             </div>
-            {!navOpen || !benchOpen ? (
-              <p className="settings-range-hint">
-                {!navOpen ? '左侧栏已收起' : ''}
-                {!navOpen && !benchOpen ? '，' : ''}
-                {!benchOpen ? '右侧栏已收起' : ''}
-                ；宽度会在展开后生效。
-              </p>
-            ) : null}
+            <small className="settings-range-limit">
+              最大可用 {Math.floor(layout.benchMax)}px
+              {layout.benchConstrained ? ' · 已为对话保留空间' : ''}
+            </small>
+            <div
+              className="settings-layout-preview"
+              data-layout-preview
+              role="status"
+              aria-live="polite"
+            >
+              <span>
+                左侧{' '}
+                <b data-nav-current={layout.effNav}>
+                  {layout.navDocked ? `${layout.effNav}px` : navOpen ? '抽屉' : '收起'}
+                </b>
+              </span>
+              <span>
+                对话 <b>{layout.deskWidth}px</b>
+              </span>
+              <span>
+                右侧{' '}
+                <b data-bench-current={layout.effBench}>
+                  {layout.benchDocked ? `${layout.effBench}px` : benchOpen ? '抽屉' : '收起'}
+                </b>
+              </span>
+              <small>
+                窗口 {viewportWidth}px · 左右栏收起时保留侧栏轨道
+              </small>
+            </div>
           </div>
         </PrefRow>
       </PrefSection>
 
-      <PrefSection title="紧凑窗口">
-        <PrefRow
-          label="抽屉模式"
-          description="窄窗口下，点击边栏图标临时展开，按 Esc 收起"
-        >
-          <small>自动</small>
-        </PrefRow>
+      <PrefSection title="右侧工作台">
         <PrefRow label="当前工作台页签" description="在工作台切换后自动记忆">
           <small>{benchTabLabel(benchTab)}</small>
         </PrefRow>
+      </PrefSection>
+
+      <PrefSection title="紧凑窗口">
+        <div className="settings-compact-help">
+          <p>
+            <b>窗口宽度小于 1023px</b>
+            <span>右侧工作台自动切换为抽屉，临时覆盖对话区。</span>
+          </p>
+          <p>
+            <b>窗口宽度小于 830px</b>
+            <span>左侧导航自动切换为抽屉；按 Esc 收起当前抽屉。</span>
+          </p>
+        </div>
       </PrefSection>
     </>
   )
@@ -386,54 +711,64 @@ function benchTabLabel(tab: string): string {
   return labels[tab] ?? tab
 }
 
-const WINDOW_KEYS: ShortcutEntry[] = [
-  { name: '快速切换', keys: ['Ctrl', 'K'] },
-  { name: '新建会话', keys: ['Ctrl', 'N'] },
-  { name: '待处理', keys: ['Ctrl', 'I'] },
-  { name: '设置', keys: ['Ctrl', ','] },
-  { name: '左侧栏', keys: ['Ctrl', 'B'] },
-  { name: '右侧栏', keys: ['Ctrl', 'Alt', 'B'] },
-  { name: '终端 / SSH', keys: ['Ctrl', '`'] },
-]
-
-const CHAT_KEYS: ShortcutEntry[] = [
-  { name: '使用命令', keys: ['/'] },
-  { name: '选择对象', keys: ['/model', '/agent', '/bot', '/team'] },
-  { name: '关联项目', keys: ['/project'] },
-  { name: '引用上下文', keys: ['@'] },
-  { name: '发送', keys: ['Enter'] },
-  { name: '换行', keys: ['Shift', 'Enter'] },
-  { name: '插话到当前任务（活动工程任务）', keys: ['Ctrl', 'Enter'] },
-  { name: '会话内搜索', keys: ['Ctrl', 'F'] },
-  { name: '上一条 / 下一条我的消息', keys: ['Alt', '↑ / ↓'] },
-  { name: '打开快捷键帮助', keys: ['?'] },
-  { name: '关闭搜索、建议菜单或弹层', keys: ['Esc'] },
-]
-
-export function KeysSettings() {
-  const isMac =
-    typeof navigator !== 'undefined' &&
-    isMacShortcutPlatform(navigator.platform, navigator.userAgent)
-  const targets = useStudio((state) => state.targets)
-  const chatShortcutEntries = useMemo(() => {
-    const kinds = new Set(targets.map((target) => target.kind))
-    const objectKeys = [
-      '/model',
-      ...(kinds.has('agent') ? ['/agent'] : []),
-      ...(kinds.has('bot') ? ['/bot'] : []),
-      ...(kinds.has('team') ? ['/team'] : []),
-    ]
-    return CHAT_KEYS.map((item) =>
-      item.name === '选择对象' ? { ...item, keys: objectKeys } : item,
-    )
-  }, [targets])
-  const [filter, setFilter] = useState('')
+export function KeysSettings({
+  filter: controlledFilter,
+  onFilterChange,
+  target,
+}: {
+  filter?: string
+  onFilterChange?: (next: string) => void
+  target?: { query: string; detail?: string; nonce: number } | null
+} = {}) {
+  const groups = useShortcutGroups(true)
+  const [localFilter, setLocalFilter] = useState('')
+  const filter = controlledFilter ?? localFilter
+  const setFilter = (next: string) => {
+    if (controlledFilter === undefined) setLocalFilter(next)
+    onFilterChange?.(next)
+  }
   const filterRef = useRef<HTMLInputElement>(null)
-  const windowKeys = filterSettingsShortcuts(WINDOW_KEYS, filter, isMac)
-  const chatKeys = filterSettingsShortcuts(chatShortcutEntries, filter, isMac)
-  const total = windowKeys.length + chatKeys.length
+  const targetRowRef = useRef<HTMLDivElement>(null)
+  const matches = groups.map(({ title, items }) => ({
+    title,
+    items: filterSettingsShortcuts(items, filter, macShortcuts),
+  })).filter(({ items }) => items.length > 0)
+  const total = matches.reduce((sum, group) => sum + group.items.length, 0)
   const hasFilter = filter.trim().length > 0
-  const totalShortcuts = WINDOW_KEYS.length + chatShortcutEntries.length
+  const targetItem = target?.query
+    ? groups
+        .flatMap((group) => group.items)
+        .find((item) => filterSettingsShortcuts([item], target.query, macShortcuts).length > 0) ?? null
+    : null
+  const highlightedName = targetItem?.name ?? null
+
+  useEffect(() => {
+    if (!target || !targetItem) return
+    const frame = window.requestAnimationFrame(() => {
+      const row = targetRowRef.current
+      if (!row) return
+      const reduceMotion =
+        document.documentElement.hasAttribute('data-reduce-motion') ||
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      row.scrollIntoView({ block: 'center', behavior: reduceMotion ? 'auto' : 'smooth' })
+      row.focus({ preventScroll: true })
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [target?.nonce, targetItem])
+
+  useEffect(() => {
+    const search = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'f') return
+      const field = filterRef.current
+      if (!field || field.closest('[inert]') || document.querySelectorAll('dialog[open]').length > 1) return
+      event.preventDefault()
+      field.focus()
+      field.select()
+    }
+    window.addEventListener('keydown', search, true)
+    return () => window.removeEventListener('keydown', search, true)
+  }, [])
 
   const clearFilter = () => {
     setFilter('')
@@ -442,22 +777,11 @@ export function KeysSettings() {
     }
   }
 
-  const rows = (list: ShortcutEntry[]) =>
-    list.map((item) => (
-      <PrefRow key={item.name} label={item.name}>
-        <span className="row settings-shortcut-keys">
-          {item.keys.map((key, index) => (
-            <kbd key={`${item.name}-${key}-${index}`}>{localizeShortcutKey(key, isMac)}</kbd>
-          ))}
-        </span>
-      </PrefRow>
-    ))
-
   return (
     <>
       <div className="settings-keys-toolbar">
         <p className="page-muted settings-keys-note">
-          快捷键随平台显示 Ctrl/⌘/⌥；可在会话中按 ? 打开。
+          在会话中按 <kbd>?</kbd> 查看常用快捷键。
         </p>
         <div className="pref-search settings-shortcut-filter">
           <Search size={15} aria-hidden="true" />
@@ -466,7 +790,13 @@ export function KeysSettings() {
             type="search"
             value={filter}
             onChange={(event) => setFilter(event.target.value)}
-            placeholder="筛选快捷键或按键"
+            onKeyDown={(event) => {
+              if (event.key !== 'Escape' || event.nativeEvent.isComposing || !filter) return
+              event.preventDefault()
+              event.stopPropagation()
+              clearFilter()
+            }}
+            placeholder="筛选操作或按键"
             aria-label="筛选快捷键"
             autoComplete="off"
             spellCheck={false}
@@ -481,14 +811,14 @@ export function KeysSettings() {
             >
               <X size={13} aria-hidden="true" />
             </button>
-          ) : null}
+          ) : <kbd>{macShortcuts ? '⌘ F' : 'Ctrl F'}</kbd>}
         </div>
         <small className="settings-shortcut-count" aria-live="polite" role="status">
           {hasFilter
             ? total > 0
               ? `${total} 项快捷键`
               : '无匹配'
-            : `共 ${totalShortcuts} 项`}
+            : `共 ${total} 项`}
         </small>
       </div>
 
@@ -502,14 +832,27 @@ export function KeysSettings() {
           </button>
         </div>
       ) : (
-        <>
-          {windowKeys.length > 0 ? (
-            <PrefSection title="窗口">{rows(windowKeys)}</PrefSection>
-          ) : null}
-          {chatKeys.length > 0 ? (
-            <PrefSection title="会话">{rows(chatKeys)}</PrefSection>
-          ) : null}
-        </>
+        matches.map(({ title, items }) => (
+          <PrefSection key={title} title={title}>
+            {items.map((item) => {
+              const targeted = highlightedName === item.name
+              return (
+                <div
+                  ref={targeted ? targetRowRef : undefined}
+                  className={`pref-row settings-shortcut-row${targeted ? ' is-search-target' : ''}`}
+                  data-shortcut-row={item.name}
+                  data-shortcut-target={targeted ? 'true' : undefined}
+                  tabIndex={-1}
+                  key={item.name}
+                >
+                  <span>{item.name}</span>
+                  <span className="row settings-shortcut-keys"><ShortcutKeys keys={item.keys} /></span>
+                  {item.hint ? <small>{item.hint}</small> : null}
+                </div>
+              )
+            })}
+          </PrefSection>
+        ))
       )}
     </>
   )

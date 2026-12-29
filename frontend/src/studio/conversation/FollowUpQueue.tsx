@@ -1,21 +1,24 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
-  useState,
+  useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
 import {
   ArrowDown,
   ArrowUp,
+  ArrowUpToLine,
   Clock3,
   Pencil,
   Play,
   Trash2,
 } from 'lucide-react'
 import type { ConversationProjection } from '../../types'
-import { useStudioStore } from '../store'
+import { useStudioStore, type StudioStore } from '../store'
 import { isDraftKey, type DraftAttachment, type SendOverrides } from '../types'
+import { isImageAttachment } from './attachmentPolicy'
 import {
   claimNextForSend,
   commitFollowUpSend,
@@ -24,6 +27,7 @@ import {
   handleGenerationTerminal,
   markWaitingGeneration,
   moveFollowUp,
+  pauseFollowUpQueue,
   parseFollowUpQueues,
   recoverFollowUpQueue,
   removeFollowUp,
@@ -59,6 +63,29 @@ function readAllQueues(): Record<string, FollowUpQueueState> {
 function readQueue(tabKey: string): FollowUpQueueState {
   const stored = readAllQueues()[tabKey]
   return recoverFollowUpQueue(stored ?? emptyFollowUpQueue())
+}
+
+// A tab switch remounts Composer while its send can still finish. Reuse that
+// queue until settlement so the response applies to the latest edits. A real
+// reload has no live requests and still follows the persisted recovery path.
+const pendingQueues = new WeakMap<StudioStore, Map<string, ReturnType<typeof createQueue>>>()
+
+function createQueue(tabKey: string) {
+  let current = readQueue(tabKey)
+  const listeners = new Set<() => void>()
+  return {
+    getSnapshot: () => current,
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    apply(next: FollowUpQueueState | ((queue: FollowUpQueueState) => FollowUpQueueState)) {
+      current = typeof next === 'function' ? next(current) : next
+      writeQueue(tabKey, current)
+      for (const listener of listeners) listener()
+      return current
+    },
+  }
 }
 
 function writeQueue(tabKey: string, queue: FollowUpQueueState): void {
@@ -120,6 +147,7 @@ export interface FollowUpQueueApi {
   enqueue: (input: FollowUpItemInput, waitGenerationId?: string | null) => QueuedFollowUp
   remove: (id: string) => void
   edit: (id: string, body: string) => void
+  finishEdit: (save: boolean) => void
   move: (id: string, direction: 'up' | 'down') => void
   sendNow: (id: string) => void
   resume: () => void
@@ -134,10 +162,12 @@ export function useFollowUpQueue(input: {
 }): FollowUpQueueApi {
   const { tabKey, projection, sending } = input
   const store = useStudioStore()
-  const [queue, setQueue] = useState<FollowUpQueueState>(() => readQueue(tabKey))
-  const [sendingNow, setSendingNow] = useState(false)
-  const queueRef = useRef(queue)
-  const inFlightRef = useRef(false)
+  const session = useMemo(
+    () => pendingQueues.get(store)?.get(tabKey) ?? createQueue(tabKey),
+    [store, tabKey],
+  )
+  const { apply: applyQueue, getSnapshot } = session
+  const queue = useSyncExternalStore(session.subscribe, getSnapshot, getSnapshot)
   const mountedRef = useRef(true)
 
   useEffect(() => {
@@ -149,32 +179,18 @@ export function useFollowUpQueue(input: {
 
   // Ensure recovered state (e.g. pendingSend -> paused) is persisted.
   useEffect(() => {
-    writeQueue(tabKey, queueRef.current)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tabKey])
-
-  const applyQueue = useCallback(
-    (
-      next:
-        | FollowUpQueueState
-        | ((current: FollowUpQueueState) => FollowUpQueueState),
-    ): FollowUpQueueState => {
-      const current = queueRef.current
-      const resolved = typeof next === 'function' ? next(current) : next
-      queueRef.current = resolved
-      writeQueue(tabKey, resolved)
-      if (mountedRef.current) setQueue(resolved)
-      return resolved
-    },
-    [tabKey],
-  )
+    writeQueue(tabKey, getSnapshot())
+  }, [tabKey, getSnapshot])
 
   const sendQueuedItem = useCallback(
     async (item: QueuedFollowUp): Promise<boolean> => {
-      if (inFlightRef.current) return false
-      inFlightRef.current = true
-      if (mountedRef.current) setSendingNow(true)
+      const pending = pendingQueues.get(store) ?? new Map<string, typeof session>()
+      if (pending.has(tabKey)) return false
+      pending.set(tabKey, session)
+      pendingQueues.set(store, pending)
+      let message = '发送失败，请检查目标、项目范围或附件后重试。'
       const overrides: SendOverrides = {
+        onQueueError: (reason) => { message = reason },
         targetKey: item.targetKey ?? null,
         modelId: item.modelId ?? null,
         reasoningEffort: item.reasoningEffort ?? 'auto',
@@ -186,26 +202,24 @@ export function useFollowUpQueue(input: {
         attachments: (item.attachments ?? []) as DraftAttachment[],
         skillBindings: item.skillBindings ?? [],
       }
+      let ok = false
       try {
-        const ok = await store.actions.send(tabKey, item.body, overrides)
-        if (ok) {
-          const latestProjection = store.getState().projections[tabKey]
-          const active = latestProjection?.studio?.activeGeneration ?? null
-          const latest = latestProjection?.studio?.latestGeneration ?? null
-          const generationId = active?.id ?? latest?.id ?? null
-          applyQueue((current) => commitFollowUpSend(current, generationId))
-          return true
-        }
-        const message =
-          store.getState().lastError || '发送失败，请检查目标、项目范围或附件后重试。'
+        ok = await store.actions.send(tabKey, item.body, overrides)
+      } catch (error) {
+        if (error instanceof Error && error.message) message = error.message
+      } finally {
+        pending.delete(tabKey)
+      }
+      if (!ok) {
         applyQueue((current) => rollbackFollowUpSend(current, item, message))
         return false
-      } finally {
-        inFlightRef.current = false
-        if (mountedRef.current) setSendingNow(false)
       }
+      const studio = store.getState().projections[tabKey]?.studio
+      const generationId = studio?.activeGeneration?.id ?? studio?.latestGeneration?.id ?? null
+      applyQueue((current) => commitFollowUpSend(current, generationId))
+      return true
     },
-    [applyQueue, store, tabKey],
+    [applyQueue, session, store, tabKey],
   )
 
   const enqueue = useCallback(
@@ -233,7 +247,7 @@ export function useFollowUpQueue(input: {
 
   const remove = useCallback(
     (id: string) => {
-      const current = queueRef.current
+      const current = getSnapshot()
       const index = current.items.findIndex((item) => item.id === id)
       const removed = index >= 0 ? current.items[index] : undefined
       if (!removed) return
@@ -256,12 +270,24 @@ export function useFollowUpQueue(input: {
         },
       )
     },
-    [applyQueue, store],
+    [applyQueue, getSnapshot, store],
   )
 
   const edit = useCallback(
     (id: string, body: string) => {
-      applyQueue((current) => updateFollowUpBody(current, id, body))
+      applyQueue((current) => ({ ...current, editing: { id, body } }))
+    },
+    [applyQueue],
+  )
+
+  const finishEdit = useCallback(
+    (save: boolean) => {
+      applyQueue((current) => {
+        const { editing, ...rest } = current
+        if (!editing) return current
+        if (save) return updateFollowUpBody(rest, editing.id, editing.body)
+        return rest.paused ? rest : pauseFollowUpQueue(rest, 'edit_cancelled')
+      })
     },
     [applyQueue],
   )
@@ -276,22 +302,25 @@ export function useFollowUpQueue(input: {
   const activeGenerationId = activeReplyGenerationId(projection)
 
   const resume = useCallback(() => {
-    const current = queueRef.current
+    const current = getSnapshot()
     if (!current.items.length) return
-    if (inFlightRef.current || current.pendingSend) return
-    const resumed = applyQueue((state) => resumeFollowUpQueue(state))
+    if (current.pendingSend || current.editing) return
+    const resumed = applyQueue((state) => ({
+      ...resumeFollowUpQueue(state),
+      waitGenId: activeGenerationId,
+    }))
     if (!activeGenerationId && !sending && resumed.items.length) {
       const claimed = claimNextForSend(resumed)
       if (!claimed) return
       applyQueue(claimed.queue)
       void sendQueuedItem(claimed.item)
     }
-  }, [activeGenerationId, applyQueue, sendQueuedItem, sending])
+  }, [activeGenerationId, applyQueue, getSnapshot, sendQueuedItem, sending])
 
   const sendNow = useCallback(
     (id: string) => {
-      if (inFlightRef.current) return
-      const current = queueRef.current
+      const current = getSnapshot()
+      if (current.pendingSend || current.editing) return
       const item = current.items.find((entry) => entry.id === id)
       if (!item) return
       if (activeGenerationId || sending) {
@@ -304,11 +333,6 @@ export function useFollowUpQueue(input: {
             waitGenId: state.waitGenId ?? activeGenerationId ?? null,
           }
         })
-        store.actions.showToast(
-          '当前回复生成中',
-          '已将这条排队消息移到队首，当前回复成功后自动发送。',
-          'info',
-        )
         return
       }
       const claimedQueue: FollowUpQueueState = {
@@ -322,12 +346,12 @@ export function useFollowUpQueue(input: {
       applyQueue(claimedQueue)
       void sendQueuedItem(item)
     },
-    [activeGenerationId, applyQueue, sendQueuedItem, sending, store],
+    [activeGenerationId, applyQueue, getSnapshot, sendQueuedItem, sending],
   )
 
   const clear = useCallback(() => {
-    if (inFlightRef.current) return
-    const previous = queueRef.current
+    const previous = getSnapshot()
+    if (previous.pendingSend || previous.editing) return
     if (!previous.items.length && !previous.paused) return
     applyQueue(emptyFollowUpQueue())
     store.actions.showToast(
@@ -348,12 +372,12 @@ export function useFollowUpQueue(input: {
         },
       },
     )
-  }, [applyQueue, store])
+  }, [applyQueue, getSnapshot, store])
 
   // Reconcile restored/enqueued items with real reply generation transitions.
   useEffect(() => {
     if (isDraftKey(tabKey)) return
-    const current = queueRef.current
+    const current = getSnapshot()
     if (current.pendingSend) return
     if (activeGenerationId) {
       if (!current.paused && current.items.length > 0 && !current.waitGenId) {
@@ -390,6 +414,7 @@ export function useFollowUpQueue(input: {
   }, [
     activeGenerationId,
     applyQueue,
+    getSnapshot,
     projection,
     queue,
     sendQueuedItem,
@@ -399,10 +424,11 @@ export function useFollowUpQueue(input: {
 
   return {
     queue,
-    sendingNow,
+    sendingNow: queue.pendingSend,
     enqueue,
     remove,
     edit,
+    finishEdit,
     move,
     sendNow,
     resume,
@@ -418,13 +444,16 @@ const PAUSE_REASON_LABEL: Record<string, string> = {
   unknown: '状态未知',
   send_failed: '发送失败',
   pending_send: '上次发送已中断',
+  edit_cancelled: '已恢复原文',
 }
 
 export interface FollowUpQueueCardProps {
   queue: FollowUpQueueState
   sendingNow: boolean
+  generating: boolean
   readOnly?: boolean
   onEdit: (id: string, body: string) => void
+  onFinishEdit: (save: boolean) => void
   onRemove: (id: string) => void
   onMove: (id: string, direction: 'up' | 'down') => void
   onSendNow: (id: string) => void
@@ -435,16 +464,18 @@ export interface FollowUpQueueCardProps {
 export function FollowUpQueueCard({
   queue,
   sendingNow,
+  generating,
   readOnly = false,
   onEdit,
+  onFinishEdit,
   onRemove,
   onMove,
   onSendNow,
   onResume,
   onClear,
 }: FollowUpQueueCardProps) {
-  const [editingId, setEditingId] = useState<string | null>(null)
-  const [draftBody, setDraftBody] = useState('')
+  const draftBody = queue.editing?.body ?? ''
+  const busy = sendingNow || Boolean(queue.editing)
   const cardRef = useRef<HTMLDivElement>(null)
   if (queue.items.length === 0 && !queue.paused) return null
   const reasonLabel = PAUSE_REASON_LABEL[queue.pauseReason] ?? (queue.pauseReason || '已暂停')
@@ -454,41 +485,38 @@ export function FollowUpQueueCard({
       const row = Array.from(
         cardRef.current?.querySelectorAll<HTMLElement>('[data-followup-item]') ?? [],
       ).find((node) => node.dataset.followupItem === id)
-      row?.querySelector<HTMLButtonElement>('[data-followup-action="edit"]')?.focus({
-        preventScroll: true,
-      })
+      const button = row?.querySelector<HTMLButtonElement>('[data-followup-action="edit"]')
+      const target = button && !button.disabled ? button : document.getElementById('message')
+      target?.focus({ preventScroll: true })
     })
   }
 
-  const canSave = (item: QueuedFollowUp) =>
-    draftBody.trim().length > 0 || Boolean(item.attachments && item.attachments.length > 0)
-
-  const beginEdit = (item: QueuedFollowUp) => {
-    setEditingId(item.id)
-    setDraftBody(item.body)
+  const canSave = (item: QueuedFollowUp) => {
+    if (draftBody.length > 40_000) return false
+    if (draftBody.trim()) return true
+    const attachments = item.attachments as DraftAttachment[] | undefined
+    return attachments?.some((file) => typeof file?.name === 'string' && isImageAttachment(file)) ?? false
   }
 
   const cancelEdit = (item: QueuedFollowUp) => {
-    setEditingId(null)
-    setDraftBody('')
+    onFinishEdit(false)
     focusEditButton(item.id)
   }
 
   const commitEdit = (item: QueuedFollowUp) => {
     if (!canSave(item)) return
-    onEdit(item.id, draftBody)
-    setEditingId(null)
-    setDraftBody('')
+    onFinishEdit(true)
     focusEditButton(item.id)
   }
 
   const onEditKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>, item: QueuedFollowUp) => {
-    if (event.nativeEvent.isComposing) return
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
-      commitEdit(item)
+      if (!event.repeat) commitEdit(item)
     } else if (event.key === 'Escape') {
       event.preventDefault()
+      event.stopPropagation()
       cancelEdit(item)
     }
   }
@@ -497,19 +525,23 @@ export function FollowUpQueueCard({
     <div
       ref={cardRef}
       className={`conv-queue conv-followup${queue.paused ? ' conv-followup--paused' : ''}`}
-      role="status"
+      role="group"
       aria-label={`排队跟进 ${queue.items.length} 条`}
       data-followup-queue="true"
     >
       <div className="conv-followup-head">
-        <span className="conv-followup-title">
+        <span className="conv-followup-title" role="status">
           <Clock3 size={12} aria-hidden="true" />
           排队跟进 · {queue.items.length} 条
-          {queue.paused ? (
+          {queue.editing ? (
+            <em className="conv-followup-paused">
+              {queue.paused ? '编辑中，队列已暂停' : '编辑中，保存后继续'}
+            </em>
+          ) : queue.paused ? (
             <em className="conv-followup-paused" title={reasonLabel}>
               已暂停 · {reasonLabel}
             </em>
-          ) : null}
+          ) : generating ? ' · 生成后发送' : null}
         </span>
         <span className="conv-followup-head-actions">
           {queue.paused && queue.items.length > 0 && !readOnly ? (
@@ -517,7 +549,7 @@ export function FollowUpQueueCard({
               type="button"
               className="conv-followup-btn conv-followup-resume"
               onClick={onResume}
-              disabled={sendingNow}
+              disabled={busy}
               title="继续按顺序自动发送队列"
             >
               继续队列
@@ -528,7 +560,7 @@ export function FollowUpQueueCard({
               type="button"
               className="conv-followup-btn"
               onClick={onClear}
-              disabled={sendingNow}
+              disabled={busy}
               title="清空排队消息"
             >
               清空
@@ -537,7 +569,7 @@ export function FollowUpQueueCard({
         </span>
       </div>
       {queue.items.map((item, index) => {
-        const editing = editingId === item.id
+        const editing = !readOnly && queue.editing?.id === item.id
         return (
           <div className="conv-followup-row" key={item.id} data-followup-item={item.id}>
             <span className="conv-queue-seq" aria-hidden="true">
@@ -547,7 +579,7 @@ export function FollowUpQueueCard({
               <div className="conv-followup-edit">
                 <textarea
                   value={draftBody}
-                  onChange={(event) => setDraftBody(event.target.value)}
+                  onChange={(event) => onEdit(item.id, event.target.value)}
                   onKeyDown={(event) => onEditKeyDown(event, item)}
                   autoFocus
                   rows={2}
@@ -565,7 +597,7 @@ export function FollowUpQueueCard({
                     type="button"
                     className="conv-followup-btn primary"
                     disabled={!canSave(item)}
-                    title={canSave(item) ? '保存排队消息' : '输入内容或保留附件后才能保存'}
+                    title={canSave(item) ? '保存排队消息' : '请输入不超过 40000 字的正文，或保留图片附件'}
                     onClick={() => commitEdit(item)}
                   >
                     保存
@@ -588,7 +620,7 @@ export function FollowUpQueueCard({
                       type="button"
                       className="conv-followup-icon"
                       onClick={() => onMove(item.id, 'up')}
-                      disabled={index === 0 || sendingNow}
+                      disabled={index === 0 || busy}
                       aria-label={`上移排队消息 ${index + 1}`}
                       title="上移"
                     >
@@ -598,7 +630,7 @@ export function FollowUpQueueCard({
                       type="button"
                       className="conv-followup-icon"
                       onClick={() => onMove(item.id, 'down')}
-                      disabled={index === queue.items.length - 1 || sendingNow}
+                      disabled={index === queue.items.length - 1 || busy}
                       aria-label={`下移排队消息 ${index + 1}`}
                       title="下移"
                     >
@@ -608,8 +640,8 @@ export function FollowUpQueueCard({
                       type="button"
                       className="conv-followup-icon"
                       data-followup-action="edit"
-                      onClick={() => beginEdit(item)}
-                      disabled={sendingNow}
+                      onClick={() => onEdit(item.id, item.body)}
+                      disabled={Boolean(queue.editing)}
                       aria-label={`编辑排队消息 ${index + 1}`}
                       title="编辑"
                     >
@@ -619,17 +651,17 @@ export function FollowUpQueueCard({
                       type="button"
                       className="conv-followup-icon"
                       onClick={() => onSendNow(item.id)}
-                      disabled={sendingNow}
-                      aria-label={`立即发送排队消息 ${index + 1}`}
-                      title="立即发送"
+                      disabled={busy || (generating && index === 0)}
+                      aria-label={generating ? `将排队消息 ${index + 1} 移到队首` : `立即发送排队消息 ${index + 1}`}
+                      title={generating ? '移到队首' : '立即发送'}
                     >
-                      <Play size={12} aria-hidden="true" />
+                      {generating ? <ArrowUpToLine size={14} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
                     </button>
                     <button
                       type="button"
                       className="conv-followup-icon conv-followup-remove"
                       onClick={() => onRemove(item.id)}
-                      disabled={sendingNow}
+                      disabled={busy}
                       aria-label={`删除排队消息 ${index + 1}`}
                       title="删除"
                     >
@@ -642,11 +674,9 @@ export function FollowUpQueueCard({
           </div>
         )
       })}
-      {queue.items.length > 0 ? (
+      {queue.editing ? (
         <div className="conv-followup-foot">
-          {queue.paused
-            ? '队列已暂停，保留全部消息；可继续队列或立即发送某一条。'
-            : '当前回复成功后自动发送下一条；失败或停止会暂停并保留队列。'}
+          Enter 保存 · Shift Enter 换行 · Esc 恢复原文并暂停
         </div>
       ) : null}
     </div>

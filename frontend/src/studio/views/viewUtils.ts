@@ -13,6 +13,7 @@ import type {
   WorkConversationPlan,
   WorkConversationPlanStep,
 } from '../../types'
+import type { DiffFocusTarget } from '../reviewNotesApi'
 
 export type Tone = 'idle' | 'active' | 'ok' | 'warn' | 'error' | 'info' | 'neutral'
 
@@ -510,6 +511,21 @@ export function sortedAttempts(attempts: RunAttempt[] | null | undefined): RunAt
   })
 }
 
+/** An explicit jump must never fall through to a different run's evidence. */
+export function focusedAttempt(
+  attempts: RunAttempt[],
+  focus: DiffFocusTarget | null,
+  preferred: (attempt: RunAttempt) => boolean,
+): RunAttempt | null {
+  if (!focus) return null
+  const matching = attempts.filter((attempt) =>
+    (!attempt.conversationId || attempt.conversationId === focus.conversationId) &&
+    (!focus.projectId || attempt.projectId === focus.projectId),
+  )
+  if (focus.attemptId) return matching.find((attempt) => attempt.id === focus.attemptId) ?? null
+  return matching.find(preferred) ?? matching[0] ?? null
+}
+
 export function activeAttempts(projection: ConversationProjection): RunAttempt[] {
   const activeIds = new Set(projection.activeAttemptIds ?? [])
   return sortedAttempts(projection.attempts).filter(
@@ -754,6 +770,7 @@ export function attemptsForNode(
 ): RunAttempt[] {
   const stepAttemptIds = new Set(steps.map((step) => step.attemptId).filter((value): value is string => !!value))
   return (attempts ?? []).filter((attempt) => {
+    if (attempt.projectId && attempt.projectId !== node.projectId) return false
     if (node.memberId && attempt.memberId) return attempt.memberId === node.memberId
     if (node.memberId && stepAttemptIds.has(attempt.id)) return true
     return attempt.projectId === node.projectId
@@ -806,6 +823,15 @@ export function attemptStep(
     steps.find((step) => step.projectId === attempt.projectId) ??
     null
   )
+}
+
+export function attemptTitle(attempt: RunAttempt, projection: ConversationProjection): string {
+  const step = attemptStep(attempt, projection.plan)
+  if (step?.attemptId === attempt.id && step.title) return step.title
+  const evidence = deliverySteps(projection).find(
+    (entry) => entry.projectId === attempt.projectId && entry.attemptId === attempt.id,
+  )
+  return evidence?.title || (!step?.attemptId ? step?.title : '') || attemptKindLabel(attempt)
 }
 
 export function authorLabel(

@@ -115,6 +115,14 @@ async function main() {
     const checkbox = row.locator('input[type="checkbox"]')
     if (!(await checkbox.isChecked())) await checkbox.check()
   }
+  const responder = groupDialog.getByRole('combobox', { name: '默认回应者' })
+  const alphaCheck = memberLabels.filter({ hasText: alphaBot.name }).getByRole('checkbox')
+  assert.equal(await responder.inputValue(), alphaBot.id)
+  await alphaCheck.uncheck()
+  assert.equal(await responder.inputValue(), '')
+  assert.ok(await groupDialog.getByRole('button', { name: '创建群聊' }).isDisabled())
+  await alphaCheck.check()
+  assert.equal(await responder.inputValue(), alphaBot.id)
   await groupDialog.locator('input[name="groupName"]').fill('发布验证群')
   await groupDialog.getByRole('button', { name: /创建群聊/ }).click()
   await groupDialog.waitFor({ state: 'hidden' })
@@ -162,17 +170,24 @@ async function main() {
   // Edit the room from the sidebar and verify the title updates.
   await groupRow.locator('.group-edit').click()
   await groupDialog.waitFor({ state: 'visible' })
-  await groupDialog.locator('.studio-group-delete').click()
-  assert.equal(
-    await groupDialog.locator('.modal-actions button').filter({ hasText: /^取消$/ }).count(),
-    1,
-    'delete confirmation must expose only one cancel action',
-  )
-  await groupDialog.locator('.modal-actions button').filter({ hasText: /^取消$/ }).click()
+  assert.equal(await responder.inputValue(), alphaBot.id)
+  await responder.selectOption(betaBot.id)
   await groupDialog.locator('input[name="groupName"]').fill('发布验证群 · 已更新')
+  await groupDialog.locator('.studio-group-delete').click()
+  const keepGroup = groupDialog.getByRole('button', { name: '保留群聊' })
+  assert.equal(await keepGroup.count(), 1, 'delete confirmation must expose one keep action')
+  assert.deepEqual(await groupDialog.locator('.modal-actions button').allTextContents(), ['保留群聊', '删除群聊和记录'])
+  assert.ok(await keepGroup.evaluate((button) => document.activeElement === button))
+  assert.ok(await groupDialog.locator('input[name="groupName"]').isHidden())
+  assert.equal(await groupDialog.locator('.studio-group-delete-confirm strong').innerText(), '发布验证群')
+  await keepGroup.click()
+  assert.ok(await groupDialog.locator('.studio-group-delete').evaluate((button) => document.activeElement === button))
+  assert.equal(await responder.inputValue(), betaBot.id)
+  assert.equal(await groupDialog.locator('input[name="groupName"]').inputValue(), '发布验证群 · 已更新')
   await groupDialog.getByRole('button', { name: /保存更改/ }).click()
   await groupDialog.waitFor({ state: 'hidden' })
   assert.match(await groupRow.innerText(), /发布验证群 · 已更新/)
+  assert.equal((await api('GET', `/studio/groups/${roomId}`)).item.members[0].profileId, betaBot.id)
 
   // 3. Multi-repo space supports a manually selected coordinator and a Bot repo owner.
   const ordersRepo = makeRepo(root, 'orders')

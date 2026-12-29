@@ -14,6 +14,7 @@ import {
   Download,
   FileText,
   GitBranch,
+  Hash,
   History,
   Keyboard,
   MessageSquare,
@@ -30,7 +31,7 @@ import {
 import type { LucideIcon } from 'lucide-react'
 import type { ConversationProjection } from '../../types'
 import { useStudio, useStudioActions, useStudioStore } from '../store'
-import { forgetDraftAttachment } from '../attachments'
+import { clearDraftWithUndo } from './draftUndo'
 import { formatShortTime, type StudioConversationView, type StudioLens } from '../types'
 import {
   STATE_LABEL,
@@ -42,7 +43,7 @@ import {
 import { useReplayControls } from './useReplayControls'
 import { copyTextToClipboard } from './clipboard'
 import { buildConversationMarkdown, conversationMarkdownFilename } from './conversationExport'
-import { cleanTitle } from '../shell/utils'
+import { cleanTitle, modLabel } from '../shell/utils'
 import ChatSettingsMenu from './ChatSettingsMenu'
 
 export interface DocHeaderProps {
@@ -145,9 +146,10 @@ export default function DocHeader({
         ?.focus({ preventScroll: true })
     })
     const onPointerDown = (event: PointerEvent) => {
-      if (headerRef.current && !headerRef.current.contains(event.target as Node)) {
-        setOpenPop(null)
-      }
+      const trigger = openPop === 'clock' ? clockBtnRef.current : moreBtnRef.current
+      if (trigger?.contains(event.target as Node)) return
+      if (event.target instanceof Element && event.target.closest('.conv-doc-pop')) return
+      setOpenPop(null)
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
@@ -258,21 +260,11 @@ export default function DocHeader({
     ? draftTitle
     : conversation?.title?.trim() || listTitle
   const title = cleanTitle(rawTitle) || (isDraft || rawTitle ? rawTitle : loading ? '正在载入会话…' : '未命名会话')
-  const branch = isDraft
-    ? draftBranch || '草稿'
-    : projection
-      ? projection.bindings.find((binding) => binding.branch)?.branch ||
-        conversation?.code ||
-        conversation?.id ||
-        ''
-      : ''
-  const branchTitle = isDraft
-    ? draftBranch
-      ? `草稿 · 分支 ${draftBranch}`
-      : '草稿（未发送）'
-    : projection
-      ? `分支 ${branch} · 会话 ${conversation?.id ?? ''}`
-      : ''
+  const branch = isDraft ? draftBranch : projection?.bindings.find((binding) => binding.branch)?.branch
+  const identifier = isDraft ? '草稿' : conversation?.code || conversation?.id
+  const branchLabel = branch || identifier?.replace(/^CNV-/, '')
+  const branchTitle = [branch ? `分支 ${branch}` : '', isDraft ? '草稿（未发送）' : `会话 ${conversation?.id ?? ''}`]
+    .filter(Boolean).join(' · ')
   const state = conversation?.state ?? 'active'
   const activeMap = viewLensMatch(view, lens)
   const groupRoom = !isDraft ? projection?.studio?.group ?? null : null
@@ -285,10 +277,11 @@ export default function DocHeader({
       <h1 className="ellipsis conv-doc-title" title={title}>
         {title}
       </h1>
-      {branch && !groupRoom ? (
+      {branchLabel && !groupRoom ? (
         <span className="branch conv-branch" title={branchTitle}>
-          <GitBranch size={13} aria-hidden="true" />
-          <span className="ellipsis conv-branch-label">{branch}</span>
+          {branch ? <GitBranch size={13} aria-hidden="true" /> : <Hash size={13} aria-hidden="true" />}
+          <span className="ellipsis conv-branch-label">{branchLabel}</span>
+          <span className="conv-branch-short">{branchLabel.slice(-4)}</span>
         </span>
       ) : null}
       {groupRoom ? (
@@ -343,7 +336,7 @@ export default function DocHeader({
           type="button"
           className="icon conv-doc-search"
           aria-label="在会话中搜索"
-          title="在会话中搜索 · Ctrl/⌘ F"
+          title={`在会话中搜索 · ${modLabel('F')}`}
           onClick={() => {
             setOpenPop(null)
             onOpenSearch()
@@ -420,12 +413,12 @@ export default function DocHeader({
                       </div>
                     ) : null}
                   </>
-                ) : (
+                ) : projection.replay?.snapshots.length ? (
                   <div className="conv-pop-row">
                     <span>已保存快照</span>
-                    <b>{projection.replay?.snapshots.length ?? 0} 个</b>
+                    <b>{projection.replay.snapshots.length} 个</b>
                   </div>
-                )}
+                ) : null}
               </div>
               {replay && projection.replay?.unavailableReason ? (
                 <p className="conv-pop-warn">{projection.replay.unavailableReason}</p>
@@ -481,6 +474,8 @@ export default function DocHeader({
                       })}
                   </div>
                 </>
+              ) : !replay ? (
+                <p className="conv-snap-hint">暂无历史快照。工程任务提交方案、暂停调度或验收交付时会自动保存快照。</p>
               ) : null}
               <div className="conv-pop-actions">
                 <button
@@ -530,12 +525,13 @@ export default function DocHeader({
                 className="conv-doc-menu-item"
                 onClick={() => {
                   setOpenPop(null)
+                    moreBtnRef.current?.focus({ preventScroll: true })
                   onOpenSearch()
                 }}
               >
                 <Search size={14} aria-hidden="true" />
                 <span className="flex">搜索会话内容</span>
-                <kbd>Ctrl F</kbd>
+                <kbd>{modLabel('F')}</kbd>
               </button>
             ) : null}
             {!isDraft && onNavigateUser ? (
@@ -575,6 +571,7 @@ export default function DocHeader({
                 className="conv-doc-menu-item"
                 onClick={() => {
                   setOpenPop(null)
+                  moreBtnRef.current?.focus({ preventScroll: true })
                   onOpenShortcuts()
                 }}
               >
@@ -583,6 +580,7 @@ export default function DocHeader({
                 <kbd>?</kbd>
               </button>
             ) : null}
+            {!isDraft ? <div role="separator" /> : null}
             {!isDraft && projection?.items.some((item) => item.kind === 'message') ? (
               <>
                 <button
@@ -604,12 +602,6 @@ export default function DocHeader({
                   <span className="flex">导出会话 Markdown</span>
                 </button>
               </>
-            ) : null}
-            {!isDraft ? (
-              <button type="button" role="menuitem" className="conv-doc-menu-item" onClick={refresh}>
-                <RefreshCw size={14} aria-hidden="true" />
-                刷新会话
-              </button>
             ) : null}
             {!isDraft && conversation ? (
               <button
@@ -633,6 +625,13 @@ export default function DocHeader({
                 复制标题
               </button>
             ) : null}
+            <div role="separator" />
+            {!isDraft ? (
+              <button type="button" role="menuitem" className="conv-doc-menu-item" onClick={refresh}>
+                <RefreshCw size={14} aria-hidden="true" />
+                刷新会话
+              </button>
+            ) : null}
             <button
               type="button"
               role="menuitem"
@@ -644,6 +643,7 @@ export default function DocHeader({
             >
               <Plus size={14} aria-hidden="true" />
               新建会话
+              <kbd>{modLabel('N')}</kbd>
             </button>
             {isDraft ? (
               <button
@@ -652,43 +652,7 @@ export default function DocHeader({
                 className="conv-doc-menu-item"
                 onClick={() => {
                   setOpenPop(null)
-                  const current = store.getState().drafts[tabKey]
-                  if (!current) return
-                  const snapshot = {
-                    body: current.body ?? '',
-                    attachments: [...(current.attachments ?? [])],
-                    skillBindings: [...(current.skillBindings ?? [])],
-                  }
-                  const hasContent =
-                    snapshot.body.trim().length > 0 ||
-                    snapshot.attachments.length > 0 ||
-                    snapshot.skillBindings.length > 0
-                  actions.clearDraft(tabKey)
-                  if (!hasContent) return
-                  const attachmentIds = snapshot.attachments
-                    .map((attachment) => attachment.id)
-                    .filter(Boolean)
-                  const cleanupTimer = window.setTimeout(() => {
-                    for (const id of attachmentIds) forgetDraftAttachment(id)
-                  }, 8600)
-                  actions.showToast(
-                    '已清空草稿',
-                    snapshot.attachments.length
-                      ? '正文、附件与技能绑定已移除。'
-                      : '正文与技能绑定已移除。',
-                    'info',
-                    {
-                      label: '撤销',
-                      onClick: () => {
-                        window.clearTimeout(cleanupTimer)
-                        if (!store.getState().drafts[tabKey]) return
-                        actions.updateDraft(tabKey, snapshot)
-                        window.requestAnimationFrame(() => {
-                          document.getElementById('message')?.focus({ preventScroll: true })
-                        })
-                      },
-                    },
-                  )
+                  clearDraftWithUndo(store, tabKey)
                 }}
               >
                 <Trash2 size={14} aria-hidden="true" />

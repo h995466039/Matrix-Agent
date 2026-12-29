@@ -73,6 +73,13 @@ import {
   subscribeTheme,
 } from './theme'
 import { parseStudioHash, studioHashFor } from './studioRoutes'
+import {
+  clampSettingsWidth,
+  SETTINGS_NAV_WIDTH_MIN,
+  SETTINGS_NAV_WIDTH_MAX,
+  SETTINGS_BENCH_WIDTH_MIN,
+  SETTINGS_BENCH_WIDTH_MAX,
+} from './pages/settings/settingsUx'
 import { normalizeReasoningEffortChoice } from './reasoning'
 import {
   contentDraftKeys,
@@ -123,13 +130,6 @@ interface DraftSkillBinding {
 
 type DraftRecord = DraftState & {
   selection?: DraftSelection
-  skillBindings?: DraftSkillBinding[]
-  /**
-   * True when projectIds is an explicit/restored turn scope (including an
-   * explicit empty scope). False only for an unknown legacy fallback that
-   * still requires the user to confirm the conversation member scope.
-   */
-  projectScopeKnown?: boolean
 }
 
 function normalizeSkillBindings(value: unknown): DraftSkillBinding[] {
@@ -611,6 +611,7 @@ const initialState: StudioInternalState = {
   activeProjectFilter: null,
   toast: null,
   sending: false,
+  sendingDraft: null,
   lastError: null,
   replayAt: null,
   online: true,
@@ -634,7 +635,6 @@ export class StudioStore {
   private hashBound = false
   private pendingRequests = new Map<string, { key: string; clientId: string }>()
   private toastSeq = 0
-  private toastTimer: number | null = null
   private projectionSeq = new Map<string, number>()
   private projectionEventEpoch = new Map<string, number>()
   private targetsRefreshSeq = 0
@@ -662,13 +662,17 @@ export class StudioStore {
     patch: Partial<StudioInternalState> | ((state: StudioInternalState) => Partial<StudioInternalState>),
   ): void {
     const next = typeof patch === 'function' ? patch(this.state) : patch
+    const tabChanged = next.activeTab !== undefined && next.activeTab !== this.state.activeTab
     this.state = { ...this.state, ...next }
+    if (tabChanged) this.state.lastError = null
     for (const listener of this.listeners) listener()
   }
 
-  private setDraft(key: string, draft: DraftRecord): void {
+  private setDraft(key: string, draft: DraftRecord, uploadProgress = false): void {
     const drafts = { ...this.state.drafts, [key]: draft }
-    this.set({ drafts })
+    // Upload status advances the submitted draft without creating a user edit.
+    const stillSending = uploadProgress && this.state.sendingDraft === this.state.drafts[key]
+    this.set(stillSending ? { drafts, sendingDraft: draft } : { drafts })
     writeDrafts(drafts)
   }
 
@@ -703,19 +707,9 @@ export class StudioStore {
       tone,
       ...(action ? { action } : {}),
     }
-    if (this.toastTimer != null) {
-      window.clearTimeout(this.toastTimer)
-      this.toastTimer = null
-    }
+    // Toast owns the countdown so hovering or focusing an undo action pauses it.
+    this.state.toast?.action?.onDismiss?.()
     this.set({ toast })
-    // Fallback dismissal in case the Toast component is not mounted; matches
-    // (and stays slightly longer than) the Toast countdown, especially for
-    // actionable toasts that pause on hover/focus.
-    const timeout = action ? 8000 : tone === 'error' ? 6000 : 3600
-    this.toastTimer = window.setTimeout(() => {
-      this.toastTimer = null
-      if (this.state.toast?.id === toast.id) this.set({ toast: null })
-    }, timeout)
   }
 
   private scheduleRefresh(conversationId: string, delay = 120): void {
@@ -1757,9 +1751,8 @@ export class StudioStore {
       page: 'conversation',
       replayAt: null,
       newConversationView: 'chat',
-      // The prototype's fresh-session pane mode collapses the workbench to the
-      // rail; Bot/Agent drafts open the details pane with their profile info.
-      benchOpen: profileDraftTarget,
+      // Boot restores the saved layout even when there are no prior sessions.
+      benchOpen: profileDraftTarget || (!this.state.booted && this.state.benchOpen),
       ...(profileDraftTarget ? { benchTab: 'details' as const } : {}),
     })
     writePrefs(this.state)
@@ -2027,8 +2020,31 @@ export class StudioStore {
   }
 
   send = async (key: string, body?: string, overrides?: SendOverrides): Promise<boolean> => {
+    if (this.state.sending) return false
+    // Capture the immutable revision before any asynchronous lookup. The composer
+    // may be unmounted and reopened while this request is still in flight.
+    const sendingDraft = overrides?.onQueueError ? null : this.state.drafts[key] ?? null
+    this.set({ sending: true, sendingDraft, lastError: null })
+    try {
+      return await this.submitInput(key, body, overrides)
+    } finally {
+      this.set({ sending: false, sendingDraft: null })
+    }
+  }
+
+  private async submitInput(key: string, body?: string, overrides?: SendOverrides): Promise<boolean> {
     const isDraft = isDraftKey(key)
-    const { targetAttemptId, ...draftOverrides } = overrides ?? {}
+    const { targetAttemptId, onQueueError, ...draftOverrides } = overrides ?? {}
+    const warn = (title: string, message: string, tone: 'warn' | 'error' = 'warn'): false => {
+      if (onQueueError) {
+        onQueueError(message)
+      } else if (this.state.activeTab === key && this.state.page === 'conversation') {
+        this.set({ lastError: message })
+      } else {
+        this.pushToast(title, message, tone)
+      }
+      return false
+    }
     const currentDraft: DraftRecord = {
       ...(this.state.drafts[key] ??
         (isDraft ? this.makeDraftRecord() : this.makeConversationDraft(key))),
@@ -2037,8 +2053,7 @@ export class StudioStore {
     const text = (body ?? currentDraft.body).trim()
     const draftAttachments = (currentDraft.attachments ?? []) as StudioDraftAttachment[]
     if (!text && draftAttachments.length === 0) {
-      this.pushToast('还没有内容', '先写下要发送的消息。', 'warn')
-      return false
+      return warn('还没有内容', '先写下要发送的消息。')
     }
     const conversationId = isDraft ? null : key
     if (!isDraft && !this.state.projections[key]) {
@@ -2054,23 +2069,17 @@ export class StudioStore {
         if (missing.length) {
           const message =
             '所选项目尚未加入当前会话，请先在“项目范围”中点击“应用范围”将其加入会话后再发送。'
-          this.set({ lastError: message, sending: false })
-          this.pushToast('项目尚未加入会话', message, 'warn')
-          return false
+          return warn('项目尚未加入会话', message)
         }
       }
     }
     const resolution = this.resolveEffectiveTarget(currentDraft, conversationId)
     if (resolution.unavailable) {
-      const message = resolution.unavailableReason
-      this.set({ lastError: message, sending: false })
-      this.pushToast('原目标已停用或不可用', message, 'warn')
-      return false
+      return warn('原目标已停用或不可用', resolution.unavailableReason)
     }
     const resolvedTarget = resolution.target
     if (!resolvedTarget) {
-      this.pushToast('没有可用目标', '请先在设置中配置模型或 Agent。', 'warn')
-      return false
+      return warn('没有可用目标', '请先在设置中配置模型或 Agent。')
     }
     const targetAvailability = targetAvailabilityInfo(resolvedTarget)
     if (
@@ -2079,9 +2088,7 @@ export class StudioStore {
       targetAvailability.unavailable
     ) {
       const message = `${targetAvailability.label}：${targetAvailability.reason}；原草稿与工程任务意图已保留，已阻止发送。请先点击“切换为普通回复”后再发送。`
-      this.set({ lastError: message, sending: false })
-      this.pushToast('工程任务不可用', message, 'warn')
-      return false
+      return warn('工程任务不可用', message)
     }
     const effectiveRoute: 'reply' | 'task' =
       currentDraft.route === 'task' && isTargetTaskCapable(resolvedTarget) ? 'task' : 'reply'
@@ -2089,9 +2096,7 @@ export class StudioStore {
       if (overrides?.timing !== 'steer' || !targetAttemptId || effectiveRoute !== 'task') {
         const message =
           'Ctrl/Cmd+Enter 插话仅支持工程任务进行中且已选择工程任务路线；当前未发送。'
-        this.set({ lastError: message, sending: false })
-        this.pushToast('不支持插话', message, 'warn')
-        return false
+        return warn('不支持插话', message)
       }
     }
     const modelsForSend =
@@ -2119,14 +2124,11 @@ export class StudioStore {
       route: effectiveRoute,
     })
     if (!attachmentCheck.hasContent) {
-      this.pushToast('还没有内容', '先写下要发送的消息。', 'warn')
-      return false
+      return warn('还没有内容', attachmentCheck.reason || '先写下要发送的消息。')
     }
     if (!attachmentCheck.ok) {
       const message = attachmentCheck.reason || '附件不能随当前模型发送。'
-      this.set({ lastError: message, sending: false })
-      this.pushToast('图片附件无法发送', message, 'warn')
-      return false
+      return warn(attachmentCheck.hasImages ? '图片附件无法发送' : '附件无法发送', message)
     }
     const input = this.buildInput(
       { ...currentDraft, body: text },
@@ -2137,7 +2139,30 @@ export class StudioStore {
     const syncDraftAttachments = (next: StudioDraftAttachment[]) => {
       const latest = this.state.drafts[key] as DraftRecord | undefined
       if (latest) {
-        this.setDraft(key, { ...latest, attachments: next as DraftAttachment[] })
+        const byId = new Map(next.map((attachment) => [attachment.id, attachment]))
+        const attachments = latest.attachments.map((item) => byId.get(item.id) ?? item)
+        this.setDraft(key, { ...latest, attachments }, true)
+      }
+    }
+    const draftAfterSend = (): DraftRecord => {
+      const latest = this.state.drafts[key] as DraftRecord | undefined
+      const sentIds = new Set(draftAttachments.map((item) => item.id))
+      const attachments = (latest?.attachments ?? []).filter((item) => !sentIds.has(item.id))
+      if (latest && latest !== this.state.sendingDraft) return { ...latest, attachments }
+      return {
+        ...currentDraft,
+        body: '',
+        attachments,
+        skillBindings: [],
+        targetKey: targetKeyOf(resolvedTarget),
+        modelId: resolvedTarget.kind === 'team'
+          ? null
+          : currentDraft.modelId ?? resolvedTarget.defaultModelId ?? null,
+        route: input.route,
+        intent: input.intent ?? currentDraft.intent,
+        projectIds: input.projectIds,
+        projectScopeKnown: true,
+        selection: 'explicit',
       }
     }
     const fingerprint = JSON.stringify({
@@ -2164,7 +2189,6 @@ export class StudioStore {
       this.pendingRequests.set(fingerprint, pending)
     }
     input.clientId = pending.clientId
-    this.set({ sending: true, lastError: null })
     try {
       if (isDraft) {
         let newId: string
@@ -2174,23 +2198,22 @@ export class StudioStore {
           // duplicate conversations or re-upload ready files.
           let targetConversationId =
             draftAttachments.find((attachment) => attachment.uploadConversationId)?.uploadConversationId ?? null
+          let uploadAttachments = draftAttachments
           if (!targetConversationId) {
             const empty = await createStudioConversation(
               input.projectIds.length ? { projectIds: input.projectIds } : {},
               pending.key,
             )
             targetConversationId = empty.conversation.id
-            const bound = draftAttachments.map((attachment) => ({
+            uploadAttachments = draftAttachments.map((attachment) => ({
               ...attachment,
               uploadConversationId: targetConversationId!,
             }))
-            syncDraftAttachments(bound)
+            syncDraftAttachments(uploadAttachments)
           }
-          const latestAttachments =
-            ((this.state.drafts[key]?.attachments ?? draftAttachments) as StudioDraftAttachment[])
           const uploaded = await uploadDraftAttachments({
             conversationId: targetConversationId,
-            attachments: latestAttachments,
+            attachments: uploadAttachments,
             onProgress: syncDraftAttachments,
           })
           const inputWithAttachments: StudioInput = {
@@ -2226,34 +2249,13 @@ export class StudioStore {
         }
         this.pendingRequests.delete(fingerprint)
         const tabs = this.state.tabs.map((tab) => (tab === key ? newId : tab))
-        const nextTabs = tabs.includes(newId) ? tabs : [...tabs, newId]
-        const carriedDraft: DraftRecord = {
-          ...currentDraft,
-          body: '',
-          attachments: [],
-          skillBindings: [],
-          targetKey: targetKeyOf(resolvedTarget),
-          modelId:
-            resolvedTarget.kind === 'model'
-              ? currentDraft.modelId ?? resolvedTarget.defaultModelId ?? null
-              : resolvedTarget.kind === 'team'
-                ? null
-                : currentDraft.modelId ?? resolvedTarget.defaultModelId ?? null,
-          route: input.route,
-          intent: input.intent ?? currentDraft.intent,
-          projectIds: input.projectIds,
-          projectScopeKnown: true,
-          selection: 'explicit',
-        }
-        this.setDraft(newId, carriedDraft)
+        const stillActive = this.state.activeTab === key
+        this.setDraft(newId, draftAfterSend())
         this.removeDraft(key)
-        this.set({
-          tabs: nextTabs,
-          activeTab: newId,
-          page: 'conversation',
-          sending: false,
-        })
-        this.setHash(`#/conversations/${encodeURIComponent(newId)}`, true)
+        this.set({ tabs: [...new Set(tabs)], ...(stillActive ? { activeTab: newId } : {}) })
+        if (stillActive && this.state.page === 'conversation') {
+          this.setHash(`#/conversations/${encodeURIComponent(newId)}`, true)
+        }
         await this.refreshConversations()
         await this.refreshProjection(newId)
       } else {
@@ -2262,9 +2264,8 @@ export class StudioStore {
         const uploaded = draftAttachments.length
           ? await uploadDraftAttachments({
               conversationId: key,
-              attachments:
-                ((this.state.drafts[key]?.attachments ?? draftAttachments) as StudioDraftAttachment[]),
-              onProgress: syncDraftAttachments,
+              attachments: draftAttachments,
+              onProgress: onQueueError ? undefined : syncDraftAttachments,
             })
           : null
         const inputWithAttachments: StudioInput = {
@@ -2290,55 +2291,18 @@ export class StudioStore {
           }
         }
         this.pendingRequests.delete(fingerprint)
-        const latestDraft = this.state.drafts[key] as DraftRecord | undefined
-        const sentTargetKey = targetKeyOf(resolvedTarget)
-        if (latestDraft && latestDraft.body.trim() === text) {
-          this.setDraft(key, {
-            ...latestDraft,
-            targetKey: sentTargetKey,
-            selection: 'explicit',
-            modelId:
-              resolvedTarget.kind === 'model'
-                ? latestDraft.modelId ?? resolvedTarget.defaultModelId ?? null
-                : resolvedTarget.kind === 'team'
-                  ? null
-                  : latestDraft.modelId ?? resolvedTarget.defaultModelId ?? null,
-            projectIds: input.projectIds,
-            projectScopeKnown: true,
-            body: '',
-            attachments: [],
-            skillBindings: [],
-          })
-        } else if (latestDraft) {
-          this.setDraft(key, {
-            ...latestDraft,
-            ...(latestDraft.targetKey
-              ? {}
-              : { targetKey: sentTargetKey, selection: 'explicit' as DraftSelection }),
-            skillBindings: filterActiveSkillBindings(latestDraft.skillBindings, latestDraft.body),
-          })
-        } else {
-          this.setDraft(key, {
-            ...currentDraft,
-            body: '',
-            attachments: [],
-            skillBindings: [],
-            targetKey: sentTargetKey,
-            selection: 'explicit',
-            route: input.route,
-            intent: input.intent ?? currentDraft.intent,
-            projectIds: input.projectIds,
-            projectScopeKnown: true,
-          })
-        }
-        this.set({ sending: false })
+        if (!onQueueError) this.setDraft(key, draftAfterSend())
         await this.refreshProjection(key)
         void this.refreshConversations()
       }
       return true
     } catch (error) {
-      this.set({ sending: false, lastError: errorText(error) })
       const message = errorText(error)
+      if (onQueueError) return warn('排队发送失败', message, 'error')
+      const failedAttachment = this.state.drafts[key]?.attachments.some((item) =>
+        item.state === 'error' && draftAttachments.some((sent) => sent.id === item.id),
+      )
+      if (failedAttachment && this.state.activeTab === key) return false
       const attachmentFailure =
         (error instanceof ApiClientError &&
           (error.code === 'ATTACHMENT_INVALID' || error.code === 'CAPABILITY_UNSUPPORTED')) ||
@@ -2352,15 +2316,9 @@ export class StudioStore {
         )
       if (error instanceof ApiClientError && error.status === 409 && !attachmentFailure) {
         if (!isDraft) await this.refreshProjection(key)
-        this.pushToast('状态已更新', message, 'warn')
-      } else {
-        this.pushToast(
-          '发送失败',
-          openCodeFailure ? appendOpenCodeFailureGuide(message, error) : message,
-          'error',
-        )
+        return warn('状态已更新', message)
       }
-      return false
+      return warn('发送失败', openCodeFailure ? appendOpenCodeFailureGuide(message, error) : message, 'error')
     }
   }
 
@@ -2427,7 +2385,6 @@ export class StudioStore {
       return newId
     } catch (error) {
       const message = errorText(error)
-      this.set({ lastError: message })
       this.pushToast('分支失败', message, 'error')
       return null
     } finally {
@@ -2663,6 +2620,7 @@ export class StudioStore {
     callId: string,
     decision: 'approve' | 'deny',
     reason?: string,
+    onError?: (message: string) => void,
   ): Promise<boolean> => {
     const cid = this.activeConversationId()
     if (!cid || !callId) {
@@ -2670,6 +2628,7 @@ export class StudioStore {
       return false
     }
     const trimmedReason = typeof reason === 'string' ? reason.trim() : ''
+    const inConversation = () => this.state.page === 'conversation' && this.activeConversationId() === cid
     try {
       const result = await decideStudioToolCall(
         cid,
@@ -2679,23 +2638,17 @@ export class StudioStore {
       )
       this.applyToolCallDecision(cid, callId, decision, result?.toolCall)
       await this.refreshProjection(cid)
-      this.pushToast(
-        decision === 'approve' ? '已批准工具调用' : '已拒绝工具调用',
-        decision === 'approve'
-          ? '工具将继续执行，状态与结果会实时更新。'
-          : '已拒绝本次工具调用，不会执行该操作。',
-        decision === 'approve' ? 'ok' : 'info',
-      )
+      if (!inConversation()) {
+        this.pushToast(decision === 'approve' ? '已批准一次' : '已拒绝工具调用', this.state.projections[cid]?.conversation.title, 'info')
+      }
       return true
     } catch (error) {
-      if (error instanceof ApiClientError && error.status === 409) {
-        await this.refreshProjection(cid)
+      await this.refreshProjection(cid)
+      if (onError && inConversation()) {
+        onError(errorText(error))
+      } else {
+        this.pushToast(decision === 'approve' ? '批准失败' : '拒绝失败', errorText(error), 'error')
       }
-      this.pushToast(
-        decision === 'approve' ? '批准失败' : '拒绝失败',
-        errorText(error),
-        'error',
-      )
       return false
     }
   }
@@ -2726,12 +2679,14 @@ export class StudioStore {
     callId: string,
     decision: 'approve' | 'deny',
     reason?: string,
+    onError?: (message: string) => void,
   ): Promise<boolean> => {
     if (!conversationId || !callId) {
       this.pushToast('无法处理工具调用', '缺少会话或工具调用标识。', 'warn')
       return false
     }
     const trimmedReason = typeof reason === 'string' ? reason.trim() : ''
+    const tool = this.state.pendingToolCalls.find((item) => item.callId === callId)
     try {
       const result = await decideStudioToolApproval(
         callId,
@@ -2749,26 +2704,21 @@ export class StudioStore {
       if (projectionLoaded || active) {
         void this.refreshProjection(conversationId)
       }
-      this.pushToast(
-        decision === 'approve' ? '已批准工具调用' : '已拒绝工具调用',
-        decision === 'approve'
-          ? '工具将继续执行，状态与结果会实时更新。'
-          : '已拒绝本次工具调用，不会执行该操作。',
-        decision === 'approve' ? 'ok' : 'info',
-      )
+      if (!this.state.pendingOpen) {
+        this.pushToast(decision === 'approve' ? '已批准一次' : '已拒绝工具调用', tool?.title, 'info')
+      }
       return true
     } catch (error) {
-      if (error instanceof ApiClientError && error.status === 409) {
-        await Promise.all([
-          this.refreshPendingToolCalls(),
-          this.refreshProjection(conversationId),
-        ])
+      await Promise.all([
+        this.refreshPendingToolCalls(),
+        this.refreshProjection(conversationId),
+      ])
+      if (onError && this.state.pendingOpen) {
+        onError(errorText(error))
+      } else {
+        const title = decision === 'approve' ? '批准失败' : '拒绝失败'
+        this.pushToast(tool?.title ? `${title} · ${tool.title}` : title, errorText(error), 'error')
       }
-      this.pushToast(
-        decision === 'approve' ? '批准失败' : '拒绝失败',
-        errorText(error),
-        'error',
-      )
       return false
     }
   }
@@ -2838,8 +2788,9 @@ export class StudioStore {
           continue
         }
         const message = errorText(error)
-        this.set({ lastError: message })
-        this.pushToast('加入项目失败', message, 'error')
+        if (this.state.activeTab !== cid || this.state.page !== 'conversation') {
+          this.pushToast('加入项目失败', message, 'error')
+        }
         if (error instanceof ApiClientError && error.status === 409) {
           await this.refreshProjection(cid)
         }
@@ -2861,7 +2812,10 @@ export class StudioStore {
       }
       return
     }
-    await this.attachProjectsChecked(projectIds, purpose, cid)
+    const result = await this.attachProjectsChecked(projectIds, purpose, cid)
+    if (!result.ok && this.state.activeTab === cid && this.state.page === 'conversation') {
+      this.pushToast('加入项目失败', result.message, 'error')
+    }
   }
 
   setBenchTab = (tab: BenchTab): void => {
@@ -2880,14 +2834,17 @@ export class StudioStore {
   }
 
   setNavWidth = (width: number): void => {
-    // 0 (or any non-positive value) restores the prototype's auto width.
-    const next = !Number.isFinite(width) || width <= 0 ? 0 : Math.max(212, Math.min(368, Math.round(width)))
+    const next = Number.isFinite(width) && width > 0
+      ? clampSettingsWidth(width, SETTINGS_NAV_WIDTH_MIN, SETTINGS_NAV_WIDTH_MAX)
+      : 0
     this.set({ navWidth: next })
     writePrefs(this.state)
   }
 
   setBenchWidth = (width: number): void => {
-    const next = !Number.isFinite(width) || width <= 0 ? 0 : Math.max(340, Math.min(740, Math.round(width)))
+    const next = Number.isFinite(width) && width > 0
+      ? clampSettingsWidth(width, SETTINGS_BENCH_WIDTH_MIN, SETTINGS_BENCH_WIDTH_MAX)
+      : 0
     this.set({ benchWidth: next })
     writePrefs(this.state)
   }
@@ -2920,9 +2877,10 @@ export class StudioStore {
     if (open) void this.refreshPendingToolCalls()
   }
 
-  openSettings = (section = 'look'): void => {
+  openSettings = (section = 'look', query: Record<string, string> = {}): void => {
     this.set({ page: 'settings', settingsSection: section, quickSwitchOpen: false, pendingOpen: false })
-    this.setHash(`#/settings?section=${encodeURIComponent(section)}`)
+    const params = new URLSearchParams({ section, ...query })
+    this.setHash(`#/settings?${params.toString()}`)
   }
 
   setSettingsSection = (section: string): void => {
@@ -2944,10 +2902,7 @@ export class StudioStore {
   }
 
   dismissToast = (): void => {
-    if (this.toastTimer != null) {
-      window.clearTimeout(this.toastTimer)
-      this.toastTimer = null
-    }
+    this.state.toast?.action?.onDismiss?.()
     this.set({ toast: null })
   }
 

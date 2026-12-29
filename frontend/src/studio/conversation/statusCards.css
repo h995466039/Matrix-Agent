@@ -100,6 +100,60 @@
   outline-offset: 1px;
 }
 
+.conv-card-tech {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.conv-card-tech > summary {
+  width: fit-content;
+  padding: 2px 0;
+  border-radius: 4px;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+
+.conv-card-tech > summary:hover {
+  color: var(--fg);
+}
+
+.conv-card-tech > summary:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: 2px;
+}
+
+.conv-card-tech dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+  margin: 5px 0 0;
+  padding: 7px 9px;
+  border: 1px solid color-mix(in srgb, var(--line) 82%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--fg) 2.5%, var(--panel));
+}
+
+.conv-card-tech dl > div {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.conv-card-tech dt {
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.conv-card-tech dd {
+  margin: 0;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
 /* Applied briefly by StatusCards to the matching `[data-item-id]` timeline row. */
 .conv-item-flash {
   outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent);
@@ -160,12 +214,14 @@
 
 @media (prefers-reduced-motion: reduce) {
   .conv-cards-toggle,
-  .conv-cards-toggle-chevron {
+  .conv-cards-toggle-chevron,
+  .conv-card-tech > summary {
     transition: none;
   }
 }
 
 :root[data-reduce-motion] .conv-cards-toggle,
-:root[data-reduce-motion] .conv-cards-toggle-chevron {
+:root[data-reduce-motion] .conv-cards-toggle-chevron,
+:root[data-reduce-motion] .conv-card-tech > summary {
   transition: none;
 }

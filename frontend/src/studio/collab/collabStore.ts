@@ -47,6 +47,7 @@ import {
   normalizeCollabTask,
   normalizeCollabWorker,
   sortMessagesChronologically,
+  taskStateCounts,
   type CollabDispatch,
   type CollabGate,
   type CollabMessage,
@@ -69,10 +70,12 @@ export interface CollabStoreState {
   runsLoading: boolean
   runsLoaded: boolean
   runsError: string | null
+  runsSyncedAt: string | null
   runsFilter: CollabRunsFilter
   activeRunId: string | null
   detail: CollabRunDetail | null
   detailLoading: boolean
+  detailRefreshing: boolean
   detailError: string | null
   tasks: CollabTask[]
   dispatches: CollabDispatch[]
@@ -92,10 +95,12 @@ const initialState: CollabStoreState = {
   runsLoading: false,
   runsLoaded: false,
   runsError: null,
+  runsSyncedAt: null,
   runsFilter: { spaceId: '', state: '' },
   activeRunId: null,
   detail: null,
   detailLoading: false,
+  detailRefreshing: false,
   detailError: null,
   tasks: [],
   dispatches: [],
@@ -136,7 +141,9 @@ function mergeById<T extends { id: string }>(existing: T[], incoming: T[]): T[] 
 export class CollabStore {
   private state: CollabStoreState = { ...initialState }
   private listeners = new Set<Listener>()
+  private runsRequestEpoch = 0
   private runRequestEpoch = 0
+  private resyncRequestEpoch = 0
   private resyncTimer: ReturnType<typeof setTimeout> | null = null
   private resyncingPromise: Promise<void> | null = null
   private resyncingRunId: string | null = null
@@ -163,6 +170,7 @@ export class CollabStore {
   async loadRuns(
     filter?: Partial<CollabRunsFilter>,
   ): Promise<CollabRun[]> {
+    const requestEpoch = ++this.runsRequestEpoch
     const merged: CollabRunsFilter = { ...this.state.runsFilter, ...filter }
     this.set({ runsFilter: merged, runsLoading: true, runsError: null })
     try {
@@ -171,15 +179,18 @@ export class CollabStore {
         state: merged.state || undefined,
         limit: 60,
       })
+      if (this.runsRequestEpoch !== requestEpoch) return result.items
       this.set({
         runs: result.items,
         runsNextCursor: result.nextCursor,
         runsLoading: false,
         runsLoaded: true,
         runsError: null,
+        runsSyncedAt: new Date().toISOString(),
       })
       return result.items
     } catch (error) {
+      if (this.runsRequestEpoch !== requestEpoch) return this.state.runs
       this.set({
         runsLoading: false,
         runsLoaded: true,
@@ -196,6 +207,7 @@ export class CollabStore {
       runs: [result.run, ...existing],
       runsLoaded: true,
       runsError: null,
+      runsSyncedAt: new Date().toISOString(),
     })
     return result
   }
@@ -209,6 +221,7 @@ export class CollabStore {
       activeRunId: runId,
       detail: null,
       detailLoading: true,
+      detailRefreshing: false,
       detailError: null,
       tasks: [],
       dispatches: [],
@@ -240,11 +253,9 @@ export class CollabStore {
           listCollabMessages(runId, { limit: 200 }),
         ])
       if (this.runRequestEpoch !== epoch || this.state.activeRunId !== runId) return
-      if (tasksRes.status === 'fulfilled' && tasksRes.value.length > 0) tasks = tasksRes.value
-      if (dispatchesRes.status === 'fulfilled' && dispatchesRes.value.length > 0) {
-        dispatches = dispatchesRes.value
-      }
-      if (gatesRes.status === 'fulfilled' && gatesRes.value.length > 0) gates = gatesRes.value
+      if (tasksRes.status === 'fulfilled') tasks = tasksRes.value
+      if (dispatchesRes.status === 'fulfilled') dispatches = dispatchesRes.value
+      if (gatesRes.status === 'fulfilled') gates = gatesRes.value
       if (workersRes.status === 'fulfilled') workers = workersRes.value
       if (messagesRes.status === 'fulfilled') {
         messages = messagesRes.value.items
@@ -252,14 +263,20 @@ export class CollabStore {
       } else {
         messagesError = studioErrorText(messagesRes.reason)
       }
+      const syncedRun = { ...detail.run, taskStats: taskStateCounts(tasks) }
       const normalizedDetail: CollabRunDetail = {
         ...detail,
+        run: syncedRun,
         tasks,
         dispatches,
         gates,
         openGates: gates.filter((gate) => gate.state === 'open'),
       }
+      const runs = this.state.runs.some((item) => item.id === syncedRun.id)
+        ? this.state.runs.map((item) => (item.id === syncedRun.id ? { ...item, ...syncedRun } : item))
+        : [syncedRun, ...this.state.runs]
       this.set({
+        runs,
         detail: normalizedDetail,
         detailLoading: false,
         detailError: null,
@@ -290,6 +307,7 @@ export class CollabStore {
       activeRunId: null,
       detail: null,
       detailLoading: false,
+      detailRefreshing: false,
       detailError: null,
       tasks: [],
       dispatches: [],
@@ -411,15 +429,29 @@ export class CollabStore {
     }
     if (frame.type === 'studio.collab.run') {
       const rawRun = isRecord(payload.run) ? payload.run : null
+      let incomingRun: CollabRun | null = null
       if (rawRun) {
         const run = normalizeCollabRun(rawRun)
-        if (run.id === runId && this.state.detail) {
-          next.detail = { ...this.state.detail, run }
-        }
+        if (run.id === runId) incomingRun = run
       } else if (this.state.detail && payload.runId === runId && payload.state) {
-        next.detail = {
-          ...this.state.detail,
-          run: { ...this.state.detail.run, state: str(payload.state) },
+        incomingRun = {
+          ...this.state.detail.run,
+          state: str(payload.state),
+          version:
+            numOrNull(payload.version) ?? this.state.detail.run.version,
+        }
+      }
+      if (incomingRun) {
+        const currentRun = this.state.detail?.run
+        if (!currentRun || incomingRun.version >= currentRun.version) {
+          if (this.state.detail) next.detail = { ...this.state.detail, run: incomingRun }
+          if (this.state.runs.some((item) => item.id === incomingRun.id)) {
+            next.runs = this.state.runs.map((item) =>
+              item.id === incomingRun.id && incomingRun.version >= item.version
+                ? { ...item, ...incomingRun }
+                : item,
+            )
+          }
         }
       }
     }
@@ -431,11 +463,23 @@ export class CollabStore {
    * Re-fetch run detail + workers + new messages. Used after SSE events,
    * mutations and on reconnect/resyncRequired, and by the fallback poll.
    */
-  async resyncRun(runId: string, options: { quiet?: boolean } = {}): Promise<void> {
+  async resyncRun(
+    runId: string,
+    options: { quiet?: boolean; activity?: boolean; force?: boolean } = {},
+  ): Promise<void> {
     if (this.state.activeRunId !== runId) return
-    if (this.resyncingPromise && this.resyncingRunId === runId) return this.resyncingPromise
+    if (
+      this.resyncingPromise &&
+      this.resyncingRunId === runId &&
+      !options.force &&
+      !options.activity
+    ) {
+      return this.resyncingPromise
+    }
+    const requestEpoch = ++this.resyncRequestEpoch
     this.resyncingRunId = runId
     const epoch = this.runRequestEpoch
+    if (options.activity) this.set({ detailRefreshing: true })
     const task = (async () => {
       try {
         const afterCursor = this.state.messagesNextCursor
@@ -452,7 +496,13 @@ export class CollabStore {
             listCollabDispatches(runId),
             listCollabGates(runId),
           ])
-        if (this.runRequestEpoch !== epoch || this.state.activeRunId !== runId) return
+        if (
+          this.runRequestEpoch !== epoch ||
+          this.state.activeRunId !== runId ||
+          this.resyncRequestEpoch !== requestEpoch
+        ) {
+          return
+        }
         if (detailRes.status === 'rejected') {
           if (!options.quiet) {
             this.set({ detailError: studioErrorText(detailRes.reason) })
@@ -460,18 +510,40 @@ export class CollabStore {
           return
         }
         const detail = detailRes.value
-        const tasks =
-          tasksRes.status === 'fulfilled' && tasksRes.value.length > 0
-            ? tasksRes.value
-            : detail.tasks
+        const currentRun = this.state.detail?.run
+        const responseIsStale =
+          Boolean(
+            currentRun &&
+              currentRun.id === detail.run.id &&
+              currentRun.version > detail.run.version,
+          )
+        if (responseIsStale) {
+          const workers =
+            workersRes.status === 'fulfilled' ? workersRes.value : this.state.workers
+          let messages = this.state.messages
+          let nextCursor = this.state.messagesNextCursor
+          let messagesError: string | null = null
+          if (messagesRes.status === 'fulfilled') {
+            if (messagesRes.value.items.length > 0) {
+              messages = mergeMessages(this.state.messages, messagesRes.value.items)
+            }
+            nextCursor = messagesRes.value.nextCursor ?? nextCursor
+          } else {
+            messagesError = studioErrorText(messagesRes.reason)
+          }
+          this.set({
+            workers,
+            messages,
+            messagesNextCursor: nextCursor,
+            messagesError,
+          })
+          return
+        }
+        const detailRun = detail.run
+        const tasks = tasksRes.status === 'fulfilled' ? tasksRes.value : detail.tasks
         const dispatches =
-          dispatchesRes.status === 'fulfilled' && dispatchesRes.value.length > 0
-            ? dispatchesRes.value
-            : detail.dispatches
-        const gates =
-          gatesRes.status === 'fulfilled' && gatesRes.value.length > 0
-            ? gatesRes.value
-            : detail.gates
+          dispatchesRes.status === 'fulfilled' ? dispatchesRes.value : detail.dispatches
+        const gates = gatesRes.status === 'fulfilled' ? gatesRes.value : detail.gates
         const workers =
           workersRes.status === 'fulfilled' ? workersRes.value : this.state.workers
         let messages = this.state.messages
@@ -485,14 +557,24 @@ export class CollabStore {
         } else {
           messagesError = studioErrorText(messagesRes.reason)
         }
+        const syncedRun = { ...detailRun, taskStats: taskStateCounts(tasks) }
         const nextDetail: CollabRunDetail = {
           ...detail,
+          run: syncedRun,
           tasks,
           dispatches,
           gates,
           openGates: gates.filter((gate) => gate.state === 'open'),
         }
+        const runs = this.state.runs.some((item) => item.id === detailRun.id)
+          ? this.state.runs.map((item) =>
+              item.id === detailRun.id && syncedRun.version >= item.version
+                ? { ...item, ...syncedRun }
+                : item,
+            )
+          : this.state.runs
         this.set({
+          runs,
           detail: nextDetail,
           tasks,
           dispatches,
@@ -503,15 +585,20 @@ export class CollabStore {
           messagesError,
           detailError: options.quiet ? this.state.detailError : null,
           lastSyncedAt: new Date().toISOString(),
+          detailRefreshing: false,
         })
       } catch (error) {
         if (!options.quiet && this.state.activeRunId === runId) {
           this.set({ detailError: studioErrorText(error) })
         }
       } finally {
-        if (this.resyncingRunId === runId) {
+        if (
+          this.resyncRequestEpoch === requestEpoch &&
+          this.resyncingRunId === runId
+        ) {
           this.resyncingPromise = null
           this.resyncingRunId = null
+          if (this.state.detailRefreshing) this.set({ detailRefreshing: false })
         }
       }
     })()
@@ -522,6 +609,11 @@ export class CollabStore {
   /* ------------------------------- Mutations ------------------------------- */
 
   private replaceRunInState(run: CollabRun): void {
+    const currentRun =
+      this.state.detail?.run.id === run.id
+        ? this.state.detail.run
+        : this.state.runs.find((item) => item.id === run.id)
+    if (currentRun && currentRun.version > run.version) return
     const next: Partial<CollabStoreState> = {
       runs: this.state.runs.some((item) => item.id === run.id)
         ? this.state.runs.map((item) => (item.id === run.id ? { ...item, ...run } : item))
@@ -558,9 +650,104 @@ export class CollabStore {
     return this.saveRun(runId, { state })
   }
 
-  async resetRun(runId: string): Promise<void> {
-    await resetCollabRun(runId)
-    await this.resyncRun(runId)
+  async resetRun(runId: string): Promise<{
+    run: CollabRun | null
+    canceledTasks: number
+    canceledDispatches: number
+  }> {
+    const result = await resetCollabRun(runId)
+    const now = new Date().toISOString()
+    const currentDetail =
+      this.state.detail && this.state.detail.run.id === runId ? this.state.detail : null
+    const currentRun =
+      currentDetail?.run ?? this.state.runs.find((item) => item.id === runId) ?? null
+    const tasks = (currentDetail?.tasks ?? this.state.tasks).map((task) =>
+      task.state === 'done' || task.state === 'canceled'
+        ? task
+        : {
+            ...task,
+            state: 'canceled',
+            version: task.version + 1,
+            updatedAt: now,
+            completedAt: null,
+          },
+    )
+    const dispatches = (
+      currentDetail?.dispatches ?? this.state.dispatches
+    ).map((dispatch) =>
+      dispatch.state === 'queued' ||
+      dispatch.state === 'starting' ||
+      dispatch.state === 'running'
+        ? {
+            ...dispatch,
+            state: 'canceled',
+            fenceEpoch: dispatch.fenceEpoch + 1,
+            settledAt: now,
+            error: dispatch.error ?? 'run_reset',
+          }
+        : dispatch,
+    )
+    const participants = (currentDetail?.participants ?? []).map((participant) =>
+      participant.active || !participant.leftAt
+        ? { ...participant, active: false, leftAt: participant.leftAt ?? now }
+        : participant,
+    )
+    const taskSummary = taskStateCounts(tasks)
+    const returnedRun =
+      result.run && (!currentRun || result.run.version >= currentRun.version)
+        ? result.run
+        : currentRun
+          ? {
+              ...currentRun,
+              version: currentRun.version + 1,
+              updatedAt: now,
+            }
+          : null
+    const updatedRun = returnedRun
+      ? {
+          ...returnedRun,
+          taskStats:
+            Object.keys(returnedRun.taskStats).length > 0
+              ? returnedRun.taskStats
+              : taskSummary,
+        }
+      : null
+
+    if (updatedRun) {
+      const runs = this.state.runs.some((item) => item.id === updatedRun.id)
+        ? this.state.runs.map((item) =>
+            item.id === updatedRun.id && updatedRun.version >= item.version
+              ? { ...item, ...updatedRun }
+              : item,
+          )
+        : [updatedRun, ...this.state.runs]
+      const nextDetail =
+        currentDetail && updatedRun.version >= currentDetail.run.version
+          ? {
+              ...currentDetail,
+              run: updatedRun,
+              tasks,
+              taskSummary,
+              dispatches,
+              participants,
+              openGates: currentDetail.gates.filter((gate) => gate.state === 'open'),
+            }
+          : currentDetail
+      this.set({
+        runs,
+        runsSyncedAt: now,
+        detail: nextDetail,
+        tasks: nextDetail ? tasks : this.state.tasks,
+        dispatches: nextDetail ? dispatches : this.state.dispatches,
+        detailError: null,
+        detailRefreshing: this.state.activeRunId === runId,
+        lastSyncedAt: this.state.activeRunId === runId ? now : this.state.lastSyncedAt,
+      })
+    }
+    if (this.state.activeRunId === runId) {
+      void this.resyncRun(runId, { quiet: true, activity: true, force: true })
+    }
+    return result
   }
 
   async addParticipant(

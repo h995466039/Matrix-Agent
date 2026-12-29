@@ -1,10 +1,12 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  ChevronDown,
   Circle,
   Clock,
+  FolderTree,
   ListChecks,
   LoaderCircle,
   Lock,
@@ -28,6 +30,9 @@ import {
 } from '../../features/studio/p1/p1Api'
 import { EmptyCard, ProgressBar, ProjectChip, SectionCard, ToneBadge } from './SharedBits'
 import { FailureNote } from '../failurePresentation'
+import { prefersReducedMotion } from '../shell/motion'
+import { useStudio, useStudioActions } from '../store'
+import { requestRecoveryFocus } from './reviewFocus'
 import { useActionRunner, type ActionRunner } from './useActionRunner'
 import {
   acceptanceStateLabel,
@@ -41,6 +46,8 @@ import {
   planProgress,
   planStateLabel,
   planStateTone,
+  recoveryReviewLabel,
+  recoveryReviewTone,
   shortHash,
   shortId,
   sortedSteps,
@@ -65,10 +72,100 @@ function accessTone(access: string | undefined): Tone {
   return access === 'write' ? 'warn' : 'info'
 }
 
+function splitActionError(message: string): { summary: string; detail: string } {
+  const match = message.match(/^(.*?)\s*\[([^\]]+)\]$/)
+  return match
+    ? { summary: match[1].trim(), detail: match[2].trim() }
+    : { summary: message, detail: '' }
+}
+
+interface ReturnReceipt {
+  planId: string
+  version: number
+  reason: string
+}
+
+function persistedReturnReceipt(
+  projection: ConversationProjection,
+  planId: string,
+  version: number,
+): ReturnReceipt | null {
+  for (let index = projection.items.length - 1; index >= 0; index -= 1) {
+    const payload = projection.items[index]?.payload
+    if (payload?.returnedPlanId !== planId) continue
+    const reason =
+      typeof payload.returnedReason === 'string'
+        ? payload.returnedReason.trim()
+        : typeof payload.reason === 'string'
+          ? payload.reason.trim()
+          : ''
+    if (reason) return { planId, version, reason }
+  }
+  return null
+}
+
+function revealActionTarget(target: HTMLElement | null) {
+  if (!target) return
+  target.scrollIntoView({
+    block: 'center',
+    inline: 'nearest',
+    behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+  })
+  target.focus({ preventScroll: true })
+}
+
 export default function PlanView({ projection, conversationId, onChanged }: PlanViewProps) {
   const runner = useActionRunner(onChanged)
+  const actions = useStudioActions()
+  const activeTab = useStudio((state) => state.activeTab)
+  const activeDraftBody = useStudio((state) =>
+    state.activeTab ? state.drafts[state.activeTab]?.body ?? '' : '',
+  )
+  const plan = projection?.plan ?? null
   const [returnOpen, setReturnOpen] = useState(false)
   const [returnReason, setReturnReason] = useState('')
+  const [expandedGrants, setExpandedGrants] = useState<Set<string>>(() => new Set())
+  const [returnReceipt, setReturnReceipt] = useState<ReturnReceipt | null>(null)
+  const [failedAction, setFailedAction] = useState<'authorize' | 'return' | null>(null)
+  const actionAreaRef = useRef<HTMLDivElement | null>(null)
+  const authorizeButtonRef = useRef<HTMLButtonElement | null>(null)
+  const returnButtonRef = useRef<HTMLButtonElement | null>(null)
+  const clearActionError = runner.clearError
+
+  const focusActionAfterRender = (selector: string) => {
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        revealActionTarget(
+          actionAreaRef.current?.querySelector<HTMLElement>(selector) ?? null,
+        )
+      })
+    })
+  }
+
+  useEffect(() => {
+    setExpandedGrants(new Set())
+    setFailedAction(null)
+    clearActionError()
+    setReturnReceipt((current) =>
+      current && current.planId === plan?.id && current.version === plan?.version ? current : null,
+    )
+  }, [plan?.id, plan?.version, clearActionError])
+
+  const startPlanDraft = () => {
+    if (!activeTab) return
+    const prompt = '请先调查当前项目，并制定包含写入范围和验收标准的实施与测试计划。'
+    const body = activeDraftBody.trim()
+    actions.setConversationView('chat', activeTab)
+    actions.updateDraft(activeTab, {
+      body: body ? `${body}\n\n${prompt}` : prompt,
+      intent: 'plan',
+    })
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        document.querySelector<HTMLTextAreaElement>('#message')?.focus()
+      })
+    })
+  }
 
   if (!projection || !conversationId) {
     return (
@@ -82,24 +179,35 @@ export default function PlanView({ projection, conversationId, onChanged }: Plan
     )
   }
 
-  const plan = projection.plan ?? null
   const readOnly = isReadOnlyConversation(projection)
   const busy = runner.busy !== null
 
   if (!plan) {
-    const hint =
-      projection.phase === 'investigate'
-        ? 'Matrix 正在调查项目；调查完成后会生成带写入范围与验收标准的执行方案。'
-        : projection.phase === 'direct-answer'
-          ? '这是一次直接对话，尚未生成工程方案。需要改动项目时，请让 Matrix 先制定计划。'
-          : '当前会话还没有方案。发送一条包含修改目标的请求后，方案会显示在这里。'
+    const investigating = projection.phase === 'investigate'
+    const directAnswer = projection.phase === 'direct-answer'
+    const title = investigating
+      ? `正在调查 ${projection.members.length} 个项目`
+      : directAnswer
+        ? '当前是直接对话'
+        : '还没有工程方案'
+    const hint = investigating
+      ? '调查完成后，这里会显示带写入范围与验收标准的执行方案。'
+      : directAnswer
+        ? '需要改动项目时，先起草一份工程方案，再核对写入范围并授权。'
+        : '发送一条包含修改目标的请求后，方案会显示在这里。'
     return (
       <div className="ev-root" data-view="plan">
-        <EmptyCard icon={<Sparkles size={20} />} title="还没有工程方案" hint={hint}>
-          <div className="ev-empty-meta">
-            <ToneBadge tone="info">阶段 · {projection.phaseLabel || projection.phase}</ToneBadge>
-            <ToneBadge tone="idle">{projection.members.length} 个项目成员</ToneBadge>
-          </div>
+        <EmptyCard icon={<Sparkles size={20} />} title={title} hint={hint}>
+          {directAnswer ? (
+            <button
+              type="button"
+              className="ev-btn ev-btn--primary ev-plan-empty-action"
+              onClick={startPlanDraft}
+            >
+              <Sparkles size={14} aria-hidden="true" />
+              起草计划
+            </button>
+          ) : null}
         </EmptyCard>
       </div>
     )
@@ -112,55 +220,102 @@ export default function PlanView({ projection, conversationId, onChanged }: Plan
   const planActive =
     ['authorized', 'executing', 'verify', 'verifying'].includes(state) ||
     steps.some((step) => ['running', 'executing', 'in_progress'].includes(step.state ?? ''))
+  const persistedReceipt = persistedReturnReceipt(projection, plan.id, plan.version)
+  const activeReturnReceipt =
+    returnReceipt?.planId === plan.id && returnReceipt.version === plan.version
+      ? returnReceipt
+      : persistedReceipt
+  const planReturned = state === 'returned' || activeReturnReceipt !== null
+  const planStatusLabel = planReturned
+    ? '已退回'
+    : plan.authorized
+      ? '已授权'
+      : planStateLabel(state)
+  const planStatusToneValue: Tone = planReturned
+    ? 'idle'
+    : plan.authorized
+      ? 'ok'
+      : planStateTone(state)
+  const authorizing = runner.busy === 'authorize'
+  const returning = runner.busy === 'return'
+  const busyMessage = authorizing
+    ? `正在授权方案 v${plan.version}…`
+    : returning
+      ? `正在退回方案 v${plan.version}…`
+      : runner.busy?.startsWith('retry:')
+        ? '正在重试只读步骤…'
+        : '正在处理其他操作…'
 
   const authorizeBlocked = plan.authorized
     ? '方案已授权'
-    : ['superseded', 'canceled', 'returned', 'done'].includes(state)
-      ? `方案${planStateLabel(state)}，不能再次授权`
-      : readOnly
-        ? '会话已取消或归档，只读'
-        : !plan.digest
-          ? '缺少方案摘要，无法授权'
-          : busy
-            ? '正在处理其他操作…'
-            : null
+    : planReturned
+      ? '该版本已退回，等待新方案版本'
+      : ['superseded', 'canceled', 'done'].includes(state)
+        ? `方案${planStateLabel(state)}，不能再次授权`
+        : readOnly
+          ? '会话已取消或归档，只读'
+          : !plan.digest
+            ? '缺少方案摘要，无法授权'
+            : busy
+              ? busyMessage
+              : null
 
   const returnBlocked = plan.authorized
     ? '方案已授权，不能退回'
-    : ['superseded', 'canceled', 'done'].includes(state)
-      ? `方案${planStateLabel(state)}，不能退回`
-      : readOnly
-        ? '会话已取消或归档，只读'
-        : busy
-          ? '正在处理其他操作…'
-          : null
+    : planReturned
+      ? '该版本已退回，等待新方案版本'
+      : ['superseded', 'canceled', 'done'].includes(state)
+        ? `方案${planStateLabel(state)}，不能退回`
+        : readOnly
+          ? '会话已取消或归档，只读'
+          : busy
+            ? busyMessage
+            : null
 
   const confirmReturnBlocked = returnBlocked ?? (!returnReason.trim() ? '请填写退回原因' : null)
   const showReturnForm =
-    returnOpen && !plan.authorized && !['superseded', 'canceled', 'done'].includes(state) && !readOnly
+    returnOpen &&
+    !plan.authorized &&
+    !planReturned &&
+    !['superseded', 'canceled', 'done'].includes(state) &&
+    !readOnly
 
   const onAuthorize = () => {
-    void runner.run(
-      'authorize',
-      () =>
-        performConversationAction(
-          conversationId,
-          {
-            action: 'authorize',
-            digest: plan.digest,
-            planId: plan.id,
-            planVersion: plan.version,
-            expectedConversationRevision: projection.conversation.revision,
-          },
-          newIdempotencyKey('authorize-plan'),
-        ),
-      { success: '方案已授权', detail: `v${plan.version} · ${steps.length} 个步骤，执行将受写入范围约束。`, error: '授权失败' },
-    )
+    setFailedAction(null)
+    void runner
+      .run(
+        'authorize',
+        () =>
+          performConversationAction(
+            conversationId,
+            {
+              action: 'authorize',
+              digest: plan.digest,
+              planId: plan.id,
+              planVersion: plan.version,
+              expectedConversationRevision: projection.conversation.revision,
+            },
+            newIdempotencyKey('authorize-plan'),
+          ),
+        {
+          success: '方案已授权',
+          detail: `v${plan.version} · ${steps.length} 个步骤，执行将受写入范围约束。`,
+          error: '授权失败',
+        },
+        { inlineError: true },
+      )
+      .then((result) => {
+        if (!result) {
+          setFailedAction('authorize')
+          focusActionAfterRender('[data-plan-action-error]')
+        }
+      })
   }
 
   const onReturn = () => {
     const reason = returnReason.trim()
     if (!reason) return
+    setFailedAction(null)
     void runner
       .run(
         'return',
@@ -177,11 +332,17 @@ export default function PlanView({ projection, conversationId, onChanged }: Plan
             newIdempotencyKey('return-plan'),
           ),
         { success: '方案已退回', detail: `v${plan.version} 已退回只读调查。`, error: '退回方案失败' },
+        { inlineError: true },
       )
       .then((result) => {
         if (result) {
+          setReturnReceipt({ planId: plan.id, version: plan.version, reason })
           setReturnOpen(false)
           setReturnReason('')
+          focusActionAfterRender('[data-plan-return-receipt]')
+        } else {
+          setFailedAction('return')
+          focusActionAfterRender('[data-plan-action-error]')
         }
       })
   }
@@ -236,6 +397,44 @@ export default function PlanView({ projection, conversationId, onChanged }: Plan
     grantMap.set(permission.projectId, existing)
   }
   const grants = [...grantMap.values()]
+  const writeGrants = grants.filter((grant) => grant.write)
+  const readOnlyProjectCount = grants.length - writeGrants.length
+  const writePathCount = new Set(writeGrants.flatMap((grant) => grant.paths)).size
+  const scopeSummary =
+    writeGrants.length > 0
+      ? `允许 ${writeGrants.length} 个项目写入 ${writePathCount} 个文件`
+      : grants.length > 0
+        ? `只读方案 · ${grants.length} 个项目`
+        : '尚未列出项目范围'
+  const scopeDetail =
+    writeGrants.length > 0
+      ? readOnlyProjectCount > 0
+        ? `另有 ${readOnlyProjectCount} 个只读项目，授权前可展开完整文件清单`
+        : '授权前可展开完整文件清单，所有写入仅限该范围'
+      : grants.length > 0
+        ? '所有步骤只读取项目内容，不会写入文件'
+        : '方案未声明额外项目范围'
+  const actionError = runner.error ? splitActionError(runner.error) : null
+
+  const toggleGrantPaths = (projectId: string) => {
+    setExpandedGrants((current) => {
+      const next = new Set(current)
+      if (next.has(projectId)) next.delete(projectId)
+      else next.add(projectId)
+      return next
+    })
+  }
+
+  const focusAuthorization = () => {
+    const area = actionAreaRef.current
+    if (!area) return
+    const target = planReturned
+      ? area.querySelector<HTMLElement>('[data-plan-return-receipt]')
+      : authorizeButtonRef.current && !authorizeButtonRef.current.disabled
+        ? authorizeButtonRef.current
+        : area
+    revealActionTarget(target)
+  }
 
   return (
     <div className="ev-root ev-plan-root" data-view="plan">
@@ -247,16 +446,20 @@ export default function PlanView({ projection, conversationId, onChanged }: Plan
             </span>
             <h2>{plan.summary || '工程方案'}</h2>
             <small className="ev-plan-version">方案 v{plan.version}</small>
-            <ToneBadge tone={planStateTone(plan.state)}>{planStateLabel(plan.state)}</ToneBadge>
-            {plan.authorized ? (
-              <ToneBadge tone="ok" icon={<ShieldCheck size={12} />}>
-                已授权
-              </ToneBadge>
-            ) : (
-              <ToneBadge tone="warn" icon={<Shield size={12} />}>
-                待授权
-              </ToneBadge>
-            )}
+            <ToneBadge
+              tone={planStatusToneValue}
+              icon={
+                planReturned ? (
+                  <Undo2 size={12} aria-hidden="true" />
+                ) : plan.authorized ? (
+                  <ShieldCheck size={12} aria-hidden="true" />
+                ) : (
+                  <Shield size={12} aria-hidden="true" />
+                )
+              }
+            >
+              {planStatusLabel}
+            </ToneBadge>
           </div>
           <div className="ev-plan-progress" title={`${progress.done}/${progress.total} 个步骤已完成`}>
             <span className="ev-mono">
@@ -271,131 +474,263 @@ export default function PlanView({ projection, conversationId, onChanged }: Plan
           </div>
         </div>
 
-        {grants.length > 0 ? (
-          <div className="ev-grants" aria-label="授权范围">
-            {grants.map((grant, index) => (
-              <section key={grant.projectId} className="ev-grant">
-                <div className="ev-grant-row">
-                  <span className={`ev-avatar ev-avatar--${chipTone(index) === 'lilac' ? 'lilac' : ''}`} aria-hidden="true">
-                    {grant.code.slice(0, 2)}
-                  </span>
-                  <strong>{grant.name}</strong>
-                  <ProjectChip code={grant.code} tone={chipTone(index)} />
-                  <span className={`ev-grant-boundary${grant.write ? ' is-write' : ''}`}>
-                    {grant.write ? '仅授权范围可写' : '只读'}
-                  </span>
-                </div>
-                {grant.paths.length > 0 ? (
-                  <div className="ev-path-chips">
-                    {grant.paths.slice(0, 6).map((path) => (
-                      <code key={path} title={path}>
-                        {path}
-                      </code>
-                    ))}
-                    {grant.paths.length > 6 ? <span className="ev-muted">+{grant.paths.length - 6}</span> : null}
-                  </div>
-                ) : null}
-                {grant.steps.length > 0 ? (
-                  <div className="ev-grant-command">
-                    {grant.steps.map((step) => (
-                      <div key={step.id} className="ev-grant-step">
-                        <code>{step.title || step.id}</code>
-                        <span>{step.description || step.acceptance?.[0] || '—'}</span>
-                      </div>
-                    ))}
-                  </div>
-                ) : null}
-              </section>
-            ))}
+        <div className="ev-plan-scope-summary">
+          <div className="ev-plan-scope-copy">
+            <span className="ev-plan-scope-icon" aria-hidden="true">
+              <FolderTree size={15} />
+            </span>
+            <span>
+              <strong>{scopeSummary}</strong>
+              <small>{scopeDetail}</small>
+            </span>
           </div>
-        ) : null}
-
-        {runner.error ? (
-          <div className="ev-inline-error" role="alert">
-            {runner.error}
-          </div>
-        ) : null}
-
-        <div className="ev-plan-actions approval-actions">
           <button
             type="button"
-            className="ev-btn ev-btn--primary ev-btn--lg"
-            onClick={onAuthorize}
-            disabled={busy || authorizeBlocked !== null}
-            title={authorizeBlocked ?? '授权该方案并开始执行已规划的步骤'}
+            className="ev-scope-link"
+            aria-controls="plan-authorization"
+            onClick={focusAuthorization}
           >
-            {runner.busy === 'authorize' ? <LoaderCircle size={15} className="ev-spin" /> : <ArrowRight size={15} />}
-            {plan.authorized ? '已授权' : '审阅并授权'}
+            {planReturned ? '查看退回记录' : '查看范围与授权'}
+            <ArrowRight size={14} aria-hidden="true" />
           </button>
-          <button
-            type="button"
-            className="ev-btn"
-            onClick={() => setReturnOpen((open) => !open)}
-            disabled={busy || returnBlocked !== null}
-            title={returnBlocked ?? '将方案退回只读调查并说明原因'}
-            aria-expanded={returnOpen}
-          >
-            <Undo2 size={15} />
-            退回补充调查
-          </button>
-          <span className="ev-muted ev-plan-hint">
-            {plan.authorized
-              ? '已授权方案不可退回；执行步骤只会按已授权范围运行。'
-              : authorizeBlocked || returnBlocked || '授权后才会按上方范围写入；退回后会等待新的方案版本。'}
-          </span>
         </div>
 
-        {showReturnForm ? (
-          <div className="ev-return-form">
-            <label className="ev-field">
-              <span>退回原因</span>
-              <textarea
-                rows={2}
-                value={returnReason}
-                placeholder="例如：请补充只读调查，确认退款回调的幂等边界后再生成方案…"
-                autoFocus
-                onChange={(event) => setReturnReason(event.target.value)}
-              />
-            </label>
-            <div className="ev-form-actions">
-              <button
-                type="button"
-                className="ev-btn ev-btn--primary"
-                onClick={onReturn}
-                disabled={busy || confirmReturnBlocked !== null}
-                title={confirmReturnBlocked ?? '确认退回该方案'}
-              >
-                {runner.busy === 'return' ? <LoaderCircle size={14} className="ev-spin" /> : <Undo2 size={14} />}
-                确认退回
-              </button>
-              <button
-                type="button"
-                className="ev-btn ev-btn--ghost"
-                onClick={() => {
-                  setReturnOpen(false)
-                  setReturnReason('')
-                }}
-                disabled={runner.busy === 'return'}
-              >
-                取消
-              </button>
+        <div
+          ref={actionAreaRef}
+          id="plan-authorization"
+          className="ev-plan-authorization"
+          tabIndex={-1}
+        >
+          {grants.length > 0 ? (
+            <div className="ev-grants" aria-label="授权范围">
+              {grants.map((grant, index) => {
+                const expanded = expandedGrants.has(grant.projectId)
+                const visiblePaths = expanded ? grant.paths : grant.paths.slice(0, 6)
+                const hiddenPathCount = grant.paths.length - visiblePaths.length
+                const pathListId = `plan-grant-paths-${grant.projectId.replace(/[^a-zA-Z0-9_-]/g, '-')}`
+                return (
+                  <section key={grant.projectId} className="ev-grant">
+                    <div className="ev-grant-row">
+                      {grant.name && grant.name !== grant.code ? <strong>{grant.name}</strong> : null}
+                      <ProjectChip code={grant.code} tone={chipTone(index)} />
+                      <span className={`ev-grant-boundary${grant.write ? ' is-write' : ''}`}>
+                        {grant.write ? (
+                          <Pencil size={11} aria-hidden="true" />
+                        ) : (
+                          <Lock size={11} aria-hidden="true" />
+                        )}
+                        {grant.write
+                          ? grant.paths.length > 0
+                            ? `${grant.paths.length} 个可写文件`
+                            : '可写范围'
+                          : '只读'}
+                      </span>
+                    </div>
+                    {grant.paths.length > 0 ? (
+                      <>
+                        <div
+                          id={pathListId}
+                          className={`ev-path-chips${expanded ? ' is-expanded' : ''}`}
+                        >
+                          {visiblePaths.map((path) => (
+                            <code key={path} title={path}>
+                              {path}
+                            </code>
+                          ))}
+                        </div>
+                        {grant.paths.length > 6 ? (
+                          <button
+                            type="button"
+                            className="ev-path-toggle"
+                            aria-expanded={expanded}
+                            aria-controls={pathListId}
+                            onClick={() => toggleGrantPaths(grant.projectId)}
+                          >
+                            <ChevronDown
+                              size={13}
+                              className={expanded ? 'is-open' : undefined}
+                              aria-hidden="true"
+                            />
+                            {expanded ? '收起文件清单' : `查看其余 ${hiddenPathCount} 个文件`}
+                          </button>
+                        ) : null}
+                      </>
+                    ) : null}
+                    {grant.steps.length > 0 ? (
+                      <div className="ev-grant-command">
+                        {grant.steps.map((step) => (
+                          <div key={step.id} className="ev-grant-step">
+                            <code>{step.title || step.id}</code>
+                            <span>{step.description || step.acceptance?.[0] || '—'}</span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                  </section>
+                )
+              })}
             </div>
-          </div>
-        ) : null}
+          ) : null}
+
+          {actionError ? (
+            <div
+              className="ev-plan-error"
+              data-plan-action-error
+              role="alert"
+              tabIndex={-1}
+            >
+              <AlertTriangle size={15} aria-hidden="true" />
+              <div className="ev-plan-error__body">
+                <strong>
+                  {failedAction === 'authorize'
+                    ? '未能授权方案'
+                    : failedAction === 'return'
+                      ? '未能退回方案'
+                      : '操作未完成'}
+                </strong>
+                <p>{actionError.summary}</p>
+                {actionError.detail ? (
+                  <details>
+                    <summary>技术详情</summary>
+                    <code>{actionError.detail}</code>
+                  </details>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
+          {planReturned ? (
+            <div
+              className="ev-plan-return-receipt"
+              data-plan-return-receipt
+              role="status"
+              tabIndex={-1}
+            >
+              <span className="ev-plan-return-icon" aria-hidden="true">
+                <Undo2 size={15} />
+              </span>
+              <div>
+                <strong>已退回，等待新版本</strong>
+                <p>
+                  {activeReturnReceipt?.reason
+                    ? `最近退回原因：${activeReturnReceipt.reason}`
+                    : '该版本不再接受授权或重复退回，请等待新的方案版本。'}
+                </p>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="ev-plan-actions approval-actions">
+                <button
+                  ref={authorizeButtonRef}
+                  type="button"
+                  className="ev-btn ev-btn--primary ev-btn--lg"
+                  onClick={onAuthorize}
+                  disabled={busy || authorizeBlocked !== null}
+                  aria-busy={authorizing}
+                  title={busy ? busyMessage : authorizeBlocked ?? '授权该方案并开始执行已规划的步骤'}
+                >
+                  {authorizing ? (
+                    <LoaderCircle size={15} className="ev-spin" aria-hidden="true" />
+                  ) : plan.authorized ? (
+                    <CheckCircle2 size={15} aria-hidden="true" />
+                  ) : (
+                    <ArrowRight size={15} aria-hidden="true" />
+                  )}
+                  {authorizing
+                    ? '正在授权…'
+                    : plan.authorized
+                      ? '已授权'
+                      : failedAction === 'authorize'
+                        ? '重新提交授权'
+                        : '审阅并授权'}
+                </button>
+                <button
+                  ref={returnButtonRef}
+                  type="button"
+                  className="ev-btn"
+                  onClick={() => setReturnOpen((open) => !open)}
+                  disabled={busy || returnBlocked !== null}
+                  aria-busy={returning}
+                  title={busy ? busyMessage : returnBlocked ?? '将方案退回只读调查并说明原因'}
+                  aria-expanded={returnOpen}
+                >
+                  {returning ? (
+                    <LoaderCircle size={15} className="ev-spin" aria-hidden="true" />
+                  ) : (
+                    <Undo2 size={15} aria-hidden="true" />
+                  )}
+                  {returning ? '正在退回…' : '退回补充调查'}
+                </button>
+                <span className="ev-muted ev-plan-hint">
+                  {authorizing
+                    ? `${busyMessage} 服务端确认前不会重复提交。`
+                    : returning
+                      ? `${busyMessage} 服务端确认前不会重复提交。`
+                      : plan.authorized
+                        ? '已授权方案不可退回；执行步骤只会按已授权范围运行。'
+                        : authorizeBlocked ||
+                          returnBlocked ||
+                          '授权后才会按上方范围写入；退回后会等待新的方案版本。'}
+                </span>
+              </div>
+
+              {showReturnForm ? (
+                <div className="ev-return-form">
+                  <label className="ev-field">
+                    <span>退回原因</span>
+                    <textarea
+                      rows={2}
+                      value={returnReason}
+                      placeholder="例如：请补充只读调查，确认退款回调的幂等边界后再生成方案…"
+                      autoFocus
+                      onChange={(event) => setReturnReason(event.target.value)}
+                    />
+                  </label>
+                  <div className="ev-form-actions">
+                    <button
+                      type="button"
+                      className="ev-btn ev-btn--primary"
+                      onClick={onReturn}
+                      disabled={busy || confirmReturnBlocked !== null}
+                      aria-busy={returning}
+                      title={returning ? busyMessage : confirmReturnBlocked ?? '确认退回该方案'}
+                    >
+                      {returning ? (
+                        <LoaderCircle size={14} className="ev-spin" aria-hidden="true" />
+                      ) : (
+                        <Undo2 size={14} aria-hidden="true" />
+                      )}
+                      {returning ? '正在退回…' : '确认退回'}
+                    </button>
+                    <button
+                      type="button"
+                      className="ev-btn ev-btn--ghost"
+                      onClick={() => {
+                        setReturnOpen(false)
+                        setReturnReason('')
+                        window.requestAnimationFrame(() => {
+                          returnButtonRef.current?.focus({ preventScroll: true })
+                        })
+                      }}
+                      disabled={returning}
+                    >
+                      取消
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </>
+          )}
+        </div>
 
         <details className="ev-details ev-plan-meta">
-          <summary>方案明细 · 版本、摘要与授权记录</summary>
-          <dl className="ev-meta-grid">
+          <summary>方案明细 · 版本、创建与授权记录</summary>
+          <dl className="ev-meta-grid ev-plan-meta-primary">
             <div>
-              <dt>方案 ID</dt>
-              <dd className="ev-mono" title={plan.id}>
-                {plan.id}
-              </dd>
-            </div>
-            <div>
-              <dt>内容摘要</dt>
-              <dd className="ev-mono" title={plan.digest}>
-                {plan.digest || '—'}
+              <dt>方案版本</dt>
+              <dd>
+                v{plan.version} · {planStatusLabel}
               </dd>
             </div>
             <div>
@@ -403,14 +738,33 @@ export default function PlanView({ projection, conversationId, onChanged }: Plan
               <dd>{formatDateTime(plan.createdAt) || '—'}</dd>
             </div>
             <div>
-              <dt>授权</dt>
-              <dd>
-                {plan.authorized
-                  ? `${formatDateTime(plan.authorizedAt) || '已授权'}${plan.authorizationId ? ` · ${shortId(plan.authorizationId, 12)}` : ''}`
-                  : '尚未授权'}
+              <dt>授权时间</dt>
+              <dd>{plan.authorized ? formatDateTime(plan.authorizedAt) || '已授权' : '尚未授权'}</dd>
+            </div>
+            <div>
+              <dt>授权记录</dt>
+              <dd className="ev-mono" title={plan.authorizationId}>
+                {plan.authorizationId ? shortId(plan.authorizationId, 16) : '—'}
               </dd>
             </div>
           </dl>
+          <details className="ev-plan-technical">
+            <summary>技术标识与内容校验值</summary>
+            <dl className="ev-meta-grid">
+              <div>
+                <dt>方案 ID</dt>
+                <dd className="ev-mono" title={plan.id}>
+                  {plan.id}
+                </dd>
+              </div>
+              <div>
+                <dt>内容校验值</dt>
+                <dd className="ev-mono" title={plan.digest}>
+                  {plan.digest || '—'}
+                </dd>
+              </div>
+            </dl>
+          </details>
         </details>
       </section>
 
@@ -434,6 +788,13 @@ export default function PlanView({ projection, conversationId, onChanged }: Plan
                 conversationId={conversationId}
                 runner={runner}
                 onChanged={onChanged}
+                onOpenRecovery={(attemptId) => {
+                  requestRecoveryFocus({
+                    conversationId: projection.conversation.id,
+                    attemptId,
+                  })
+                  actions.setConversationView('review', activeTab ?? projection.conversation.id)
+                }}
               />
             ))}
           </div>
@@ -451,6 +812,7 @@ function PlanStepCard({
   conversationId,
   runner,
   onChanged,
+  onOpenRecovery,
 }: {
   step: WorkConversationPlanStep
   index: number
@@ -459,6 +821,7 @@ function PlanStepCard({
   conversationId: string
   runner: ActionRunner
   onChanged: () => void
+  onOpenRecovery: (attemptId: string) => void
 }) {
   const [retryOpen, setRetryOpen] = useState(false)
   const [retryReason, setRetryReason] = useState('重试只读步骤')
@@ -474,6 +837,15 @@ function PlanStepCard({
   const dependsOn = step.dependsOn ?? []
   const blockedBy = step.blockedBy ?? []
   const allSteps = sortedSteps(plan)
+  const recoveryEntry = attempt
+    ? (projection.recovery ?? []).find((entry) => entry.attempt.id === attempt.id) ?? null
+    : null
+  const recoveryReviewable =
+    Boolean(recoveryEntry) &&
+    (attempt?.recoveryReviewState === 'unreviewed' ||
+      attempt?.recoveryReviewState === 'cleanup_required')
+  const projectCode = step.projectCode || shortId(step.projectId, 6)
+  const recoveryActionLabel = `${readOnlyConversation ? '查看' : '核对'} ${projectCode} #${attempt?.attemptNo ?? ''}`
   const showRetry = step.access === 'read' && attempt?.outcome === 'failed'
   const retryOpenBlocked = !plan.authorized
     ? '方案尚未授权，无法重试只读步骤'
@@ -621,7 +993,9 @@ function PlanStepCard({
                   {shortHash(attempt.baseCommit)} → {shortHash(attempt.headCommit)}
                 </span>
                 {attempt.recoveryState && attempt.recoveryState !== 'none' ? (
-                  <ToneBadge tone="warn">恢复 · {attempt.recoveryState}</ToneBadge>
+                  <ToneBadge tone={recoveryReviewTone(attempt.recoveryReviewState)}>
+                    恢复核对 · {recoveryReviewLabel(attempt.recoveryReviewState)}
+                  </ToneBadge>
                 ) : null}
               </div>
             </>
@@ -637,6 +1011,22 @@ function PlanStepCard({
               <span className="ev-muted">尚未产生执行尝试</span>
             </div>
           )}
+
+          {recoveryReviewable && attempt ? (
+            <div className="ev-step-recovery-link">
+              <button
+                type="button"
+                className="ev-btn ev-btn--sm"
+                onClick={() => onOpenRecovery(attempt.id)}
+              >
+                <ArrowRight size={13} aria-hidden="true" />
+                {recoveryActionLabel}
+              </button>
+              <small className="ev-muted">
+                {readOnlyConversation ? '打开只读核对记录。' : '在评审页定位到对应恢复表单。'}
+              </small>
+            </div>
+          ) : null}
 
           {showRetry ? (
             <div className="ev-retry-area">

@@ -1,18 +1,9 @@
 import { useMemo } from 'react'
-import { Cpu, Folder, GitBranch, Inbox, Moon, Shield, Sun } from 'lucide-react'
-import { useModelCatalog, useStudio, useStudioActions } from '../store'
+import { Folder, Funnel, GitBranch, Inbox, Moon, Shield, Sun, X } from 'lucide-react'
+import { useStudio, useStudioActions } from '../store'
 import { isDraftKey, type StudioFontScale } from '../types'
-import {
-  describeTargetSource,
-  effectiveRouteFor,
-  OPENCODE_GO_SOURCE_LABEL,
-  pickPreferredTarget,
-  resolveTargetSelection,
-  restoredConversationTurn,
-  targetAvailabilityInfo,
-} from '../conversation/helpers'
 import { collectPending, pendingTotal } from './pending'
-import { modLabel } from './utils'
+import { modLabel, preserveComposerFocus, resolveScope } from './utils'
 
 const STUDIO_VERSION = '0.2.0'
 
@@ -29,13 +20,13 @@ export default function StatusBar() {
   const conversations = useStudio((state) => state.conversations)
   const drafts = useStudio((state) => state.drafts)
   const projects = useStudio((state) => state.projects)
-  const targets = useStudio((state) => state.targets)
+  const spaces = useStudio((state) => state.spaces)
+  const projectFilter = useStudio((state) => state.activeProjectFilter)
   const online = useStudio((state) => state.online)
   const theme = useStudio((state) => state.theme)
   const fontScale = useStudio((state) => state.fontScale)
   const pendingToolCalls = useStudio((state) => state.pendingToolCalls)
   const actions = useStudioActions()
-  const modelCatalog = useModelCatalog()
 
   const pendingCount = useMemo(
     () =>
@@ -44,8 +35,29 @@ export default function StatusBar() {
   )
 
   const projection = activeTab && !isDraftKey(activeTab) ? projections[activeTab] ?? null : null
-  const draft = activeTab && isDraftKey(activeTab) ? drafts[activeTab] ?? null : null
-  const activeDraft = activeTab ? drafts[activeTab] ?? null : null
+  const scope = useMemo(
+    () =>
+      resolveScope({
+        activeTab,
+        projections,
+        drafts,
+        conversations,
+        projects,
+        spaces,
+      }),
+    [activeTab, projections, drafts, conversations, projects, spaces],
+  )
+  const operationProjectLabel = useMemo(
+    () =>
+      scope.projectIds
+        .map((id) => {
+          const project = projects.find((item) => item.id === id)
+          return project?.code || project?.name || id
+        })
+        .filter(Boolean)
+        .join(' + ') || '未选择',
+    [scope.projectIds, projects],
+  )
 
   const workspace = useMemo(() => {
     if (!projection) return null
@@ -88,159 +100,74 @@ export default function StatusBar() {
   }, [projection, projects])
 
   const access = useMemo(() => {
-    if (draft) {
-      const names = draft.projectIds
-        .map((id) => projects.find((project) => project.id === id)?.name || '')
-        .filter((name): name is string => Boolean(name))
-      if (!names.length) return null
-      const joined = names.join(' × ')
-      return { label: joined, title: `草稿范围：${joined}` }
-    }
     if (!projection) return null
     const permissions = projection.studio?.permissions ?? []
-    const write = permissions.find((permission) => permission.access === 'write')
-    const first = permissions[0]
     if (projection.capabilities.canEdit === false) {
-      return { label: '只读', title: projection.capabilities.reason || '当前会话为只读' }
+      return { label: '会话只读', title: projection.capabilities.reason || '当前会话为只读' }
     }
-    if (write) {
-      const paths = write.allowedPaths.length ? `：${write.allowedPaths.join('、')}` : ''
-      return {
-        label: '项目可写',
-        title: write.reason ? `${write.reason}${paths}` : `允许写入所选项目${paths}`,
-      }
-    }
-    if (first) return { label: '只读范围', title: first.reason || '只读调查；写入需审阅并授权方案' }
-    return null
-  }, [draft, projection, projects])
-
-  const modelSource = useMemo(() => {
-    if (activeDraft) {
-      const activeIsDraft = Boolean(activeTab && isDraftKey(activeTab))
-      const resolved = resolveTargetSelection({
-        targets,
-        catalog: modelCatalog,
-        draft: activeDraft,
-        projection: activeIsDraft ? null : projection,
-        isDraft: activeIsDraft,
-      })
-      const restored =
-        !activeIsDraft && projection ? restoredConversationTurn(projection) : null
-      const availability = targetAvailabilityInfo(resolved.target)
-      const route = effectiveRouteFor(resolved.target, activeDraft.route)
-      return {
-        ...describeTargetSource(
-          resolved.target,
-          modelCatalog,
-          activeDraft.modelId ?? restored?.modelId ?? null,
-          route,
-        ),
-        displayTargetName: resolved.target?.name ?? restored?.name ?? null,
-        taskUnavailable: availability.unavailable && route === 'task',
-        unavailableReason: availability.reason,
-      }
-    }
-    if (!projection) return null
-    const restored = restoredConversationTurn(projection)
-    if (restored.targetKey) {
-      const resolved = resolveTargetSelection({
-        targets,
-        catalog: modelCatalog,
-        draft: null,
-        projection,
-        isDraft: false,
-      })
-      const availability = targetAvailabilityInfo(resolved.target)
-      return {
-        ...describeTargetSource(
-          resolved.target,
-          modelCatalog,
-          restored.modelId ?? null,
-          restored.route,
-        ),
-        displayTargetName: resolved.target?.name ?? restored.name ?? null,
-        taskUnavailable:
-          availability.unavailable && (restored.route === 'task' || restored.route === null),
-        unavailableReason: availability.reason,
-      }
-    }
-    const target = pickPreferredTarget(targets, modelCatalog)
+    if (!permissions.length) return null
+    const rows = permissions.map((permission) => {
+      const code = projects.find((project) => project.id === permission.projectId)?.code ?? permission.projectId
+      const label = `${code} · ${permission.access === 'write' ? '限定写入' : '只读'}`
+      const title = [label, permission.allowedPaths.join('、'), permission.reason].filter(Boolean).join(' · ')
+      return { label, title }
+    })
     return {
-      ...describeTargetSource(target, modelCatalog, null, 'reply'),
-      displayTargetName: target?.name ?? null,
-      taskUnavailable: false,
-      unavailableReason: '',
+      label: rows.map((row) => row.label).join(' / '),
+      title: rows.map((row) => row.title).join('\n'),
     }
-  }, [activeDraft, activeTab, modelCatalog, projection, targets])
+  }, [projection, projects])
 
   const light = theme === 'light'
 
   return (
     <footer id="status">
       <div className="row">
+        <span
+          className="local-note studio-operation"
+          title={`当前操作项目：${operationProjectLabel}`}
+          data-operation-project={operationProjectLabel}
+        >
+          <Folder size={13} aria-hidden="true" />
+          <span>操作项目</span>
+          <small className="ellipsis">{operationProjectLabel}</small>
+        </span>
+        {projectFilter ? (
+          <button
+            type="button"
+            className="studio-filter"
+            title={`仅筛选会话列表 · ${projectFilter}；不改变操作项目，点击清除`}
+            aria-label={`清除会话筛选 · ${projectFilter}`}
+            data-conversation-filter={projectFilter}
+            onClick={() => actions.setProjectFilter(null)}
+          >
+            <Funnel size={12} aria-hidden="true" />
+            <span>会话筛选</span>
+            <b className="ellipsis">{projectFilter}</b>
+            <X size={12} aria-hidden="true" />
+          </button>
+        ) : (
+          <span
+            className="local-note studio-filter is-idle"
+            title="当前显示全部项目的会话"
+            data-conversation-filter="全部"
+          >
+            <Funnel size={12} aria-hidden="true" />
+            <span>会话筛选</span>
+            <small>全部</small>
+          </span>
+        )}
         {workspace && workspace.detail ? (
           <span className="row studio-tree" title={workspace.title}>
             <GitBranch size={13} aria-hidden="true" />
             <span className="mono ellipsis">{workspace.label}</span>
             {workspace.projectCode ? <small>{workspace.projectCode}</small> : null}
           </span>
-        ) : (
-          <span className="local-note" title={workspace?.title || '当前会话尚未绑定工作树'}>
-            <Folder size={13} aria-hidden="true" />
-            本地工作区
-            {workspace?.projectCode ? <small>{workspace.projectCode}</small> : null}
-          </span>
-        )}
+        ) : null}
         {access ? (
           <span className="local-note scope" title={access.title}>
             <Shield size={13} aria-hidden="true" />
-            {access.label}
-          </span>
-        ) : null}
-        {modelSource ? (
-          <span
-            className="local-note scope studio-model-source"
-            data-source={
-              modelSource.unavailable
-                ? 'unavailable'
-                : modelSource.isDemo
-                  ? 'demo'
-                  : modelSource.isOpenCodeGo
-                    ? 'opencode-go'
-                    : modelSource.isReal
-                      ? 'real'
-                      : 'unset'
-            }
-            data-availability={modelSource.taskUnavailable ? 'unavailable' : undefined}
-            title={[
-              modelSource.taskToolReplyDemo ? modelSource.label : modelSource.detail,
-              modelSource.taskUnavailable
-                ? `未检测到本机 CLI：工程任务不可用${modelSource.unavailableReason ? `（${modelSource.unavailableReason}）` : ''}，回复路线仍按实际来源显示`
-                : '',
-            ]
-              .filter(Boolean)
-              .join(' · ')}
-          >
-            <Cpu size={13} aria-hidden="true" />
-            {modelSource.unavailable
-              ? modelSource.label
-              : modelSource.isOpenCodeGo
-                ? OPENCODE_GO_SOURCE_LABEL
-                : modelSource.isDemo
-                  ? modelSource.taskToolReplyDemo && modelSource.displayTargetName
-                    ? `${modelSource.displayTargetName} · 当前为演示回复`
-                    : '演示模式'
-                  : modelSource.isReal
-                    ? `真实 · ${modelSource.provider ?? '外部模型'}`
-                    : '未配置模型'}
-            {modelSource.taskUnavailable && !modelSource.unavailable
-              ? ' · 工程任务不可用'
-              : ''}
-          </span>
-        ) : null}
-        {fontScale !== 'standard' ? (
-          <span className="local-note scope" title={`当前使用${FONT_SCALE_LABEL[fontScale]}字号`}>
-            {FONT_SCALE_LABEL[fontScale]}字号
+            <span className="ellipsis">{access.label}</span>
           </span>
         ) : null}
       </div>
@@ -255,8 +182,10 @@ export default function StatusBar() {
         </span>
         <button
           type="button"
+          className="studio-pending"
           title={`待处理事项 · ${pendingCount} · ${modLabel('I')}`}
           aria-label={`待处理事项 · ${pendingCount}`}
+          onMouseDown={preserveComposerFocus}
           onClick={() => actions.setPendingOpen(true)}
         >
           <Inbox size={13} aria-hidden="true" />
@@ -265,7 +194,8 @@ export default function StatusBar() {
         </button>
         <button
           type="button"
-          title={light ? '切换至深色主题' : '切换至白色主题'}
+          className="studio-theme"
+          title={light ? '切换至深色主题' : '切换至浅色主题'}
           onClick={actions.toggleTheme}
         >
           {light ? <Moon size={13} aria-hidden="true" /> : <Sun size={13} aria-hidden="true" />}
@@ -273,7 +203,8 @@ export default function StatusBar() {
         </button>
         <button
           type="button"
-          title={`字号：${FONT_SCALE_LABEL[fontScale]}（点击切换）`}
+          className="studio-font"
+          title={`切换对话字号，当前为${FONT_SCALE_LABEL[fontScale]}`}
           onClick={() =>
             actions.setFontScale(
               FONT_SCALE_ORDER[(FONT_SCALE_ORDER.indexOf(fontScale) + 1) % FONT_SCALE_ORDER.length] ??
@@ -281,7 +212,7 @@ export default function StatusBar() {
             )
           }
         >
-          {FONT_SCALE_LABEL[fontScale]}字号
+          对话字号 · {FONT_SCALE_LABEL[fontScale]}
         </button>
         <small className="studio-version" title="Matrix Studio · Matrix Agent">
           v{STUDIO_VERSION}

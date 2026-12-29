@@ -293,7 +293,7 @@
 
 .wbw-check {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 5px;
   min-width: 0;
   color: var(--wbw-text);
@@ -303,6 +303,11 @@
 }
 
 .wbw-check input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  padding: 0;
+  margin: 2px 0 0;
   flex: none;
   accent-color: var(--wbw-accent);
 }
@@ -512,14 +517,57 @@
 
 .wbw-confirm {
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px 8px;
-  padding: 6px 8px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
+  padding: 10px 11px;
   border: 1px solid color-mix(in srgb, var(--wbw-danger) 35%, var(--wbw-line));
   border-radius: var(--wbw-radius);
   background: color-mix(in srgb, var(--wbw-danger) 7%, var(--wbw-base));
   font-size: 12px;
+  line-height: 1.45;
+}
+
+.wbw-confirm__title {
+  color: var(--wbw-fg);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.wbw-confirm__data {
+  min-width: 0;
+  color: var(--wbw-muted);
+  overflow-wrap: anywhere;
+}
+
+.wbw-confirm__check {
+  width: fit-content;
+  max-width: 100%;
+}
+
+.wbw-confirm__error {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 7px 8px;
+  border: 1px solid color-mix(in srgb, var(--wbw-danger) 38%, transparent);
+  border-radius: 7px;
+  color: light-dark(#9c1f30, #ffb3b3);
+  background: color-mix(in srgb, var(--wbw-danger) 9%, var(--wbw-base));
+  overflow-wrap: anywhere;
+}
+
+.wbw-confirm__error svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+.wbw-confirm__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .wbw-address-row {
@@ -564,6 +612,8 @@
 }
 
 .wbw-preview code {
+  display: inline;
+  min-width: 0;
   font-size: 11px;
   overflow-wrap: anywhere;
 }
@@ -1727,6 +1777,39 @@
 }
 
 /* ----- motion preferences ------------------------------------------------ */
+
+@media (prefers-reduced-motion: no-preference) {
+  .wbw-confirm {
+    animation: wbw-confirm-in 150ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+    transform-origin: top right;
+  }
+
+  .wbw-confirm__error {
+    animation: wbw-confirm-error-in 130ms ease-out both;
+  }
+
+  @keyframes wbw-confirm-in {
+    from {
+      opacity: 0;
+      transform: translateY(-4px) scale(0.99);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  @keyframes wbw-confirm-error-in {
+    from {
+      opacity: 0;
+      transform: translateY(-2px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .wbw *,

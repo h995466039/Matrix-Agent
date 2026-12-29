@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from 'react'
 import {
   Bot,
   CheckCircle2,
@@ -9,7 +17,9 @@ import {
   Globe,
   Info,
   ListTree,
+  Maximize2,
   MessageCircle,
+  Minimize2,
   PanelRightClose,
   Server,
   Sparkles,
@@ -95,7 +105,9 @@ function isToolTab(tab: BenchTab): tab is ToolTab {
 
 function focusTabById(id: string): void {
   const element = document.getElementById(id)
-  if (element instanceof HTMLElement) element.focus({ preventScroll: true })
+  if (!(element instanceof HTMLElement)) return
+  element.focus({ preventScroll: true })
+  element.scrollIntoView({ block: 'nearest', inline: 'nearest' })
 }
 
 function handleTabListKeyDown<T extends string>(
@@ -116,7 +128,9 @@ function handleTabListKeyDown<T extends string>(
   } else if (key === 'End') {
     nextKey = enabled[enabled.length - 1]
   } else {
-    const currentIndex = enabled.indexOf(activeKey)
+    const focusedId = event.target instanceof Element ? event.target.closest('[role=tab]')?.id : null
+    const current = enabled.find((entry) => focusedId === idPrefix + entry) ?? activeKey
+    const currentIndex = enabled.indexOf(current)
     const base = currentIndex < 0 ? 0 : currentIndex
     const delta = key === 'ArrowLeft' || key === 'ArrowUp' ? -1 : 1
     nextKey = enabled[(base + delta + enabled.length) % enabled.length]
@@ -143,7 +157,22 @@ function ToolUnavailable({ label, feature }: { label: string; feature: string })
   )
 }
 
-export default function WorkbenchPanel() {
+// A tab switch must not dispose Monaco's undo stack or close the running PTY.
+function ToolPane({ active, children }: { active: boolean; children: ReactNode }) {
+  const [visited, setVisited] = useState(active)
+  useEffect(() => {
+    if (active) setVisited(true)
+  }, [active])
+  if (!active && !visited) return null
+  return <div hidden={!active} className="bench-tool-host">{children}</div>
+}
+
+interface WorkbenchPanelProps {
+  expanded?: boolean
+  onToggleExpanded?: () => void
+}
+
+export default function WorkbenchPanel({ expanded = false, onToggleExpanded }: WorkbenchPanelProps) {
   const actions = useStudioActions()
   const benchOpen = useStudio((state) => state.benchOpen)
   const benchTab = useStudio((state) => state.benchTab)
@@ -246,6 +275,7 @@ export default function WorkbenchPanel() {
   )
 
   const bodyTab = showInspector ? 'inspector' : effectiveTab
+  const expandLabel = expanded ? '还原工作台' : '展开工作台'
   const dockActiveKey: 'details' | ToolTab = group === 'primary' ? 'details' : (effectiveTab as ToolTab)
   const subActiveKey: PrimaryTab = group === 'primary' ? (effectiveTab as PrimaryTab) : 'details'
   const blockedSubKeys: PrimaryTab[] = hasDiff ? [] : ['diff']
@@ -301,20 +331,9 @@ export default function WorkbenchPanel() {
         </div>
       )
     }
-    if (effectiveTab === 'editor') {
-      return (
-        <div className="bench-tool-host">
-          <EditorWorkbench conversationId={conversationId} />
-        </div>
-      )
-    }
+    if (effectiveTab === 'editor') return null
     if (effectiveTab === 'terminal') {
-      if (!terminalEnabled) return <ToolUnavailable label="终端" feature="terminal" />
-      return (
-        <div className="bench-tool-host">
-          <TerminalWorkbench conversationId={conversationId} />
-        </div>
-      )
+      return terminalEnabled ? null : <ToolUnavailable label="终端" feature="terminal" />
     }
     if (effectiveTab === 'browser') {
       if (!browserEnabled) return <ToolUnavailable label="浏览器" feature="browser" />
@@ -365,6 +384,7 @@ export default function WorkbenchPanel() {
                   aria-pressed={active}
                   aria-controls="bench-panel-body"
                   tabIndex={dockActiveKey === key ? 0 : -1}
+                  aria-label={label}
                   title={label}
                   className="bench-dock-tab"
                   onClick={() => goTab(key)}
@@ -375,6 +395,18 @@ export default function WorkbenchPanel() {
               )
             })}
           </div>
+          {onToggleExpanded ? (
+            <button
+              type="button"
+              className="icon bench-expand"
+              onClick={onToggleExpanded}
+              title={expandLabel}
+              aria-label={expandLabel}
+              aria-pressed={expanded}
+            >
+              {expanded ? <Minimize2 size={15} aria-hidden="true" /> : <Maximize2 size={15} aria-hidden="true" />}
+            </button>
+          ) : null}
           <button
             type="button"
             className="icon bench-close"
@@ -452,13 +484,22 @@ export default function WorkbenchPanel() {
         <div className="upper bench-stage">
           <div
             id="bench-panel-body"
-            key={bodyTab}
             role="tabpanel"
             aria-labelledby={panelLabelId}
-            className={`bench-body bench-view-enter${group === 'tool' ? ' bench-body--tool' : ''}`}
+            className={`bench-body${group === 'tool' ? ' bench-body--tool' : ''}`}
             data-bench-body={showInspector ? 'inspector' : effectiveTab}
           >
-            {renderTab()}
+            {!replayReadOnly ? (
+              <ToolPane key={`editor:${conversationId}`} active={effectiveTab === 'editor'}>
+                <EditorWorkbench conversationId={conversationId} />
+              </ToolPane>
+            ) : null}
+            {!replayReadOnly && terminalEnabled ? (
+              <ToolPane key={`terminal:${conversationId}`} active={effectiveTab === 'terminal'}>
+                <TerminalWorkbench conversationId={conversationId} />
+              </ToolPane>
+            ) : null}
+            <Fragment key={`page:${bodyTab}:${conversationId}`}>{renderTab()}</Fragment>
           </div>
         </div>
       </aside>

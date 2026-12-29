@@ -1,11 +1,17 @@
-import { useEffect } from 'react'
-import { StudioProvider, useStudio } from './store'
+import { useEffect, useState } from 'react'
+import { StudioProvider, useStudio, useStudioActions } from './store'
+import StudioBootScreen from './StudioBootScreen'
 import StudioShell from './shell/StudioShell'
 import './styles/prototype.css'
 import './styles/studio-root.css'
 import './styles/orca.css'
+import './styles/wallpaper.css'
+import './styles/nav-refresh.css'
 
 const REDUCED_MOTION_KEY = 'matrix.studio.reducedMotion'
+const BOOT_HOLD_MS = 1350
+const BOOT_REDUCED_HOLD_MS = 180
+const BOOT_EXIT_MS = 360
 
 /**
  * Prototype `applyAppearance()` sets `data-reduce-motion` on <html> from the
@@ -52,36 +58,54 @@ function syncReducedMotion(): boolean {
 // Apply before the lazy Studio chunk renders its first effects.
 syncReducedMotion()
 
-function StudioBootScreen() {
-  const state = useStudio((s) => s)
-  const failed = Boolean(state.bootError)
-  return (
-    <div className="studio-boot" role="status" aria-live="polite">
-      <div className="studio-boot__card">
-        <span className="studio-boot__mark" aria-hidden="true">
-          <svg viewBox="0 0 32 32" width="30" height="30" fill="currentColor">
-            <path d="M2 27V10l5-5h3l6 8 6-8h8v17l-5 5h-2V15l-7 9-7-9v12Z" />
-          </svg>
-        </span>
-        <strong>Matrix Studio</strong>
-        <span>{failed ? `无法连接本机服务：${state.bootError}` : '正在连接本机服务…'}</span>
-        {failed ? (
-          <button type="button" onClick={() => window.location.reload()}>
-            重新连接
-          </button>
-        ) : (
-          <span className="studio-boot__spinner" aria-hidden="true" />
-        )}
-      </div>
-    </div>
-  )
-}
-
 function StudioGate() {
   const booted = useStudio((s) => s.booted)
   const bootError = useStudio((s) => s.bootError)
-  if (!booted) return <StudioBootScreen />
-  if (bootError) return <StudioBootScreen />
+  const actions = useStudioActions()
+  const [minimumElapsed, setMinimumElapsed] = useState(false)
+  const [bootVisible, setBootVisible] = useState(true)
+  const [leaving, setLeaving] = useState(false)
+
+  useEffect(() => {
+    const reduced =
+      document.documentElement.dataset.motion === 'reduced' ||
+      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
+    const timer = window.setTimeout(
+      () => setMinimumElapsed(true),
+      reduced ? BOOT_REDUCED_HOLD_MS : BOOT_HOLD_MS,
+    )
+    return () => window.clearTimeout(timer)
+  }, [])
+
+  useEffect(() => {
+    if (!booted || bootError || !minimumElapsed || !bootVisible || leaving) return
+    setLeaving(true)
+  }, [bootError, bootVisible, booted, leaving, minimumElapsed])
+
+  useEffect(() => {
+    if (!leaving) return
+    const timer = window.setTimeout(() => setBootVisible(false), BOOT_EXIT_MS)
+    return () => window.clearTimeout(timer)
+  }, [leaving])
+
+  if (!booted || bootError) {
+    return (
+      <StudioBootScreen
+        error={bootError}
+        onRetry={actions.boot}
+        onSkip={() => setMinimumElapsed(true)}
+      />
+    )
+  }
+  if (bootVisible) {
+    return (
+      <StudioBootScreen
+        leaving={leaving}
+        onRetry={actions.boot}
+        onSkip={() => setMinimumElapsed(true)}
+      />
+    )
+  }
   return <StudioShell />
 }
 

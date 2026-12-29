@@ -340,7 +340,7 @@ try {
   await page.locator('#hNav').getByRole('button', { name: /设置/ }).click()
   const settings = page.locator('dialog#panel.preferences[open]')
   await settings.waitFor({ state: 'visible' })
-  await settings.getByRole('button', { name: /白色/ }).first().click()
+  await settings.getByRole('button', { name: /浅色/ }).first().click()
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'light')
   await settings.getByRole('button', { name: /深色/ }).first().click()
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark')
@@ -357,9 +357,104 @@ try {
   assert.ok(!sshText.includes('SSH 主机管理未开放'), `SSH enabled state must not show disabled wording: ${sshText}`)
   const openSshForm = sshPane.getByRole('button', { name: /添加主机/ }).first()
   await openSshForm.click()
-  await sshPane.locator('form.mt-host-form').waitFor({ state: 'visible' })
-  await sshPane.getByRole('button', { name: '关闭表单' }).click()
-  await sshPane.locator('form.mt-host-form').waitFor({ state: 'hidden' })
+  const sshForm = sshPane.locator('form.mt-host-form')
+  await sshForm.waitFor({ state: 'visible' })
+  await sshForm.getByLabel('主机名称').fill('删除回归主机')
+  await sshForm.getByLabel('主机地址').fill('delete-target.invalid')
+  await sshForm.getByLabel('登录用户').fill('deploy')
+  const sshPort = sshForm.getByLabel('端口')
+  await sshPort.fill('70000')
+  await sshForm.getByRole('button', { name: '保存主机' }).click()
+  assert.equal(
+    await sshPort.getAttribute('aria-invalid'),
+    'true',
+    'invalid SSH port should be marked in place',
+  )
+  assert.match(await sshPane.locator('#ssh-field-port-error').innerText(), /1–65535/)
+  await page.waitForFunction(
+    () => document.activeElement?.getAttribute('aria-label') === '端口',
+    null,
+    { timeout: 5_000 },
+  )
+  assert.equal(
+    await sshForm.locator('.mt-note.is-error').count(),
+    0,
+    'field validation should not duplicate a form-level error',
+  )
+  await sshPort.fill('22')
+  await sshForm.getByRole('button', { name: '保存主机' }).click()
+  await sshForm.waitFor({ state: 'hidden' })
+  const sshHost = sshPane.locator('.ssh-host').filter({ hasText: '删除回归主机' })
+  await sshHost.waitFor({ state: 'visible' })
+  await page.waitForFunction(
+    () =>
+      document.activeElement?.classList.contains('ssh-host') &&
+      document.activeElement?.textContent?.includes('删除回归主机'),
+    null,
+    { timeout: 5_000 },
+  )
+  assert.equal(
+    await sshHost.getAttribute('data-recent'),
+    'true',
+    'newly saved SSH host should receive temporary row feedback',
+  )
+
+  const sshDelete = sshHost.getByRole('button', { name: '删除 SSH 主机 删除回归主机' })
+  await sshDelete.scrollIntoViewIfNeeded()
+  const sshDeleteBefore = await sshDelete.boundingBox()
+  await sshDelete.click()
+  const sshCancel = sshHost.getByRole('button', { name: '取消删除 SSH 主机 删除回归主机' })
+  const sshConfirm = sshHost.getByRole('group', { name: '确认移除 SSH 主机 删除回归主机' })
+  await sshConfirm.waitFor({ state: 'visible' })
+  assert.match(await sshConfirm.innerText(), /移除 删除回归主机 的本地配置/)
+  const sshDeleteAfter = await sshDelete.boundingBox()
+  assert.ok(sshDeleteBefore && sshDeleteAfter, 'SSH delete control must remain measurable')
+  for (const key of ['x', 'y', 'width', 'height']) {
+    assert.ok(
+      Math.abs(sshDeleteBefore[key] - sshDeleteAfter[key]) <= 1,
+      `SSH confirmation must keep the original control in place (${key})`,
+    )
+  }
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.getAttribute('aria-label')),
+    '取消删除 SSH 主机 删除回归主机',
+    'opening SSH confirmation keeps focus on the in-place cancel control',
+  )
+  await page.keyboard.press('Tab')
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.getAttribute('aria-label')),
+    '确认移除 SSH 主机 删除回归主机',
+    'Tab from the in-place cancel reaches the separate danger action',
+  )
+  await page.keyboard.press('Escape')
+  await sshConfirm.waitFor({ state: 'hidden' })
+  await settings.waitFor({ state: 'visible' })
+  await page.waitForFunction(
+    () => document.activeElement?.getAttribute('aria-label') === '删除 SSH 主机 删除回归主机',
+  )
+
+  await sshDelete.click()
+  await sshConfirm.waitFor({ state: 'visible' })
+  await sshCancel.click()
+  await sshConfirm.waitFor({ state: 'hidden' })
+  await page.waitForFunction(
+    () => document.activeElement?.getAttribute('aria-label') === '删除 SSH 主机 删除回归主机',
+  )
+
+  await sshDelete.click()
+  await sshConfirm.waitFor({ state: 'visible' })
+  await sshConfirm.getByRole('button', { name: '确认移除 SSH 主机 删除回归主机' }).click()
+  await sshHost.waitFor({ state: 'hidden' })
+  await page.waitForFunction(
+    () => !Array.from(document.querySelectorAll('.ssh-host')).some((node) => node.textContent?.includes('删除回归主机')),
+  )
+  await page.waitForFunction(
+    () =>
+      document.activeElement?.textContent?.includes('添加主机') &&
+      document.activeElement?.getAttribute('aria-expanded') === 'false',
+    null,
+    { timeout: 5_000 },
+  )
 
   await page.keyboard.press('Escape')
   await settings.waitFor({ state: 'hidden' })
@@ -408,14 +503,19 @@ try {
   const mcpDetailHeading = libraryDialog.getByRole('heading', { name: '验收 MCP 配置' })
   await mcpDetailHeading.waitFor({ state: 'visible' })
   const mcpText = await libraryDialog.locator('.lib-main').innerText()
-  assert.ok(mcpText.includes('已配置，待检测/同步'), `MCP configured state missing: ${mcpText}`)
+  assert.ok(mcpText.includes('已配置 · 待检测'), `MCP configured state missing: ${mcpText}`)
   assert.ok(!mcpText.includes('仅保存配置，未接入会话工具'), `MCP should not claim config-only mode: ${mcpText}`)
+  assert.ok(!mcpText.includes('mcpClient=false'), `MCP should not claim mcpClient=false: ${mcpText}`)
   assert.ok(mcpText.includes('检测连接') && mcpText.includes('同步工具'), `MCP controls missing: ${mcpText}`)
   const probeButtons = libraryDialog.getByRole('button', { name: '检测连接' })
   assert.ok((await probeButtons.count()) >= 1, 'MCP detail should render probe control')
   assert.equal(await probeButtons.first().isDisabled(), false, 'probe must be enabled with real MCP client')
   const syncButtons = libraryDialog.getByRole('button', { name: '同步工具' })
-  assert.ok((await syncButtons.count()) >= 1, 'MCP detail should render sync controls')
+  assert.equal(
+    await syncButtons.count(),
+    1,
+    'MCP detail should expose only the tool-section sync control',
+  )
   assert.equal(await syncButtons.first().isDisabled(), false, 'sync must be enabled with real MCP client')
   await page.keyboard.press('Escape')
   await libraryDialog.waitFor({ state: 'hidden' })

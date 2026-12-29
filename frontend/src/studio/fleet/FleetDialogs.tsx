@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { AlertTriangle, Loader2, Send, Trash2 } from 'lucide-react'
 import { newStudioClientId, studioErrorCode, studioErrorText } from '../apiCore'
 import { sendAgentMessage, type AgentTiming } from '../agents/agentApi'
@@ -19,6 +19,49 @@ export interface QuickMessageTarget {
   state: string
 }
 
+const QUICK_MESSAGE_LIMIT = 40_000
+
+interface QuickMessageDraft {
+  body: string
+  timing: AgentTiming
+}
+
+function quickMessageDraftKey(sessionId: string): string {
+  return `relay.studio.fleet.quick-message.${sessionId}`
+}
+
+function readQuickMessageDraft(sessionId: string): QuickMessageDraft | null {
+  try {
+    const raw = window.sessionStorage.getItem(quickMessageDraftKey(sessionId))
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<QuickMessageDraft>
+    const timing =
+      parsed.timing === 'after_turn' || parsed.timing === 'steer' ? parsed.timing : 'auto'
+    return {
+      body: typeof parsed.body === 'string' ? parsed.body : '',
+      timing,
+    }
+  } catch {
+    return null
+  }
+}
+
+function writeQuickMessageDraft(sessionId: string, draft: QuickMessageDraft): void {
+  try {
+    window.sessionStorage.setItem(quickMessageDraftKey(sessionId), JSON.stringify(draft))
+  } catch {
+    // Draft persistence is optional when session storage is unavailable.
+  }
+}
+
+function clearQuickMessageDraft(sessionId: string): void {
+  try {
+    window.sessionStorage.removeItem(quickMessageDraftKey(sessionId))
+  } catch {
+    // ignore
+  }
+}
+
 export function QuickMessageDialog({
   target,
   onClose,
@@ -29,25 +72,54 @@ export function QuickMessageDialog({
   onSent?: () => void
 }) {
   const actions = useStudioActions()
-  const [body, setBody] = useState('')
-  const [timing, setTiming] = useState<AgentTiming>('auto')
+  const [initialDraft] = useState(() => readQuickMessageDraft(target.sessionId))
+  const [body, setBody] = useState(initialDraft?.body ?? '')
+  const [timing, setTiming] = useState<AgentTiming>(initialDraft?.timing ?? 'auto')
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [bodyError, setBodyError] = useState<string | null>(null)
+  const [submitError, setSubmitError] = useState<string | null>(null)
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
   const sendable = canSendAgentMessage(target.state)
+  const overBy = Math.max(0, body.length - QUICK_MESSAGE_LIMIT)
+  const fieldError = overBy > 0 ? '超过 40,000 字符，请缩短后发送。' : bodyError
+  const hasDraft = body.length > 0 || timing !== 'auto'
+
+  useEffect(() => {
+    if (body.length > 0 || timing !== 'auto') {
+      writeQuickMessageDraft(target.sessionId, { body, timing })
+    } else {
+      clearQuickMessageDraft(target.sessionId)
+    }
+  }, [body, target.sessionId, timing])
+
+  const discardDraft = () => {
+    if (busy) return
+    setBody('')
+    setTiming('auto')
+    setBodyError(null)
+    setSubmitError(null)
+    clearQuickMessageDraft(target.sessionId)
+    queueMicrotask(() => textareaRef.current?.focus())
+  }
 
   const submit = async (event?: FormEvent) => {
     event?.preventDefault()
     if (busy) return
     if (!body.trim()) {
-      setError('消息内容不能为空。')
+      setBodyError('消息内容不能为空。')
+      setSubmitError(null)
+      textareaRef.current?.focus()
       return
     }
-    if (body.length > 40000) {
-      setError('消息内容不能超过 40000 字符。')
+    if (overBy > 0) {
+      setBodyError(null)
+      setSubmitError(null)
+      textareaRef.current?.focus()
       return
     }
     setBusy(true)
-    setError(null)
+    setBodyError(null)
+    setSubmitError(null)
     try {
       const result = await sendAgentMessage(target.sessionId, {
         clientId: newStudioClientId('fleet-msg'),
@@ -59,10 +131,13 @@ export function QuickMessageDialog({
         `${target.agentName} · ${result.state === 'queued' ? '将在下一轮投递' : '已投递到会话'}`,
         'ok',
       )
+      clearQuickMessageDraft(target.sessionId)
+      setBody('')
+      setTiming('auto')
       onSent?.()
       onClose()
     } catch (caught) {
-      setError(studioErrorText(caught))
+      setSubmitError(studioErrorText(caught))
     } finally {
       setBusy(false)
     }
@@ -76,6 +151,11 @@ export function QuickMessageDialog({
       busy={busy}
       footer={
         <>
+          {hasDraft ? (
+            <button type="button" className="btn" onClick={discardDraft} disabled={busy}>
+              丢弃草稿
+            </button>
+          ) : null}
           <button type="button" className="btn" onClick={onClose} disabled={busy}>
             取消
           </button>
@@ -83,7 +163,7 @@ export function QuickMessageDialog({
             type="submit"
             form="cf-quick-message-form"
             className="btn primary"
-            disabled={busy || !sendable}
+            disabled={busy || !sendable || overBy > 0 || !body.trim()}
           >
             {busy ? (
               <Loader2 size={14} className="page-spin" aria-hidden="true" />
@@ -105,11 +185,37 @@ export function QuickMessageDialog({
             会话已处于终态（{agentStateLabel(target.state)}），无法继续发送消息。可在 Agents 页面重启会话。
           </p>
         ) : null}
-        <CfField label="消息内容" hint="Enter 发送 · Shift+Enter 换行；运行中的会话默认排队到下一轮。">
+        <CfField
+          label="消息内容"
+          htmlFor="cf-quick-message-body"
+          error={fieldError}
+          errorId="cf-quick-message-error"
+          hint={
+            <span className="cf-field-meta">
+              <span>Enter 发送 · Shift+Enter 换行；运行中的会话默认排队到下一轮。</span>
+              <span
+                id="cf-quick-message-hint"
+                className={overBy > 0 ? 'is-over' : undefined}
+                aria-live="polite"
+              >
+                {overBy > 0
+                  ? `已超出 ${overBy.toLocaleString('zh-CN')} 字`
+                  : `${body.length.toLocaleString('zh-CN')} / 40,000`}
+              </span>
+            </span>
+          }
+        >
           <textarea
+            id="cf-quick-message-body"
+            ref={textareaRef}
             className="cf-textarea"
             value={body}
-            onChange={(event) => setBody(event.target.value)}
+            onChange={(event) => {
+              const next = event.target.value
+              setBody(next)
+              if (bodyError && next.trim()) setBodyError(null)
+              if (submitError) setSubmitError(null)
+            }}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault()
@@ -119,6 +225,9 @@ export function QuickMessageDialog({
             rows={5}
             placeholder="输入要发送给该 Agent 的消息…"
             disabled={busy || !sendable}
+            data-initial-focus
+            aria-invalid={Boolean(fieldError)}
+            aria-describedby="cf-quick-message-hint cf-quick-message-error"
           />
         </CfField>
         <CfField label="投递时机">
@@ -133,7 +242,9 @@ export function QuickMessageDialog({
             <option value="steer">立即插入（steer，可能被适配器降级为排队）</option>
           </select>
         </CfField>
-        <CfError message={error} />
+        <div className="cf-form-feedback">
+          <CfError message={submitError} />
+        </div>
       </form>
     </ModalDialog>
   )
@@ -160,6 +271,11 @@ export function CleanupDialog({
   const [previewError, setPreviewError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<WorkspaceCleanupResult | null>(null)
+  const selectableItems = items.filter((item) => item.removable)
+  const chosenItems = items.filter((item) => selected.has(item.worktreeId))
+  const allSelected =
+    selectableItems.length > 0 &&
+    selectableItems.every((item) => selected.has(item.worktreeId))
 
   const loadPreview = useCallback(async () => {
     setLoading(true)
@@ -167,7 +283,9 @@ export function CleanupDialog({
     try {
       const list = await previewWorkspaceCleanup(workspaceId)
       setItems(list)
-      setSelected(new Set(list.filter((item) => item.removable).map((item) => item.worktreeId)))
+      // Cleanup is destructive. Start with an explicit empty selection and let
+      // the user choose objects after reviewing their branches and paths.
+      setSelected(new Set())
     } catch (caught) {
       setPreviewError(studioErrorText(caught))
     } finally {
@@ -223,6 +341,19 @@ export function CleanupDialog({
               即将删除工作区“{workspaceName}”中选中的 {selected.size} 个受控工作树。此操作会移除对应目录，
               <b>无法恢复</b>。
             </p>
+            <ul className="cf-cleanup-confirm-list" aria-label="将清理的工作树">
+              {chosenItems.map((item) => (
+                <li className="cf-cleanup-confirm-item" key={item.worktreeId}>
+                  <b>{item.branch || item.worktreeId}</b>
+                  <code>{item.path}</code>
+                  <small>
+                    {item.kind} · {item.worktreeId}
+                    {item.dirty ? ' · 有未提交改动' : ''}
+                    {item.ownerSessionId ? ` · 原会话 ${item.ownerSessionId}` : ''}
+                  </small>
+                </li>
+              ))}
+            </ul>
             <p className="cf-muted">
               后端仍会校验 dirty / 活动会话等安全规则；不满足条件的工作树会被跳过并记录原因。
             </p>
@@ -246,15 +377,41 @@ export function CleanupDialog({
       >
         <div className="stack">
           <p>已清理 {result?.cleaned.length ?? 0} 个工作树，跳过 {result?.skipped.length ?? 0} 个。</p>
+          {result && result.cleaned.length > 0 ? (
+            <ul className="cf-cleanup-confirm-list" aria-label="已清理的工作树">
+              {result.cleaned.map((entry, index) => {
+                const id = String(entry.worktreeId ?? entry.id ?? '')
+                const candidate = items.find((item) => item.worktreeId === id)
+                const branch = String(
+                  entry.branch ?? candidate?.branch ?? (id || `工作树 ${index + 1}`),
+                )
+                return (
+                  <li className="cf-cleanup-confirm-item" key={`cleaned-${id || index}`}>
+                    <b>{branch}</b>
+                    <code>{String(entry.path ?? candidate?.path ?? '路径未返回')}</code>
+                    <small>已移除</small>
+                  </li>
+                )
+              })}
+            </ul>
+          ) : null}
           {result && result.skipped.length > 0 ? (
-            <div className="cf-code-block">
-              {result.skipped.map((entry, index) => (
-                <div key={index} className="cf-code-line">
-                  {String(entry.worktreeId ?? entry.path ?? '未知项')} ·{' '}
-                  {String(entry.reason ?? entry.message ?? '被跳过')}
-                </div>
-              ))}
-            </div>
+            <ul className="cf-cleanup-confirm-list" aria-label="跳过的工作树">
+              {result.skipped.map((entry, index) => {
+                const id = String(entry.worktreeId ?? entry.id ?? '')
+                const candidate = items.find((item) => item.worktreeId === id)
+                const branch = String(
+                  entry.branch ?? candidate?.branch ?? (id || `工作树 ${index + 1}`),
+                )
+                return (
+                  <li className="cf-cleanup-confirm-item" key={`skipped-${id || index}`}>
+                    <b>{branch}</b>
+                    <code>{String(entry.path ?? candidate?.path ?? '路径未返回')}</code>
+                    <small>已跳过 · {String(entry.reason ?? entry.message ?? '未满足清理条件')}</small>
+                  </li>
+                )
+              })}
+            </ul>
           ) : null}
         </div>
       </ModalDialog>
@@ -316,32 +473,59 @@ export function CleanupDialog({
           </div>
         ) : null}
         {!loading && !previewError && items.length > 0 ? (
-          <div className="cf-cleanup-list">
-            {items.map((item) => (
-              <label
-                key={item.worktreeId}
-                className={`cf-cleanup-item ${selected.has(item.worktreeId) ? 'is-selected' : ''} ${!item.removable ? 'is-disabled' : ''}`}
-              >
-                <input
-                  type="checkbox"
-                  checked={selected.has(item.worktreeId)}
-                  disabled={!item.removable}
-                  onChange={() => toggle(item.worktreeId)}
-                />
-                <span className="cf-cleanup-body">
-                  <b>{item.branch || item.worktreeId}</b>
-                  <small className="cf-mono">{item.path}</small>
-                  <small>
-                    {item.kind} · {item.reason}
-                    {item.dirty ? ' · 有未提交改动' : ''}
-                    {item.ownerSessionId ? ` · 原会话 ${item.ownerSessionId}` : ''}
-                  </small>
-                </span>
-                <CfPill tone={item.removable ? 'ok' : 'warn'}>
-                  {item.removable ? '可清理' : '不可清理'}
-                </CfPill>
-              </label>
-            ))}
+          <div className="stack">
+            <div className="cf-cleanup-toolbar">
+              <span>
+                已选择 {selected.size} / {selectableItems.length} 个可清理项
+              </span>
+              <div className="cf-cleanup-toolbar__actions">
+                <button
+                  type="button"
+                  className="btn cf-btn-sm"
+                  disabled={allSelected || selectableItems.length === 0}
+                  onClick={() =>
+                    setSelected(new Set(selectableItems.map((item) => item.worktreeId)))
+                  }
+                >
+                  全选可清理项
+                </button>
+                <button
+                  type="button"
+                  className="btn cf-btn-sm"
+                  disabled={selected.size === 0}
+                  onClick={() => setSelected(new Set())}
+                >
+                  清空
+                </button>
+              </div>
+            </div>
+            <div className="cf-cleanup-list">
+              {items.map((item) => (
+                <label
+                  key={item.worktreeId}
+                  className={`cf-cleanup-item ${selected.has(item.worktreeId) ? 'is-selected' : ''} ${!item.removable ? 'is-disabled' : ''}`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={selected.has(item.worktreeId)}
+                    disabled={!item.removable}
+                    onChange={() => toggle(item.worktreeId)}
+                  />
+                  <span className="cf-cleanup-body">
+                    <b>{item.branch || item.worktreeId}</b>
+                    <small className="cf-mono">{item.path}</small>
+                    <small>
+                      {item.kind} · {item.reason}
+                      {item.dirty ? ' · 有未提交改动' : ''}
+                      {item.ownerSessionId ? ` · 原会话 ${item.ownerSessionId}` : ''}
+                    </small>
+                  </span>
+                  <CfPill tone={item.removable ? 'ok' : 'warn'}>
+                    {item.removable ? '可清理' : '不可清理'}
+                  </CfPill>
+                </label>
+              ))}
+            </div>
           </div>
         ) : null}
       </div>

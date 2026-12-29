@@ -191,10 +191,11 @@ try {
   assert.ok(/工程任务/.test(matrixRowText), `Matrix routes not shown: ${matrixRowText}`)
   await matrixRow.click()
   await picker.waitFor({ state: 'hidden' })
-  const matrixBanner = page.locator('.conv-source-banner').first()
-  await matrixBanner.waitFor({ state: 'visible' })
-  assert.equal(await matrixBanner.getAttribute('data-source'), 'real')
-  assert.ok(!(await matrixBanner.innerText()).includes('演示'))
+  const matrixBadge = page.locator('.new-thread .conv-recipient .conv-source-badge').first()
+  await matrixBadge.waitFor({ state: 'visible' })
+  assert.equal(await matrixBadge.getAttribute('data-source'), 'real')
+  assert.ok(!(await matrixBadge.innerText()).includes('演示'))
+  assert.equal(await page.locator('.new-thread .conv-source-banner').count(), 0)
   // Replace the restored draft body with a quick fixture-routed collaboration reply.
   await page.locator('#message').fill('请给出分工建议')
   await page.locator('.conv-sendbar .send').click()
@@ -202,7 +203,11 @@ try {
   const conversationId = new URL(page.url()).hash.split('/').pop()
   await page.locator('.conv-reply').first().waitFor({ state: 'visible', timeout: 20000 })
   await waitFor(async () => (await page.locator('.conv-recipient').first().getAttribute('aria-label'))?.includes('Matrix'), 'Matrix target stays after first send')
-  assert.equal(await page.locator('.conv-source-banner[data-source="demo"]').count(), 0)
+  assert.equal(
+    await page.locator('.conv-recipient .conv-source-badge').first().getAttribute('data-source'),
+    'real',
+  )
+  assert.equal(await page.locator('.conv-source-banner:not(.conv-source-banner--unavailable)').count(), 0)
   const draftsAfterSend = await page.evaluate(() => JSON.parse(localStorage.getItem('relay.studio.ui.drafts.v2') || '{}'))
   assert.ok(draftsAfterSend[conversationId]?.targetKey?.startsWith('team:matrix:'), 'sent target carried to new conversation draft')
 
@@ -211,14 +216,21 @@ try {
   await page.locator('#doc').waitFor({ state: 'visible' })
   await page.locator('.conv-reply').first().waitFor({ state: 'visible' })
   await waitFor(async () => (await page.locator('.conv-recipient').first().getAttribute('aria-label'))?.includes('Matrix'), 'Matrix target restored after reload')
-  assert.equal(await page.locator('.conv-source-banner[data-source="demo"]').count(), 0)
+  assert.equal(
+    await page.locator('.conv-recipient .conv-source-badge').first().getAttribute('data-source'),
+    'real',
+  )
+  assert.equal(await page.locator('.conv-source-banner:not(.conv-source-banner--unavailable)').count(), 0)
 
   // 3. New draft after a real collaboration conversation does not inherit its target.
   await page.locator('#bar button[aria-label="新建会话标签"], #hNav .create[data-action="new"]').first().click()
   await page.locator('.new-thread').waitFor({ state: 'visible' })
   const newDraftAria = await page.locator('.new-thread .recipient').first().getAttribute('aria-label')
   assert.ok(!newDraftAria?.includes('Matrix'), `new draft inherited another conversation target: ${newDraftAria}`)
-  assert.ok((await page.locator('.new-thread').innerText()).includes('演示模式'))
+  assert.equal(
+    await page.locator('.new-thread .conv-recipient .conv-source-badge').first().getAttribute('data-source'),
+    'demo',
+  )
 
   // 4. Pi/DSH engines are task-capable tools, not demo targets in the picker.
   await page.locator('.new-thread .recipient').first().click()
@@ -291,7 +303,10 @@ try {
     (await page.locator('.new-thread .recipient').first().getAttribute('aria-label'))?.includes('DeepSeek V4.1 Flash'),
     'new empty draft should use remembered direct-Go target',
   )
-  await page.locator('.conv-source-banner[data-source="opencode-go"]').waitFor({ state: 'visible' })
+  const goBadge = page.locator('.new-thread .conv-recipient .conv-source-badge[data-source="opencode-go"]')
+  await goBadge.waitFor({ state: 'visible' })
+  assert.match((await goBadge.getAttribute('title')) ?? '', /OpenCode Go/)
+  assert.equal(await page.locator('.new-thread .conv-source-banner').count(), 0)
 
   // Existing content draft and historical conversation are not overridden.
   await page.locator(`#bar [data-action="tab"][data-name="${oneTab.name}"]`).click()
@@ -316,7 +331,10 @@ try {
   await openNewDraft()
   const afterClearAria = await page.locator('.new-thread .recipient').first().getAttribute('aria-label')
   assert.ok(!afterClearAria?.includes('DeepSeek V4.1 Flash'), `preference not cleared for new draft: ${afterClearAria}`)
-  assert.ok((await page.locator('.new-thread').innerText()).includes('演示模式'))
+  assert.equal(
+    await page.locator('.new-thread .conv-recipient .conv-source-badge').first().getAttribute('data-source'),
+    'demo',
+  )
 
   // Disabled Go target must not be selected into new drafts or silently replace
   // an existing draft that explicitly targeted it.
@@ -479,10 +497,28 @@ try {
   assert.equal(await projectChecked(pop7, 'VERIFYB'), false)
   await cancelProjectMenu(pop7)
   const explicitNoneBody = 'PROJECT-SCOPE-EXPLICIT-NONE-6T7Q'
+  // Hold acceptance across a composer remount. Repeated Enter must not enqueue
+  // the request again, while a fresh edit with the same text must survive.
+  let pendingInput
+  await page.route(`**/studio/conversations/${projectConversationId}/inputs`, (route) => {
+    pendingInput = route
+  }, { times: 1 })
   await page.locator('#message').fill(explicitNoneBody)
   await page.locator('.conv-sendbar .send').click()
+  await waitFor(() => Boolean(pendingInput), 'hold pending input')
+  await openNewDraft()
+  await page.locator(`#bar [data-action="tab"][data-name="${projectConversationId}"]`).click()
+  await page.locator('#doc').waitFor({ state: 'visible' })
+  await page.locator('#message').press('Enter')
+  assert.equal(await page.locator('.conv-followup-row').count(), 0)
+  assert.equal(await page.locator('#message').inputValue(), explicitNoneBody)
+  await page.locator('#message').fill('')
+  await page.locator('#message').fill(explicitNoneBody)
+  await pendingInput.continue()
   const explicitNoneUser = await waitUserItemByBody(projectConversationId, explicitNoneBody)
   assert.deepEqual(explicitNoneUser.payload.projectIds, [], 'explicit empty draft silently sent historical/full scope')
+  await page.locator('.conv-sendbar .send[data-mode="send"]').waitFor({ state: 'visible' })
+  assert.equal(await page.locator('#message').inputValue(), explicitNoneBody)
 
   assert.deepEqual(pageErrors, [], `page errors: ${pageErrors.join('\n')}`)
   assert.deepEqual(consoleErrors, [], `console errors: ${consoleErrors.join('\n')}`)

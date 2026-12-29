@@ -417,6 +417,7 @@ interface AutomationItem {
   sessionPermission: StudioSessionPermissionMode | null
   version: number
   nextRunAt: string | null
+  nextRunTimes: string[]
   lastRunAt: string | null
   createdAt: string
   updatedAt: string
@@ -640,6 +641,30 @@ export function computeNextRunAt(input: NextRunInput, from: Date = new Date()): 
   return null
 }
 
+/**
+ * Return the next few concrete runs using the same timezone-aware calculator
+ * as the scheduler. Keeping this on the server avoids a second, approximate
+ * RRULE implementation in the desktop UI.
+ */
+export function computeUpcomingRunTimes(
+  input: NextRunInput,
+  from: Date = new Date(),
+  count = 3,
+): string[] {
+  const limit = Math.max(0, Math.min(12, Math.trunc(count)))
+  const result: string[] = []
+  let cursor = from
+  for (let index = 0; index < limit; index += 1) {
+    const next = computeNextRunAt(input, cursor)
+    if (!next) break
+    const timestamp = Date.parse(next)
+    if (!Number.isFinite(timestamp)) break
+    result.push(next)
+    cursor = new Date(timestamp + 1)
+  }
+  return result
+}
+
 /** Alias kept for callers that prefer the shorter helper name. */
 export const nextRunAt = computeNextRunAt
 
@@ -709,6 +734,15 @@ function mapRunEventRow(row: RunEventRow): Record<string, unknown> {
 }
 
 function mapAutomationItem(row: AutomationRow): AutomationItem {
+  const scheduleInput: NextRunInput = {
+    schedule: row.schedule,
+    at: row.at_time,
+    weekday: row.weekday === null ? null : Number(row.weekday),
+    rrule: row.rrule ?? null,
+    dtstart: row.dtstart ?? null,
+    timeZone: row.time_zone,
+    enabled: Boolean(row.enabled),
+  }
   return {
     id: row.id,
     name: row.name,
@@ -733,6 +767,7 @@ function mapAutomationItem(row: AutomationRow): AutomationItem {
       : null,
     version: Number(row.version),
     nextRunAt: row.next_run_at,
+    nextRunTimes: computeUpcomingRunTimes(scheduleInput),
     lastRunAt: row.last_run_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -1550,6 +1585,8 @@ export interface WorkflowRuntimeStatus {
   advanceIntervalMs: number
   schedulerRunning: boolean
   advanceTimerRunning: boolean
+  pendingRetryTasks: number
+  pendingRetryRuns: number
   note: string
 }
 
@@ -1644,11 +1681,28 @@ export class StudioWorkflowService {
     advanceIntervalMs: RUNTIME_ADVANCE_INTERVAL_MS,
     schedulerRunning: false,
     advanceTimerRunning: false,
+    pendingRetryTasks: 0,
+    pendingRetryRuns: 0,
     note: '定时规则默认不自动触发；设置 RELAY_STUDIO_RUNTIME_TICK_MS 为毫秒数并重启后端后，仅在应用运行期间触发。',
   }
 
   runtimeStatus(): WorkflowRuntimeStatus {
-    return { ...this.runtime }
+    let pendingRetryTasks = 0
+    let pendingRetryRuns = 0
+    try {
+      const row = this.db
+        .prepare(
+          `SELECT COUNT(DISTINCT automation_id) AS tasks, COUNT(*) AS runs
+           FROM studio_automation_runs
+           WHERE state = 'retry_scheduled'`,
+        )
+        .get() as { tasks?: number | bigint; runs?: number | bigint } | undefined
+      pendingRetryTasks = Number(row?.tasks ?? 0)
+      pendingRetryRuns = Number(row?.runs ?? 0)
+    } catch {
+      // Runtime status remains readable before the automation schema exists.
+    }
+    return { ...this.runtime, pendingRetryTasks, pendingRetryRuns }
   }
 
   updateRuntimeStatus(patch: Partial<WorkflowRuntimeStatus>): void {
@@ -5337,6 +5391,45 @@ CREATE TABLE IF NOT EXISTS studio_settings (
     return mapAutomationRunRow(await this.syncAutomationRunRow(row))
   }
 
+  cancelAutomationRetry(
+    automationId: string,
+    runId: string,
+  ): { run: AutomationRunDetail } {
+    this.requireAutomationRow(automationId)
+    const row = this.requireAutomationRunRow(runId)
+    if (row.automation_id !== automationId) throw notFound('定时任务运行', runId)
+    if (row.state !== 'retry_scheduled') {
+      throw new ApiError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        '只有等待自动重试的运行可以取消重试。',
+        'Only a run waiting for an automatic retry can have its retry canceled.',
+        { runId, state: row.state },
+      )
+    }
+    const now = nowIso()
+    const result = this.db
+      .prepare(
+        `UPDATE studio_automation_runs
+         SET state = 'canceled', error = ?, ended_at = COALESCE(ended_at, ?), updated_at = ?
+         WHERE id = ? AND automation_id = ? AND state = 'retry_scheduled'`,
+      )
+      .run('用户已取消自动重试。', now, now, runId, automationId)
+    if (Number(result.changes) !== 1) {
+      const current = this.requireAutomationRunRow(runId)
+      if (current.state !== 'canceled') {
+        throw new ApiError(
+          409,
+          'INVALID_STATE_TRANSITION',
+          '该重试状态已变化，请刷新运行记录后重试。',
+          'The retry state changed. Refresh the run history and try again.',
+          { runId, state: current.state },
+        )
+      }
+    }
+    return { run: mapAutomationRunRow(this.requireAutomationRunRow(runId)) }
+  }
+
   private enqueueRuntime<T>(task: () => Promise<T>): Promise<T> {
     const result = this.runtimeChain.catch(() => undefined).then(task)
     this.runtimeChain = result.then(
@@ -5816,6 +5909,16 @@ export function registerStudioWorkflowRoutes(
     const { automationId, runId } = request.params as { automationId: string; runId: string }
     return ok(await service.getAutomationRun(automationId, runId))
   })
+
+  app.post(
+    `${prefix}/studio/automations/:automationId/runs/:runId/cancel-retry`,
+    async (request, reply) => {
+      const { automationId, runId } = request.params as { automationId: string; runId: string }
+      return withStudioIdempotency(request, reply, services.db, 200, () =>
+        service.cancelAutomationRetry(automationId, runId),
+      )
+    },
+  )
 
   return service
 }

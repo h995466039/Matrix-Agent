@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  AlertTriangle,
   ArrowLeft,
   Bot,
+  Boxes,
   CircleStop,
   Copy,
   FolderOpen,
@@ -38,10 +40,22 @@ import {
   canRestartAgentSession,
   canSendAgentMessage,
   canStopAgentSession,
+  isAgentTerminal,
   runRoleLabel,
   sessionNeedsAttention,
 } from './agentModel'
 import { agentStore, useAgentStore } from './agentStore'
+
+type SessionActionKind = 'stop' | 'restart' | 'interrupt' | 'close'
+
+interface SessionActionFeedback {
+  kind: SessionActionKind
+  message: string
+}
+
+function pathLeaf(value: string): string {
+  return value.split(/[\\/]/).filter(Boolean).at(-1) || value
+}
 
 function toneOf(state: string): CfTone {
   return agentStateTone(state)
@@ -53,12 +67,13 @@ export default function AgentSessionView({ sessionId }: { sessionId: string }) {
   const [view, setView] = useState<'chat' | 'terminal'>('chat')
   const [terminalEpoch, setTerminalEpoch] = useState(0)
   const [closeOpen, setCloseOpen] = useState(false)
-  const [actionError, setActionError] = useState<string | null>(null)
+  const [actionFeedback, setActionFeedback] = useState<SessionActionFeedback | null>(null)
   const [copiedPath, setCopiedPath] = useState(false)
   const initializedForRef = useRef<string | null>(null)
 
   const session = store.activeSession && store.activeSession.id === sessionId ? store.activeSession : null
   const agentName = agentDisplayName(session, store.runtimes)
+  const actionBusy = store.actionBusy
 
   const refresh = useCallback(
     (quiet = true) => {
@@ -70,7 +85,7 @@ export default function AgentSessionView({ sessionId }: { sessionId: string }) {
   useEffect(() => {
     initializedForRef.current = null
     setCloseOpen(false)
-    setActionError(null)
+    setActionFeedback(null)
     void agentStore.openSession(sessionId)
     return () => {
       if (agentStore.getState().activeSessionId === sessionId) agentStore.resetActive()
@@ -110,16 +125,49 @@ export default function AgentSessionView({ sessionId }: { sessionId: string }) {
     return () => window.clearInterval(timer)
   }, [sessionId])
 
-  const performAction = async (label: string, run: () => Promise<unknown>) => {
-    setActionError(null)
+  const performAction = async (
+    kind: Exclude<SessionActionKind, 'close'>,
+    label: string,
+    run: () => Promise<unknown>,
+  ) => {
+    setActionFeedback(null)
     try {
       await run()
       actions.showToast(`${label}请求已完成`, agentName, 'ok')
       refresh(true)
     } catch (caught) {
       const message = studioErrorText(caught)
-      setActionError(message)
-      actions.showToast(`${label}失败`, message, 'error')
+      setActionFeedback({ kind, message })
+    }
+  }
+
+  const stopSession = () =>
+    performAction('stop', '停止', () => agentStore.stop(sessionId))
+
+  const restartSession = () =>
+    performAction('restart', '重启', async () => {
+      await agentStore.restart(sessionId)
+      setTerminalEpoch((value) => value + 1)
+    })
+
+  const interruptSession = () =>
+    performAction('interrupt', '中断', () => agentStore.interrupt(sessionId))
+
+  const closeDialog = () => {
+    if (actionBusy === 'close') return
+    setCloseOpen(false)
+    if (actionFeedback?.kind === 'close') setActionFeedback(null)
+  }
+
+  const confirmClose = async () => {
+    setActionFeedback(null)
+    try {
+      await agentStore.closeSession(sessionId)
+      setCloseOpen(false)
+      actions.showToast('会话已关闭', '进程树已终止；记录与 transcript 已保留。', 'ok')
+      refresh(true)
+    } catch (caught) {
+      setActionFeedback({ kind: 'close', message: studioErrorText(caught) })
     }
   }
 
@@ -177,82 +225,94 @@ export default function AgentSessionView({ sessionId }: { sessionId: string }) {
   const canSend = canSendAgentMessage(session.state)
   const canStop = canStopAgentSession(session.state)
   const canRestart = canRestartAgentSession(session.state)
-  const actionBusy = store.actionBusy
+  const terminal = isAgentTerminal(session.state)
+  const topbarFeedback =
+    actionFeedback?.kind === 'stop' || actionFeedback?.kind === 'restart'
+      ? actionFeedback
+      : null
+  const topbarFeedbackLabel =
+    topbarFeedback?.kind === 'stop'
+      ? canStop
+        ? '停止失败，仍在运行'
+        : '停止失败'
+      : '重启失败'
 
   return (
     <div className="cf-session-view">
       <div className="cf-session-topline">
-        <button
-          type="button"
-          className="btn cf-btn-sm"
-          onClick={() => actions.openPage('agents')}
-          title="返回 Agents 列表"
-        >
-          <ArrowLeft size={14} aria-hidden="true" />
-          Agents
-        </button>
-        <div className="cf-row-wrap cf-session-actions">
+        <div className="cf-session-topline-left">
           <button
             type="button"
             className="btn cf-btn-sm"
-            onClick={() => actions.openPage('fleet')}
-            title="在 Fleet 中查看此 Agent 与工作树"
+            onClick={() => actions.openPage('agents')}
+            title="返回 Agents 列表"
           >
-            Fleet
+            <ArrowLeft size={14} aria-hidden="true" />
+            Agents
           </button>
-          <button
-            type="button"
-            className="btn cf-btn-sm"
-            onClick={() => actions.openWorkspace(session.spaceId)}
-            disabled={!session.spaceId}
-            title={session.spaceId ? '打开所属工作区' : '该会话未绑定工作区'}
-          >
-            <FolderOpen size={13} aria-hidden="true" />
-            工作区
-          </button>
-          <button
-            type="button"
-            className="btn cf-btn-sm"
-            onClick={() => void performAction('停止', () => agentStore.stop(sessionId))}
-            disabled={!canStop || actionBusy != null}
-            title={canStop ? '停止 Agent 进程' : '当前状态不可停止'}
-          >
-            {actionBusy === 'stop' ? (
-              <Loader2 size={13} className="page-spin" aria-hidden="true" />
-            ) : (
-              <CircleStop size={13} aria-hidden="true" />
-            )}
-            停止
-          </button>
-          <button
-            type="button"
-            className="btn cf-btn-sm"
-            onClick={() =>
-              void performAction('重启', async () => {
-                await agentStore.restart(sessionId)
-                setTerminalEpoch((value) => value + 1)
-              })
-            }
-            disabled={!canRestart || actionBusy != null}
-            title="重启会话进程（不会自动重放旧 prompt）"
-          >
-            {actionBusy === 'restart' ? (
-              <Loader2 size={13} className="page-spin" aria-hidden="true" />
-            ) : (
-              <RotateCcw size={13} aria-hidden="true" />
-            )}
-            重启
-          </button>
-          <button
-            type="button"
-            className="btn cf-btn-sm cf-btn-danger-outline"
-            onClick={() => setCloseOpen(true)}
-            disabled={actionBusy != null}
-            title="关闭并终止会话进程树（保留记录与 transcript）"
-          >
-            <X size={13} aria-hidden="true" />
-            关闭
-          </button>
+        </div>
+        <div className="cf-session-actions">
+          {topbarFeedback ? (
+            <span className="cf-action-feedback" role="alert" title={topbarFeedback.message}>
+              <AlertTriangle size={13} aria-hidden="true" />
+              <b>{topbarFeedbackLabel}</b>
+              <span className="cf-action-feedback-detail">{topbarFeedback.message}</span>
+              <button
+                type="button"
+                className="cf-link-btn"
+                disabled={actionBusy != null}
+                onClick={() =>
+                  void (topbarFeedback.kind === 'stop' ? stopSession() : restartSession())
+                }
+              >
+                重试
+              </button>
+            </span>
+          ) : null}
+          {canStop ? (
+            <button
+              type="button"
+              className="btn cf-btn-sm"
+              onClick={() => void stopSession()}
+              disabled={actionBusy != null}
+              title="停止 Agent 进程"
+            >
+              {actionBusy === 'stop' ? (
+                <Loader2 size={13} className="page-spin" aria-hidden="true" />
+              ) : (
+                <CircleStop size={13} aria-hidden="true" />
+              )}
+              停止
+            </button>
+          ) : null}
+          {canRestart ? (
+            <button
+              type="button"
+              className="btn cf-btn-sm"
+              onClick={() => void restartSession()}
+              disabled={actionBusy != null}
+              title="重启会话进程（不会自动重放旧 prompt）"
+            >
+              {actionBusy === 'restart' ? (
+                <Loader2 size={13} className="page-spin" aria-hidden="true" />
+              ) : (
+                <RotateCcw size={13} aria-hidden="true" />
+              )}
+              重启
+            </button>
+          ) : null}
+          {!terminal ? (
+            <button
+              type="button"
+              className="btn cf-btn-sm cf-btn-danger-outline"
+              onClick={() => setCloseOpen(true)}
+              disabled={actionBusy != null}
+              title="关闭并终止会话进程树（保留记录与 transcript）"
+            >
+              <X size={13} aria-hidden="true" />
+              关闭
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -261,70 +321,121 @@ export default function AgentSessionView({ sessionId }: { sessionId: string }) {
           <Bot size={20} />
         </span>
         <div className="cf-session-headline">
-          <div className="cf-row-wrap">
+          <div className="cf-session-title-row">
             <h3>{agentSessionTitle(session)}</h3>
             <CfPill tone={toneOf(session.state)}>{agentStateLabel(session.state)}</CfPill>
             <CfPill tone="muted">{agentModeLabel(session.mode)}</CfPill>
             {attention ? <CfPill tone="warn">需要关注</CfPill> : null}
             {session.unread ? <CfPill tone="warn">未读</CfPill> : null}
           </div>
-          <div className="cf-row-wrap cf-session-meta">
+          <div className="cf-session-summary">
             <span className="cf-meta-item">
               <Bot size={13} aria-hidden="true" />
-              {agentName} <small className="cf-mono cf-muted">{session.agentId}</small>
+              {agentName}
             </span>
-            {session.model ? (
-              <span className="cf-meta-item">
-                模型 <code>{session.model}</code>
-              </span>
-            ) : null}
-            {session.effort ? (
-              <span className="cf-meta-item">推理强度 {agentEffortLabel(session.effort)}</span>
-            ) : null}
-            {session.runId ? (
-              <span className="cf-meta-item">
-                Run 角色：{runRoleLabel(session.role)}
-                <button
-                  type="button"
-                  className="cf-link-btn"
-                  onClick={() => actions.openCollabRun(session.runId ?? null)}
-                  title="打开所属 Collab Run"
-                >
-                  <Workflow size={12} aria-hidden="true" />
-                  {session.runId}
-                </button>
-              </span>
-            ) : null}
-            {session.spaceId ? (
-              <span className="cf-meta-item">
-                工作区
-                <button
-                  type="button"
-                  className="cf-link-btn cf-mono"
-                  onClick={() => actions.openWorkspace(session.spaceId)}
-                >
-                  {session.spaceId}
-                </button>
-              </span>
-            ) : null}
-            {session.projectId ? (
-              <span className="cf-meta-item">
-                项目 <code>{session.projectId}</code>
-              </span>
-            ) : null}
+            <span className="cf-meta-item" title={session.worktreePath || '未记录工作树路径'}>
+              <GitBranch size={13} aria-hidden="true" />
+              {session.worktreePath ? pathLeaf(session.worktreePath) : '未记录工作树'}
+            </span>
+            {session.spaceId ? <span className="cf-meta-item">工作区 {session.spaceId}</span> : null}
+            {session.projectId ? <span className="cf-meta-item">项目 {session.projectId}</span> : null}
             <span className="cf-meta-item">
               更新于 {session.updatedAt ? formatRelativeTime(session.updatedAt) : '—'}
             </span>
-            {session.pid ? <span className="cf-meta-item">PID {session.pid}</span> : null}
-            {session.exitCode != null ? (
-              <span className="cf-meta-item">退出码 {session.exitCode}</span>
-            ) : null}
           </div>
-          <div className="cf-session-worktree">
-            <GitBranch size={13} aria-hidden="true" />
-            {session.worktreePath ? (
-              <>
-                <code className="cf-break">{session.worktreePath}</code>
+          <details className="cf-session-details">
+            <summary>会话详情</summary>
+            <div className="cf-session-detail-grid">
+              <div className="cf-session-detail-item">
+                <span>Agent</span>
+                <b>{agentName}</b>
+                <code>{session.agentId}</code>
+              </div>
+              {session.model ? (
+                <div className="cf-session-detail-item">
+                  <span>模型</span>
+                  <code>{session.model}</code>
+                </div>
+              ) : null}
+              {session.effort ? (
+                <div className="cf-session-detail-item">
+                  <span>推理强度</span>
+                  <b>{agentEffortLabel(session.effort)}</b>
+                </div>
+              ) : null}
+              {session.runId ? (
+                <div className="cf-session-detail-item">
+                  <span>Run 角色</span>
+                  <button
+                    type="button"
+                    className="cf-link-btn"
+                    onClick={() => actions.openCollabRun(session.runId ?? null)}
+                    title="打开所属 Collab Run"
+                  >
+                    <Workflow size={12} aria-hidden="true" />
+                    {runRoleLabel(session.role)} · {session.runId}
+                  </button>
+                </div>
+              ) : null}
+              {session.spaceId ? (
+                <div className="cf-session-detail-item">
+                  <span>工作区</span>
+                  <button
+                    type="button"
+                    className="cf-link-btn cf-mono"
+                    onClick={() => actions.openWorkspace(session.spaceId)}
+                  >
+                    <FolderOpen size={12} aria-hidden="true" />
+                    {session.spaceId}
+                  </button>
+                </div>
+              ) : null}
+              {session.projectId ? (
+                <div className="cf-session-detail-item">
+                  <span>项目</span>
+                  <code>{session.projectId}</code>
+                </div>
+              ) : null}
+              {session.pid ? (
+                <div className="cf-session-detail-item">
+                  <span>PID</span>
+                  <code>{session.pid}</code>
+                </div>
+              ) : null}
+              {session.exitCode != null ? (
+                <div className="cf-session-detail-item">
+                  <span>退出码</span>
+                  <code>{session.exitCode}</code>
+                </div>
+              ) : null}
+              {session.worktreeId ? (
+                <div className="cf-session-detail-item">
+                  <span>工作树</span>
+                  <code>{session.worktreeId}</code>
+                </div>
+              ) : null}
+            </div>
+            <div className="cf-session-detail-actions">
+              <button
+                type="button"
+                className="btn cf-btn-sm"
+                onClick={() => actions.openPage('fleet')}
+                title="在 Fleet 中查看此 Agent 与工作树"
+              >
+                <Boxes size={13} aria-hidden="true" />
+                Fleet
+              </button>
+              <button
+                type="button"
+                className="btn cf-btn-sm"
+                onClick={() => actions.openWorkspace(session.spaceId)}
+                disabled={!session.spaceId}
+                title={session.spaceId ? '打开所属工作区' : '该会话未绑定工作区'}
+              >
+                <FolderOpen size={13} aria-hidden="true" />
+                工作区
+              </button>
+              {session.worktreePath ? (
                 <button
                   type="button"
                   className="btn cf-btn-sm"
@@ -334,25 +445,22 @@ export default function AgentSessionView({ sessionId }: { sessionId: string }) {
                   <Copy size={12} aria-hidden="true" />
                   {copiedPath ? '已复制' : '复制路径'}
                 </button>
-              </>
-            ) : (
-              <span className="cf-muted">该会话未记录工作树路径</span>
-            )}
-            {session.worktreeId ? (
-              <small className="cf-mono cf-muted">工作树 {session.worktreeId}</small>
-            ) : null}
-          </div>
+              ) : null}
+            </div>
+            <div className="cf-session-worktree">
+              <GitBranch size={13} aria-hidden="true" />
+              {session.worktreePath ? (
+                <code className="cf-break">{session.worktreePath}</code>
+              ) : (
+                <span className="cf-muted">该会话未记录工作树路径</span>
+              )}
+            </div>
+          </details>
         </div>
       </header>
 
-      {session.error ? (
+      {view === 'terminal' && session.error ? (
         <CfError message={`会话错误：${session.error}`} className="cf-session-error" />
-      ) : null}
-      {actionError ? <CfError message={actionError} className="cf-session-error" /> : null}
-      {store.activeError ? (
-        <p className="cf-notice cf-notice--warn">
-          刷新会话失败：{store.activeError}（显示上次结果）
-        </p>
       ) : null}
 
       <div className="cf-session-tabs" role="tablist" aria-label="Agent 会话视图">
@@ -379,13 +487,26 @@ export default function AgentSessionView({ sessionId }: { sessionId: string }) {
         <span className="cf-session-tabs-note cf-muted">
           {view === 'chat'
             ? session.mode === 'terminal'
-              ? '终端模式会话的聊天视图为尽力解析，请以终端/原始输出为准'
-              : 'PTY 输出会明确标注为未结构化；可随时切换到原始终端'
-            : '原始终端视图直接读取 PTY 输出流，不伪造结构化消息'}
+              ? '终端模式会话的聊天视图为尽力解析'
+              : 'PTY 输出标注为未结构化'
+            : '直接读取 PTY 原始输出'}
         </span>
         <div className="cf-row-wrap cf-session-tabs-right">
           {store.sending ? <CfSpinner label="发送中" /> : null}
-          {!canSend ? <CfPill tone="muted">已结束 · 只读 transcript</CfPill> : null}
+          {store.activeError ? (
+            <span
+              className="cf-session-refresh-note"
+              role="status"
+              title={store.activeError}
+            >
+              刷新失败 · 显示上次结果
+            </span>
+          ) : null}
+          {!canSend ? (
+            <CfPill tone="muted">
+              {terminal ? '进程已终止 · 记录已保留' : '已结束 · 只读 transcript'}
+            </CfPill>
+          ) : null}
           <button
             type="button"
             className="btn cf-btn-sm"
@@ -415,9 +536,12 @@ export default function AgentSessionView({ sessionId }: { sessionId: string }) {
               await agentStore.sendMessage(sessionId, body, timing)
               await agentStore.refreshActive(sessionId, { includeSession: true, quiet: true })
             }}
-            onInterrupt={() => performAction('中断', () => agentStore.interrupt(sessionId))}
+            onInterrupt={interruptSession}
+            interruptError={
+              actionFeedback?.kind === 'interrupt' ? actionFeedback.message : null
+            }
+            onRetryInterrupt={interruptSession}
             interruptBusy={actionBusy === 'interrupt'}
-            onOpenTerminal={() => setView('terminal')}
           />
         ) : (
           <AgentTerminal
@@ -443,21 +567,9 @@ export default function AgentSessionView({ sessionId }: { sessionId: string }) {
           tone="danger"
           confirmLabel={actionBusy === 'close' ? '关闭中…' : '关闭并终止进程'}
           busy={actionBusy === 'close'}
-          error={actionError}
-          onClose={() => setCloseOpen(false)}
-          onConfirm={() => {
-            void (async () => {
-              setActionError(null)
-              try {
-                await agentStore.closeSession(sessionId)
-                setCloseOpen(false)
-                actions.showToast('会话已关闭', '进程树已终止；记录与 transcript 已保留。', 'ok')
-                refresh(true)
-              } catch (caught) {
-                setActionError(studioErrorText(caught))
-              }
-            })()
-          }}
+          error={actionFeedback?.kind === 'close' ? actionFeedback.message : null}
+          onClose={closeDialog}
+          onConfirm={() => void confirmClose()}
           message={
             <p>
               将终止会话 <b>{agentSessionTitle(session)}</b> 的进程树并撤销会话令牌，但会保留记录与

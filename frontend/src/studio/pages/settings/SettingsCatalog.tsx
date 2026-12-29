@@ -1,7 +1,9 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type FormEvent,
 } from 'react'
@@ -16,6 +18,7 @@ import {
   MessageSquare,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
   Users,
@@ -383,9 +386,148 @@ function formatContextWindow(tokens: number): string {
   return `${tokens.toLocaleString('zh-CN')} tokens`
 }
 
+function useCatalogSelection<T extends { id: string }>(
+  section: string,
+  items: T[],
+  visible: T[],
+  setQuery: (query: string) => void,
+) {
+  const actions = useStudioActions()
+  const searchRef = useRef<HTMLInputElement>(null)
+  const [target, setTarget] = useState(() => {
+    const params = new URLSearchParams(window.location.hash.split('?')[1])
+    const id = params.get('selected')
+    if (!id || params.get('section') !== section) return null
+    return { id, name: params.get('name') || id, query: params.get('q') || '' }
+  })
+  const [selectedId, select] = useState<string | null>(target?.id ?? null)
+  const setSelectedId = (id: string | null) => {
+    if (target && id !== target.id) {
+      setTarget(null)
+      actions.setSettingsSection(section)
+    }
+    select(id)
+  }
+
+  // Only a deliberate selection can replace a missing global search result.
+  const missing = target && !items.some((item) => item.id === target.id) ? target : null
+  const selected = missing ? null : visible.find((item) => item.id === selectedId) ?? visible[0] ?? null
+  const searchAgain = () => {
+    if (!missing) return
+    setQuery(missing.query || missing.name)
+    searchRef.current?.focus()
+    window.requestAnimationFrame(() => searchRef.current?.select())
+  }
+  return { selected, setSelectedId, missing, searchRef, searchAgain }
+}
+
+function MissingCatalogTarget({ target, onRefresh, onSearch, loading }: {
+  target: { name: string; query: string }
+  onRefresh: () => void
+  onSearch: () => void
+  loading: boolean
+}) {
+  return (
+    <div className="page-empty pp-missing-target" role="status">
+      <Search size={22} />
+      <b>找不到「{target.name}」</b>
+      <span>{target.query ? `原搜索词「${target.query}」。` : ''}请刷新目录，或从列表中选择其他条目。</span>
+      <div className="pp-missing-actions">
+        <button type="button" className="btn primary" onClick={onRefresh} disabled={loading}>
+          {loading ? '刷新中…' : '刷新目录'}
+        </button>
+        <button type="button" className="btn" onClick={onSearch}>重新搜索</button>
+      </div>
+    </div>
+  )
+}
+
 /* -------------------------------------------------------------------------- */
 /* Agents & Bots                                                              */
 /* -------------------------------------------------------------------------- */
+
+type ProfileField = 'name' | 'bio' | 'instructions' | 'tools'
+
+const conversationStateLabels = {
+  active: '进行中',
+  paused: '已暂停',
+  archived: '已归档',
+  canceled: '已取消',
+}
+
+function profileConversationState(
+  profile: StudioProfileItem,
+  linkedModel?: StudioCatalogModelItem,
+  hasEnabledModel = false,
+): { tone: PillTone; label: string; detail: string } {
+  if (!profile.enabled) {
+    return {
+      tone: 'muted',
+      label: '对话已暂停',
+      detail: '角色当前已停用；重新启用后才能发起新回复。',
+    }
+  }
+  if (profile.modelId && !linkedModel) {
+    return {
+      tone: 'warn',
+      label: '对话模型不可用',
+      detail: `默认模型 ${profile.modelId} 不在当前目录中；请重新选择模型。`,
+    }
+  }
+  if (linkedModel && !linkedModel.enabled) {
+    return {
+      tone: 'warn',
+      label: '对话模型不可用',
+      detail: `默认模型「${linkedModel.name}」已停用；请启用或更换模型。`,
+    }
+  }
+  if (linkedModel?.credentialState === 'missing') {
+    return {
+      tone: 'warn',
+      label: '对话模型待配置',
+      detail: `默认模型「${linkedModel.name}」缺少凭据；补全凭据后才能发起回复。`,
+    }
+  }
+  if (linkedModel?.probe?.state === 'failed') {
+    return {
+      tone: 'warn',
+      label: '对话模型待复测',
+      detail: `默认模型「${linkedModel.name}」最近一次探测失败；配置可保存，实际回复前请重新探测。`,
+    }
+  }
+  if (linkedModel?.probe?.state === 'stale') {
+    return {
+      tone: 'muted',
+      label: '对话模型待复测',
+      detail: `默认模型「${linkedModel.name}」的探测结果已过期；发起回复前请复测。`,
+    }
+  }
+  if (linkedModel?.probe?.state === 'ok') {
+    return {
+      tone: 'ok',
+      label: '对话可用',
+      detail: `默认模型「${linkedModel.name}」探测通过；普通回复不依赖本机工程引擎。`,
+    }
+  }
+  if (linkedModel) {
+    return {
+      tone: 'muted',
+      label: '对话可发起',
+      detail: `默认模型「${linkedModel.name}」已启用；普通回复不依赖本机工程引擎，尚未完成模型探测，实际结果以供应商为准。`,
+    }
+  }
+  return hasEnabledModel
+    ? {
+        tone: 'muted',
+        label: '对话可发起',
+        detail: '跟随已启用的默认模型；普通回复不依赖本机工程引擎，尚未完成模型探测，实际结果以供应商为准。',
+      }
+    : {
+        tone: 'warn',
+        label: '对话模型不可用',
+        detail: '当前没有已启用的对话模型；请先在模型设置中启用。',
+      }
+}
 
 export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
   const actions = useStudioActions()
@@ -398,7 +540,6 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
   const [loadError, setLoadError] = useState('')
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<'all' | 'on' | 'off'>('all')
-  const [selectedId, setSelectedId] = useState<string | null>(null)
   const [profileTab, setProfileTab] = useState<'overview' | 'chats' | 'access' | 'activity'>(
     'overview',
   )
@@ -406,10 +547,14 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
   const [instructionsExpanded, setInstructionsExpanded] = useState(false)
   const [busy, setBusy] = useState('')
   const [editing, setEditing] = useState<'new' | string | null>(null)
-  const [removing, setRemoving] = useState(false)
+  const [removal, setRemoval] = useState<{ profileId: string; error?: string } | null>(null)
+  const removalRef = useRef<HTMLDivElement>(null)
   const [formDirty, setFormDirty] = useState(false)
 
-  const [requests, setRequests] = useState<StudioProfileRequestItem[]>([])
+  const [requestList, setRequestList] = useState<{
+    profileId: string
+    items: StudioProfileRequestItem[]
+  } | null>(null)
   const [requestsLoading, setRequestsLoading] = useState(false)
   const [requestsError, setRequestsError] = useState('')
   const [requestsTick, setRequestsTick] = useState(0)
@@ -433,10 +578,42 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
   const [projectIds, setProjectIds] = useState<string[]>([])
   const [modelId, setModelId] = useState('')
   const [enabled, setEnabled] = useState(true)
-  const [formError, setFormError] = useState('')
+  const editorRef = useRef<HTMLFormElement>(null)
+  const editorFocusRef = useRef<'engine' | null>(null)
+  const [formError, setFormError] = useState<{ field?: ProfileField; message: string } | null>(null)
   const keys = useIdempotencyKey('studio-profile')
   const { guard } = useSettingsGuard()
-  useSettingsDirtySource('profile-editor', '角色编辑', formDirty)
+  const noun = kind === 'bot' ? 'Bot' : 'Agent'
+  const editingProfile =
+    editing && editing !== 'new' ? items.find((item) => item.id === editing) ?? null : null
+  const dirtyName = name.trim() || editingProfile?.name
+  useSettingsDirtySource('profile-editor', dirtyName ? `${noun}「${dirtyName}」` : `新建 ${noun}`, formDirty)
+
+  useLayoutEffect(() => {
+    if (!formError || !editing || busy) return
+    const control = editorRef.current?.querySelector<HTMLElement>(
+      formError.field ? '[aria-invalid="true"]' : 'button[type="submit"]',
+    )
+    control?.focus({ preventScroll: true })
+    control?.closest('.cat-field, .cat-footer')?.scrollIntoView({ block: 'nearest' })
+  }, [formError, editing, busy])
+
+  useLayoutEffect(() => {
+    if (!editing || editorFocusRef.current !== 'engine') return
+    const select = editorRef.current?.querySelector<HTMLSelectElement>('[data-profile-engine]')
+    if (!select) return
+    editorFocusRef.current = null
+    select.focus({ preventScroll: true })
+    select.scrollIntoView({ block: 'nearest' })
+  }, [editing])
+
+  useLayoutEffect(() => {
+    if (!removal || busy) return
+    const button = removal.error ? '.page-danger' : '.btn'
+    removalRef.current?.querySelector<HTMLButtonElement>(button)?.focus({ preventScroll: true })
+    removalRef.current?.scrollIntoView({ block: 'nearest' })
+  }, [removal, busy])
+
   const {
     statuses: engineStatuses,
     loading: engineStatusLoading,
@@ -445,7 +622,6 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
     onProbed: () => actions.refreshTargets(),
   })
 
-  const noun = kind === 'bot' ? 'Bot' : 'Agent'
   const engineStatusOf = (selected?: StudioProfileHarness | null): EngineProbeStatus =>
     engineStatuses[(selected ?? 'PI') as EngineHarness]
   const engineSummary = (selected?: StudioProfileHarness | null): string => {
@@ -459,26 +635,30 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
     (candidate) => engineStatuses[candidate as EngineHarness]?.state === 'unknown',
   )
 
+  const loadSequence = useRef(0)
   const load = useCallback(
     async (quiet = false) => {
-      if (!quiet) setLoading(true)
+      const sequence = ++loadSequence.current
+      if (!quiet) {
+        setLoading(true)
+        setLoadError('')
+      }
       try {
         const [profileResult, modelResult] = await Promise.all([
           listStudioProfiles({ kind }),
           listStudioModels().catch(() => ({ items: [] as StudioCatalogModelItem[] })),
         ])
+        if (sequence !== loadSequence.current) return
         setItems(Array.isArray(profileResult.items) ? profileResult.items : [])
         setModels(Array.isArray(modelResult.items) ? modelResult.items : [])
         setLoadError('')
       } catch (caught) {
-        const message = errorText(caught)
-        setLoadError(message)
-        if (!quiet) actions.showToast('加载失败', message, 'error')
+        if (sequence === loadSequence.current) setLoadError(errorText(caught))
       } finally {
-        if (!quiet) setLoading(false)
+        if (sequence === loadSequence.current) setLoading(false)
       }
     },
-    [kind, actions],
+    [kind],
   )
 
   useEffect(() => {
@@ -498,14 +678,15 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
     })
   }, [items, query, filter])
 
-  const selected = useMemo(
-    () => visible.find((item) => item.id === selectedId) ?? visible[0] ?? null,
-    [visible, selectedId],
+  const { selected, setSelectedId, missing, searchRef, searchAgain } = useCatalogSelection(
+    kind === 'bot' ? 'bots' : 'agents', items, visible, setQuery,
   )
 
   const selectedProfileId = selected?.id ?? ''
+  const requests = requestList?.profileId === selectedProfileId ? requestList.items : []
   useEffect(() => {
     setProfileTab('overview')
+    setRemoval(null)
     setChatQuery('')
     setInstructionsExpanded(false)
     setRequestActionError('')
@@ -516,7 +697,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
   useEffect(() => {
     let cancelled = false
     if (!selectedProfileId) {
-      setRequests([])
+      setRequestList(null)
       setRequestsError('')
       setRequestsLoading(false)
       return
@@ -525,11 +706,11 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
     setRequestsError('')
     listStudioProfileRequests(selectedProfileId)
       .then((result) => {
-        if (!cancelled) setRequests(Array.isArray(result.items) ? result.items : [])
+        if (!cancelled) setRequestList({ profileId: selectedProfileId, items: result.items ?? [] })
       })
       .catch((caught) => {
         if (!cancelled) {
-          setRequests([])
+          setRequestList(null)
           setRequestsError(errorText(caught))
         }
       })
@@ -558,7 +739,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
     setProjectIds(profile?.projectIds ?? [])
     setModelId(profile?.modelId ?? '')
     setEnabled(profile?.enabled ?? true)
-    setFormError('')
+    setFormError(null)
     setFormDirty(false)
   }
 
@@ -582,7 +763,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
       }
     }
     setEditing('new')
-    setRemoving(false)
+    setRemoval(null)
     setFormDirty(false)
   }
 
@@ -624,6 +805,8 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
     if (!preset || preset.id === 'blank') return
     setInstructions(preset.instructions)
     setTools((current) => Array.from(new Set([...current, ...preset.tools])))
+    setFormDirty(true)
+    setFormError(null)
   }
 
   const applyAgentPromptSelection = (next: string) => {
@@ -639,7 +822,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
     setSelectedId(profile.id)
     fillForm(profile)
     setEditing(profile.id)
-    setRemoving(false)
+    setRemoval(null)
     setFormDirty(false)
   }
 
@@ -652,7 +835,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
     guard(
       () => {
         setEditing(null)
-        setFormError('')
+        setFormError(null)
         setFormDirty(false)
       },
       discardGuardOptions,
@@ -663,8 +846,11 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
     guard(() => openCreate(), discardGuardOptions)
   }
 
-  const startEdit = (profile: StudioProfileItem) => {
-    guard(() => openEdit(profile), discardGuardOptions)
+  const startEdit = (profile: StudioProfileItem, focusEngine = false) => {
+    guard(() => {
+      if (focusEngine) editorFocusRef.current = 'engine'
+      openEdit(profile)
+    }, discardGuardOptions)
   }
 
   const pickProfile = (profileId: string) => {
@@ -672,7 +858,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
       () => {
         setSelectedId(profileId)
         setEditing(null)
-        setRemoving(false)
+        setRemoval(null)
         setFormDirty(false)
       },
       discardGuardOptions,
@@ -708,31 +894,31 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
     const bioValue = bio.trim()
     const instructionsValue = instructions.trim()
     if (!nameValue) {
-      setFormError('请填写名称。')
+      setFormError({ field: 'name', message: '请填写名称。' })
       return
     }
     if (nameValue.length > 40) {
-      setFormError('名称最多 40 个字符。')
+      setFormError({ field: 'name', message: '名称最多 40 个字符。' })
       return
     }
     if (!bioValue) {
-      setFormError(kind === 'bot' ? '请填写简介。' : '请填写职责或提示词。')
+      setFormError({ field: 'bio', message: kind === 'bot' ? '请填写简介。' : '请填写职责或简介。' })
       return
     }
     if (bioValue.length > 600) {
-      setFormError(kind === 'bot' ? '简介最多 600 个字符。' : '职责最多 600 个字符。')
+      setFormError({ field: 'bio', message: kind === 'bot' ? '简介最多 600 个字符。' : '职责最多 600 个字符。' })
       return
     }
     if (instructionsValue.length > 8000) {
-      setFormError('角色指令最多 8000 个字符。')
+      setFormError({ field: 'instructions', message: '角色指令最多 8000 个字符。' })
       return
     }
     if (kind === 'bot' && tools.includes('write') && !tools.includes('files')) {
-      setFormError('启用写入时必须同时启用读取文件。')
+      setFormError({ field: 'tools', message: '启用写入时必须同时启用读取文件。' })
       return
     }
     setBusy('save')
-    setFormError('')
+    setFormError(null)
     try {
       const shared = {
         name: nameValue,
@@ -760,20 +946,19 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
         )
         keys.reset()
         setSelectedId(result.item.id)
-        actions.showToast('角色已保存', result.item.name, 'ok')
+        actions.showToast(`${noun} 已保存`, result.item.name, 'ok')
       }
       const wasEdit = editing && editing !== 'new' ? editing : null
       setFormDirty(false)
       setEditing(null)
-      setRemoving(false)
+      setRemoval(null)
       await load(true)
       await actions.refreshTargets()
       if (wasEdit) setRequestsTick((tick) => tick + 1)
     } catch (caught) {
-      const message = errorText(caught)
-      setFormError(message)
-      actions.showToast('保存失败', message, 'error')
-      if ((caught as { status?: number }).status === 409) void load(true)
+      const conflict = (caught as { status?: number }).status === 409 && editing !== 'new'
+      setFormError({ message: conflict ? '此配置已有新版本。请核对更改后重新保存。' : errorText(caught) })
+      if (conflict) await load(true)
     } finally {
       setBusy('')
     }
@@ -800,22 +985,22 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
   }
 
   async function removeProfile(profile: StudioProfileItem) {
-    if (busy) return
+    if (busy || removal?.profileId !== profile.id) return
     setBusy(`delete:${profile.id}`)
     try {
       await deleteStudioProfile(profile.id, profile.version, newClientKey('studio-profile'))
-      setRemoving(false)
-      if (selectedId === profile.id) setSelectedId(null)
+      setRemoval(null)
+      if (selected?.id === profile.id) setSelectedId(null)
       if (editing === profile.id) {
         setEditing(null)
         setFormDirty(false)
       }
       await load(true)
       await actions.refreshTargets()
-      actions.showToast('角色已删除', profile.name, 'ok')
+      actions.showToast(`${noun} 已删除`, profile.name, 'ok')
     } catch (caught) {
-      actions.showToast('删除失败', errorText(caught), 'error')
-      void load(true)
+      setRemoval({ profileId: profile.id, error: errorText(caught) })
+      if ((caught as { status?: number }).status === 409) await load(true)
     } finally {
       setBusy('')
     }
@@ -830,7 +1015,6 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
     const blocked = profileRequestBlockReason(profile, request)
     if (blocked) {
       setRequestActionError(blocked)
-      actions.showToast('无法答复请求', blocked, 'warn')
       return
     }
     setBusy(`answer:${request.id}`)
@@ -849,17 +1033,10 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
         conversationId: result.conversationId,
         turnId: result.turnId,
       })
-      actions.showToast(
-        '已答复请求并创建真实会话',
-        `会话 ${result.conversationId} · 回合 ${result.turnId} · ${result.state}`,
-        'ok',
-      )
       setRequestsTick((tick) => tick + 1)
       await actions.refreshConversations()
     } catch (caught) {
-      const message = errorText(caught)
-      setRequestActionError(message)
-      actions.showToast('答复失败', message, 'error')
+      setRequestActionError(errorText(caught))
       setRequestsTick((tick) => tick + 1)
     } finally {
       setBusy('')
@@ -869,18 +1046,28 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
 
   const pendingRequests = requests.filter((request) => request.state === 'pending')
   const historyRequests = requests.filter((request) => request.state !== 'pending')
-  const editingProfile =
-    editing && editing !== 'new' ? items.find((item) => item.id === editing) ?? null : null
   const editingBuiltin = !!editingProfile && BUILTIN_PROFILE_IDS.has(editingProfile.id)
   const selectedTemplatePreset = botTemplatePreset(template)
+  const fieldState = (field: ProfileField) => formError?.field === field
+    ? { 'aria-invalid': true, 'aria-describedby': 'profile-field-error' }
+    : {}
+  const fieldError = (field: ProfileField) => formError?.field === field ? (
+    <small id="profile-field-error" role="alert">{formError.message}</small>
+  ) : null
+  const saveError = formError && !formError.field ? formError.message : ''
 
   const renderEditor = () => (
     <form
+      ref={editorRef}
       className="cat-form pp-editor"
       onSubmit={submitProfile}
-      onChange={() => setFormDirty(true)}
+      onChange={() => {
+        setFormDirty(true)
+        setFormError(null)
+      }}
       data-dirty={formDirty ? 'true' : undefined}
       autoComplete="off"
+      noValidate
     >
       <div className="pp-edit-title">
         <button
@@ -894,19 +1081,15 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
           <ArrowLeft size={16} />
         </button>
         <strong>
-          {editing === 'new' ? `新建 ${noun}` : `编辑 ${selected?.name ?? noun}`}
+          {editing === 'new' ? `新建 ${noun}` : `编辑 ${editingProfile?.name ?? noun}`}
         </strong>
         {formDirty ? <span className="pp-unsaved-pill">未保存</span> : null}
       </div>
-      {formError ? (
-        <p className="cat-notice warn" role="alert">
-          {formError}
-        </p>
-      ) : null}
       <div className="cat-pair">
         <label className="cat-field">
           <span>名称</span>
           <input
+            {...fieldState('name')}
             value={name}
             onChange={(event) => setName(event.target.value)}
             maxLength={40}
@@ -915,12 +1098,14 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
             placeholder={kind === 'bot' ? '例如 审阅助手' : '例如 知远'}
             disabled={busy === 'save'}
           />
-          {editingBuiltin ? <small>内置角色名称不可修改；可调整职责、模型与权限后保存。</small> : null}
+          {fieldError('name')}
+          {editingBuiltin ? <small>内置角色名称不可修改，可调整职责、模型与权限。</small> : null}
         </label>
         {kind === 'agent' ? (
           <label className="cat-field">
             <span>引擎（Harness）</span>
             <select
+              data-profile-engine="true"
               value={harness}
               onChange={(event) => setHarness(event.target.value as StudioProfileHarness)}
               disabled={busy === 'save' || editingProfile?.id === 'ag-qh'}
@@ -1002,6 +1187,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
       <label className="cat-field">
         <span>{kind === 'bot' ? '简介' : '职责 / 简介（仅展示）'}</span>
         <textarea
+          {...fieldState('bio')}
           rows={4}
           maxLength={600}
           required
@@ -1014,7 +1200,8 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
           }
           disabled={busy === 'save'}
         />
-        <small>仅用于列表和详情展示，不会作为角色指令发送。</small>
+        {fieldError('bio')}
+        <small>仅用于列表和详情展示。</small>
       </label>
       <div className="cat-field">
         <span className="between">
@@ -1041,7 +1228,11 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
               className="btn"
               onClick={() => {
                 const preset = agentPromptPreset(agentPreset)
-                if (preset) setInstructions(preset.instructions)
+                if (preset) {
+                  setInstructions(preset.instructions)
+                  setFormDirty(true)
+                  setFormError(null)
+                }
               }}
               disabled={busy === 'save'}
             >
@@ -1050,6 +1241,8 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
           ) : null}
         </span>
         <textarea
+          {...fieldState('instructions')}
+          aria-label="角色指令"
           className="pp-prompt-textarea"
           rows={10}
           maxLength={8000}
@@ -1065,6 +1258,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
           placeholder="例如：你是一名严谨的发布审阅助手，请先说明角色与目标，再列出工作方式、输出格式和边界。留空保存表示不发送角色指令。"
           disabled={busy === 'save'}
         />
+        {fieldError('instructions')}
         <small
           title={
             kind === 'bot'
@@ -1087,9 +1281,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
             onChange={(event) => setModelId(event.target.value)}
             disabled={busy === 'save'}
           >
-            <option value="">
-              {editing === 'new' ? '跟随默认（保存时解析为可用默认模型）' : '跟随默认'}
-            </option>
+            <option value="">跟随默认</option>
             {models.map((model) => (
               <option key={model.id} value={model.id}>
                 {model.name} · {model.code}
@@ -1097,7 +1289,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
             ))}
           </select>
           {editing === 'new' ? (
-            <small>留空时使用当前可用的默认模型。</small>
+              <small>保存时使用当前可用的默认模型。</small>
           ) : null}
         </label>
         {kind === 'agent' ? (
@@ -1129,6 +1321,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                   title={option.hint}
                 >
                   <input
+                    {...(option.value === 'files' ? fieldState('tools') : {})}
                     type="checkbox"
                     checked={tools.includes(option.value)}
                     onChange={(event) => toggleTool(option.value, event.target.checked)}
@@ -1138,7 +1331,8 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                 </label>
               ))}
             </div>
-            <small>Bot 回复本身不直接调用工具；写入与检查仍需工程任务的项目范围和计划授权。</small>
+            {fieldError('tools')}
+            <small>写入与检查仍需工程任务的项目范围和计划授权。</small>
           </div>
         )}
       </div>
@@ -1147,7 +1341,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
           <span>允许访问的项目</span>
           <div className="page-inline-checks" role="group" aria-label="允许访问的项目">
             {projects.length === 0 ? (
-              <small>尚未登记项目，未勾选时仅使用对话内容。</small>
+              <small>尚未登记项目。</small>
             ) : (
               projects.map((project) => (
                 <label className="cat-check" key={project.id}>
@@ -1175,11 +1369,21 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
         启用该 {noun}
       </label>
       <div className="cat-footer">
+        {saveError ? (
+          <p className="pp-action-error" id="profile-save-error" role="alert">
+            <strong>未保存</strong> · {saveError}
+          </p>
+        ) : null}
         <button type="button" className="btn" onClick={leaveEditor} disabled={busy === 'save'}>
           取消
         </button>
-        <button type="submit" className="btn primary" disabled={busy === 'save'}>
-          {busy === 'save' ? '保存中…' : editing === 'new' ? '创建' : '保存'}
+        <button
+          type="submit"
+          className="btn primary"
+          disabled={busy === 'save'}
+          aria-describedby={saveError ? 'profile-save-error' : undefined}
+        >
+          {busy === 'save' ? '保存中…' : saveError ? '重试保存' : editing === 'new' ? '创建' : '保存'}
         </button>
       </div>
     </form>
@@ -1187,20 +1391,65 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
 
   const renderDetail = (profile: StudioProfileItem) => {
     const linkedModel = models.find((model) => model.id === profile.modelId)
+    const engineState = engineStatusOf(profile.harness)
+    const conversationState = profileConversationState(
+      profile,
+      linkedModel,
+      models.some((model) => model.enabled),
+    )
+    const headingStatus: { tone: PillTone; label: string } =
+      kind === 'bot'
+        ? { tone: profile.enabled ? 'ok' : 'muted', label: profile.enabled ? '已启用' : '已停用' }
+        : !profile.enabled
+          ? { tone: 'muted', label: '角色已停用' }
+          : engineStatusLoading
+            ? { tone: 'muted', label: '角色已启用 · 正在检测引擎' }
+            : engineState.state === 'unavailable'
+              ? { tone: 'warn', label: '角色已启用 · 工程任务不可用' }
+              : engineState.state === 'available'
+                ? { tone: 'ok', label: '角色已启用 · 工程任务可用' }
+                : { tone: 'muted', label: '角色已启用 · 工程任务待探测' }
+    const taskCapability: { tone: PillTone; label: string; detail: string } | null =
+      kind === 'agent'
+        ? engineStatusLoading
+          ? {
+              tone: 'muted',
+              label: '正在检测',
+              detail: `正在探测本机 ${profile.harness ?? 'PI'} CLI；未知状态不会判定为不可用。`,
+            }
+          : engineState.state === 'unavailable'
+            ? {
+                tone: 'warn',
+                label: '不可用',
+                detail: `${engineSummary(profile.harness)}${engineState.reason ? ` · ${engineState.reason}` : ''}。修复 CLI 或更换引擎后才能执行工程任务。`,
+              }
+            : engineState.state === 'available'
+              ? {
+                  tone: 'ok',
+                  label: '可执行',
+                  detail: `${engineSummary(profile.harness)}；实际执行仍需项目范围与权限审批。`,
+                }
+              : {
+                  tone: 'muted',
+                  label: '待探测',
+                  detail: `${engineSummary(profile.harness)}；尚未取得明确探测结果，未知状态不会判定为不可用。`,
+                }
+        : null
     const allowedProjects = (profile.projectIds ?? [])
       .map((projectId) => projects.find((project) => project.id === projectId)?.name ?? projectId)
       .join('、')
     const allowedProjectIds = new Set(profile.projectIds ?? [])
     const instructionText = (profile.instructions ?? '').trim()
+    const longInstruction = instructionText.length > 24 || instructionText.includes('\n')
     const instructionValue = instructionText ? (
       <div className="pp-prompt-cell">
         <div
           className="pp-prompt-preview"
-          data-expanded={instructionsExpanded ? 'true' : undefined}
+          data-expanded={instructionsExpanded || !longInstruction ? 'true' : undefined}
         >
           {instructionText}
         </div>
-        {instructionText.length > 240 ? (
+        {longInstruction ? (
           <button
             type="button"
             className="pp-prompt-toggle"
@@ -1252,17 +1501,18 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
       ['access', kind === 'bot' ? '工具与项目' : '启动设置'],
       ['activity', '活动'],
     ]
+    const showPending = pendingRequests.length > 0 || Boolean(requestsError || requestActionError || lastAnswered)
     const pendingPanel = (
       <>
-        {requestsLoading && requests.length === 0 ? <LoadingLine label="读取请求中…" /> : null}
-        {!profile.enabled ? (
-          <p className="cat-notice warn" role="status">
-            角色已停用，无法答复待处理请求；请先启用该角色后再处理。
-          </p>
+        {showPending ? (
+          <h3>待处理请求{pendingRequests.length ? ` · ${pendingRequests.length}` : ''}</h3>
         ) : null}
-        <small className="pp-note muted" title={profileRequestSemanticsNote(profile)}>
-          答复会写入一轮真实会话，不会自动授权工程任务或扩大权限。
-        </small>
+        {requestsLoading && requests.length === 0 ? <LoadingLine label="读取请求中…" /> : null}
+        {pendingRequests.length > 0 && profile.enabled ? (
+          <small className="pp-note muted" title={profileRequestSemanticsNote(profile)}>
+            答复会写入会话，工程任务仍需单独授权。
+          </small>
+        ) : null}
         {requestActionError ? (
           <p className="cat-notice warn" role="alert">
             请求未受理：{requestActionError}
@@ -1271,11 +1521,11 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
         {lastAnswered && lastAnswered.profileId === profile.id ? (
           <div className="pp-decision pp-box pp-decision-result" role="status">
             <div className="between">
-              <b>已答复并创建真实会话</b>
+              <b>已答复</b>
               <small>{lastAnswered.conversationId}</small>
             </div>
             <small>
-              请求 {lastAnswered.requestId} · 回合 {lastAnswered.turnId} · 已写入真实会话与回复轮次。
+              请求 {lastAnswered.requestId} · 回合 {lastAnswered.turnId}
             </small>
             <div className="row">
               <button
@@ -1343,7 +1593,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                       key={`${request.id}-${index}-${option}`}
                       type="button"
                       className={index === 0 ? 'btn primary' : 'btn'}
-                      disabled={!!busy || !!blocked}
+                      disabled={!!busy || requestsLoading || !!blocked}
                       title={blocked ?? undefined}
                       onClick={() => void answerRequest(profile, request, option)}
                     >
@@ -1356,8 +1606,8 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
             </div>
           )
         })}
-        {!requestsLoading && !requestsError && pendingRequests.length === 0 ? (
-          <p className="pp-empty">目前没有待处理请求。</p>
+        {!requestsLoading && !showPending ? (
+          <p className="pp-empty">暂无待处理请求。</p>
         ) : null}
       </>
     )
@@ -1371,21 +1621,36 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
           <div className="stack flex">
             <div className="row">
               <strong>{profile.name}</strong>
-              <Pill tone={!profile.enabled ? 'muted' : 'ok'}>
-                {profile.enabled ? '已启用' : '已停用'}
-              </Pill>
+              <Pill tone={headingStatus.tone}>{headingStatus.label}</Pill>
               {kind === 'bot' && !(profile.tools ?? []).includes('files') ? (
                 <Pill tone="warn">缺少文件权限</Pill>
               ) : null}
-              {kind === 'agent' &&
-              !engineStatusLoading &&
-              engineStatusOf(profile.harness).state === 'unavailable' ? (
-                <Pill tone="warn">引擎未检测到</Pill>
-              ) : null}
-              {kind === 'agent' &&
-              !engineStatusLoading &&
-              engineStatusOf(profile.harness).state === 'unknown' ? (
-                <Pill tone="muted">引擎状态未知</Pill>
+              {kind === 'agent' && engineState.state !== 'available' ? (
+                <div className="row pp-profile-inline-actions">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => startEdit(profile, true)}
+                    disabled={!!busy}
+                    title="打开编辑并定位到引擎选择"
+                  >
+                    更换引擎
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => void refreshEngineStatuses()}
+                    disabled={engineStatusLoading || !!busy}
+                    title="实际调用后端 probe 并刷新目标目录，无需重启 Matrix Studio"
+                  >
+                    {engineStatusLoading ? (
+                      <Loader2 className="page-spin" size={13} />
+                    ) : (
+                      <RefreshCw size={13} />
+                    )}
+                    {engineStatusLoading ? '检测中…' : '重新检测'}
+                  </button>
+                </div>
               ) : null}
             </div>
             <small>
@@ -1431,6 +1696,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
         </div>
 
         <div className="pp-content page-reveal" key={profileTab}>
+          {profileTab === 'activity' || (profileTab === 'overview' && showPending) ? pendingPanel : null}
           {profileTab === 'overview' ? (
             <>
               <h3>运行配置</h3>
@@ -1447,18 +1713,24 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                     )}
                   </div>
                 </div>
+                <div className="pp-line pp-profile-capability" data-profile-capability="conversation">
+                  <span className="pp-key">对话</span>
+                  <div className="row pp-profile-capability-row">
+                    <Pill tone={conversationState.tone}>{conversationState.label}</Pill>
+                    <span className="pp-capability-detail">{conversationState.detail}</span>
+                  </div>
+                </div>
                 {kind === 'agent' ? (
                   <>
-                    <div className="pp-line">
-                      <span className="pp-key">引擎</span>
-                      <div className="flex">
-                        {engineSummary(profile.harness)}
-                        {engineStatusOf(profile.harness).state === 'unavailable' &&
-                        engineStatusOf(profile.harness).reason
-                          ? ` · ${engineStatusOf(profile.harness).reason}`
-                          : ''}
+                    {taskCapability ? (
+                      <div className="pp-line pp-profile-capability" data-profile-capability="task">
+                        <span className="pp-key">工程任务</span>
+                        <div className="row pp-profile-capability-row">
+                          <Pill tone={taskCapability.tone}>{taskCapability.label}</Pill>
+                          <span className="pp-capability-detail">{taskCapability.detail}</span>
+                        </div>
                       </div>
-                    </div>
+                    ) : null}
                     <div className="pp-line">
                       <span className="pp-key">工程权限</span>
                       <div className="flex">{permissionLabel(profile.permission)}</div>
@@ -1528,13 +1800,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                   : '角色指令随 Agent 的模型请求和协作分工生效，不扩大工具、权限或访问范围；简介仅用于展示。'}
               </small>
 
-              <h3>
-                待处理请求
-                {!requestsLoading && pendingRequests.length > 0
-                  ? ` · ${pendingRequests.length}`
-                  : ''}
-              </h3>
-              <div className="pp-box">{pendingPanel}</div>
+              {!showPending ? pendingPanel : null}
             </>
           ) : null}
 
@@ -1568,7 +1834,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
               <div className="pp-box">
                 {matchedConversations.length === 0 ? (
                   <p className="pp-empty">
-                    {queryText ? '没有匹配的对话。' : '暂无最近以该对象为目标的会话记录。'}
+                    {queryText ? '没有匹配的对话。' : '暂无对话。'}
                   </p>
                 ) : (
                   matchedConversations.map((item) => (
@@ -1580,7 +1846,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                           {[
                             item.studio?.lastTargetName,
                             (item.studio?.projectCodes ?? []).join(' + '),
-                            item.conversation.state,
+                            conversationStateLabels[item.conversation.state] ?? item.conversation.state,
                             formatDateTime(item.conversation.updatedAt),
                           ]
                             .filter(Boolean)
@@ -1601,7 +1867,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
               <h3>未发送草稿</h3>
               <div className="pp-box">
                 {matchedDrafts.length === 0 ? (
-                  <p className="pp-empty">没有以该对象为目标的未发送草稿。</p>
+                  <p className="pp-empty">{queryText ? '没有匹配的草稿。' : '暂无草稿。'}</p>
                 ) : (
                   matchedDrafts.map(([key, draft]) => {
                     const conversation = conversations.find(
@@ -1746,13 +2012,6 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
 
           {profileTab === 'activity' ? (
             <>
-              <h3>
-                待处理请求
-                {!requestsLoading && pendingRequests.length > 0
-                  ? ` · ${pendingRequests.length}`
-                  : ''}
-              </h3>
-              <div className="pp-box">{pendingPanel}</div>
               <h3>历史请求 · {historyRequests.length}</h3>
               <div className="pp-box">
                 {historyRequests.length === 0 ? (
@@ -1793,23 +2052,18 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
         </div>
 
         {profileTab === 'overview' ? (
-          <div className="pp-actions">
-            <button
-              type="button"
-              className="btn"
-              onClick={() => void toggleEnabled(profile)}
-              disabled={!!busy}
-            >
-              {profile.enabled ? '停用' : '启用'}
-            </button>
-            <span className="flex" />
-            {removing ? (
+          <div className="pp-actions pp-removal" ref={removalRef}>
+            {removal?.profileId === profile.id ? (
               <>
-                <span className="warn">确认删除「{profile.name}」？</span>
+                {removal.error ? (
+                  <p id="profile-delete-error" className="pp-action-error" role="alert">
+                    <strong>删除「{profile.name}」失败</strong> · {removal.error}
+                  </p>
+                ) : <span>确认删除「{profile.name}」？</span>}
                 <button
                   type="button"
                   className="btn"
-                  onClick={() => setRemoving(false)}
+                  onClick={() => setRemoval(null)}
                   disabled={!!busy}
                 >
                   取消
@@ -1818,9 +2072,10 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                   type="button"
                   className="btn page-danger"
                   onClick={() => void removeProfile(profile)}
+                  aria-describedby={removal.error ? 'profile-delete-error' : undefined}
                   disabled={!!busy}
                 >
-                  {busy === `delete:${profile.id}` ? '删除中…' : '确认删除'}
+                  {busy === `delete:${profile.id}` ? '删除中…' : removal.error ? '重试删除' : '确认删除'}
                 </button>
               </>
             ) : BUILTIN_PROFILE_IDS.has(profile.id) ? (
@@ -1829,7 +2084,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
               <button
                 type="button"
                 className="btn page-danger"
-                onClick={() => setRemoving(true)}
+                onClick={() => setRemoval({ profileId: profile.id })}
                 disabled={!!busy}
               >
                 <Trash2 size={14} />
@@ -1842,20 +2097,37 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
     )
   }
 
-  const showIndex = loading || items.length > 0
+  const emptyCatalog = !items.length && !editing
+  if (emptyCatalog && (loading || loadError)) {
+    return (
+      <div className="cat-page pp-page" data-page={kind === 'bot' ? 'bots' : 'agents'}>
+        <div className="pp-main">
+          {loading ? <LoadingLine label={`正在加载 ${noun}…`} /> : (
+            <div className="page-empty" role="alert">
+              <b>{noun} 目录加载失败</b>
+              <span>{loadError}</span>
+              <button type="button" className="btn primary" onClick={() => void load()}>重试</button>
+            </div>
+          )}
+        </div>
+      </div>
+    )
+  }
   return (
     <div className="cat-page pp-page" data-page={kind === 'bot' ? 'bots' : 'agents'}>
-      {showIndex ? (
+      {items.length > 0 || missing ? (
       <div className="pp-index">
         <div className="pp-tools">
           <div className="pp-search">
             <Search size={15} />
             <input
+              ref={searchRef}
               type="search"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder={`搜索${noun}`}
+              placeholder={`搜索 ${noun}`}
               aria-label={`搜索${noun}`}
+              disabled={!!busy}
               autoComplete="off"
             />
             {query.trim() ? (
@@ -1865,6 +2137,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                 aria-label="清除搜索"
                 title="清除搜索文字"
                 onClick={() => setQuery('')}
+                disabled={!!busy}
               >
                 <X size={14} />
               </button>
@@ -1876,18 +2149,20 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
               value={filter}
               onChange={(event) => setFilter(event.target.value as 'all' | 'on' | 'off')}
               aria-label="筛选角色"
+              disabled={!!busy}
             >
               <option value="all">全部</option>
               <option value="on">已启用</option>
               <option value="off">已停用</option>
             </select>
-            <button type="button" className="btn" onClick={startCreate}>
+            <button type="button" className="btn" onClick={startCreate} disabled={!!busy}>
               <Plus size={14} />
               新建 {noun}
             </button>
           </div>
         </div>
         <div className="pp-list" aria-label={`${noun} 目录`}>
+          {missing && !visible.length ? <p className="pp-empty">没有匹配的 {noun}</p> : null}
           {visible.map((item) => {
             const current = !editing && selected?.id === item.id
             return (
@@ -1898,6 +2173,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                   aria-current={current ? 'true' : undefined}
                   title={`${item.name} · ${item.enabled ? '已启用' : '已停用'}`}
                   onClick={() => pickProfile(item.id)}
+                  disabled={!!busy}
                 >
                   <span className={`avatar ${kind === 'bot' ? 'page-avatar-lilac' : 'page-avatar-blue'}`}>
                     {kind === 'bot' ? <Bot size={16} /> : <Users size={16} />}
@@ -1919,16 +2195,13 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                   title="编辑"
                   aria-label={`编辑 ${item.name}`}
                   onClick={() => startEdit(item)}
+                  disabled={!!busy}
                 >
                   <Pencil size={14} />
                 </button>
               </div>
             )
           })}
-          {!loading && items.length > 0 && visible.length === 0 ? (
-            <p className="pp-empty">没有匹配的{noun}</p>
-          ) : null}
-          {loading && items.length === 0 ? <LoadingLine label="加载角色…" /> : null}
         </div>
       </div>
       ) : null}
@@ -1943,7 +2216,18 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
               </button>
             </p>
           ) : null}
-          {kind === 'agent' && unavailableEngines.length > 0 ? (
+          {missing && !editing ? (
+            <MissingCatalogTarget
+              target={missing}
+              onRefresh={() => {
+                setQuery('')
+                setFilter('all')
+                void load()
+              }}
+              onSearch={searchAgain}
+              loading={loading}
+            />
+          ) : kind === 'agent' && unavailableEngines.length > 0 ? (
             <p
               className="cat-notice warn"
               role="status"
@@ -1986,8 +2270,14 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
             renderEditor()
           ) : selected ? (
             renderDetail(selected)
-          ) : loading ? (
-            <LoadingLine label="加载角色…" />
+          ) : missing ? null : items.length > 0 ? (
+            <div className="page-empty">
+              <b>没有匹配的 {noun}</b>
+              <button type="button" className="btn" onClick={() => {
+                setQuery('')
+                setFilter('all')
+              }}>清除筛选</button>
+            </div>
           ) : (
             <div className="page-empty">
               {kind === 'bot' ? <Bot size={24} /> : <Users size={24} />}
@@ -2013,13 +2303,14 @@ export function ModelsSettings() {
   const actions = useStudioActions()
   const [items, setItems] = useState<StudioCatalogModelItem[]>([])
   const [providers, setProviders] = useState<StudioProviderItem[]>([])
+  const [providersKnown, setProvidersKnown] = useState(false)
+  const [providerLoadError, setProviderLoadError] = useState('')
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<'all' | 'on' | 'off' | 'vision' | 'reasoning'>('all')
   const [busy, setBusy] = useState('')
   const [editing, setEditing] = useState<'new' | string | null>(null)
-  const [selectedId, setSelectedId] = useState<string | null>(null)
   const [formError, setFormError] = useState('')
   const [actionError, setActionError] = useState('')
   const [formDirty, setFormDirty] = useState(false)
@@ -2054,22 +2345,35 @@ export function ModelsSettings() {
 
   const load = useCallback(
     async (quiet = false) => {
-      if (!quiet) setLoading(true)
-      try {
-        const [modelResult, providerResult] = await Promise.all([
-          listStudioModels(),
-          listStudioProviders().catch(() => ({ items: [] as StudioProviderItem[] })),
-        ])
-        setItems(Array.isArray(modelResult.items) ? modelResult.items : [])
-        setProviders(Array.isArray(providerResult.items) ? providerResult.items : [])
+      if (!quiet) {
+        setLoading(true)
         setLoadError('')
-      } catch (caught) {
-        const message = errorText(caught)
+        setProviderLoadError('')
+      }
+      const [modelOutcome, providerOutcome] = await Promise.allSettled([
+          listStudioModels(),
+          listStudioProviders(),
+        ])
+      if (modelOutcome.status === 'fulfilled') {
+        const modelResult = modelOutcome.value
+        setItems(Array.isArray(modelResult.items) ? modelResult.items : [])
+        setLoadError('')
+      } else {
+        const message = errorText(modelOutcome.reason)
         setLoadError(message)
         if (!quiet) actions.showToast('加载模型失败', message, 'error')
-      } finally {
-        if (!quiet) setLoading(false)
       }
+      if (providerOutcome.status === 'fulfilled') {
+        const providerResult = providerOutcome.value
+        setProviders(Array.isArray(providerResult.items) ? providerResult.items : [])
+        setProvidersKnown(true)
+        setProviderLoadError('')
+      } else {
+        const message = errorText(providerOutcome.reason)
+        setProviderLoadError(message)
+        if (!quiet) actions.showToast('读取供应商摘要失败', message, 'error')
+      }
+      if (!quiet) setLoading(false)
     },
     [actions],
   )
@@ -2363,7 +2667,8 @@ export function ModelsSettings() {
 
   const editingModel = editing && editing !== 'new' ? items.find((item) => item.id === editing) : null
   const canCreate = supportedProviders.length > 0
-  const selectedModel = visible.find((model) => model.id === selectedId) ?? visible[0] ?? null
+  const { selected: selectedModel, setSelectedId, missing, searchRef, searchAgain } =
+    useCatalogSelection('models', items, visible, setQuery)
   const selectedProvider = selectedModel ? providerMap.get(selectedModel.providerId) : null
   const selectedProviderOpenCodeGo = isOpenCodeGoProviderItem(selectedProvider)
   const selectedModelDemo = isDemoModel(selectedModel, selectedProvider)
@@ -2378,6 +2683,15 @@ export function ModelsSettings() {
   )
   const goCliDetected: boolean | null =
     loading && items.length === 0 ? null : loadError ? null : goModelVisible
+  const catalogState =
+    loading && items.length === 0
+      ? 'loading'
+      : loadError && items.length === 0
+        ? 'error'
+        : !loading && !loadError && items.length === 0
+          ? 'empty'
+          : 'ready'
+  const catalogSettled = !loading && !loadError
   const formProviderOptions = providers.filter(
     (provider) =>
       isSupportedProviderProtocol(provider.protocol) || provider.id === fProviderId,
@@ -2390,6 +2704,7 @@ export function ModelsSettings() {
           <div className="pp-search">
             <Search size={15} />
             <input
+              ref={searchRef}
               type="search"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
@@ -2429,7 +2744,13 @@ export function ModelsSettings() {
               className="btn"
               onClick={startCreate}
               disabled={!canCreate || editing !== null || !!busy}
-              title={canCreate ? '登记新模型' : '请先在「供应商」中添加 OpenAI 兼容（Chat Completions）或 OpenAI Responses 供应商'}
+              title={
+                !providersKnown
+                  ? '正在确认可用供应商'
+                  : canCreate
+                    ? '登记新模型'
+                    : '请先在「供应商」中添加 OpenAI 兼容（Chat Completions）或 OpenAI Responses 供应商'
+              }
             >
               <Plus size={14} />
               添加模型
@@ -2438,7 +2759,16 @@ export function ModelsSettings() {
         </div>
         <div className="pp-list" aria-label="模型目录">
           {loading && items.length === 0 ? <LoadingLine label="加载模型目录…" /> : null}
-          {!loading && visible.length === 0 ? (
+          {catalogState === 'error' ? (
+            <div className="pp-list-error" role="alert">
+              <b>模型目录读取失败</b>
+              <small>{loadError}</small>
+              <button type="button" className="btn" onClick={() => void load()}>
+                重试
+              </button>
+            </div>
+          ) : null}
+          {!loading && loadError === '' && visible.length === 0 ? (
             <p className="pp-empty">{items.length ? '没有匹配的模型' : '暂无模型'}</p>
           ) : null}
           {visible.map((model) => {
@@ -2521,8 +2851,12 @@ export function ModelsSettings() {
           className="pp-bottom"
           onClick={() => actions.openSettings('providers')}
         >
-          <Search size={15} />
-          从供应商导入
+          {providersKnown && supportedProviders.length === 0 ? (
+            <Plus size={15} />
+          ) : (
+            <Search size={15} />
+          )}
+          {providersKnown && supportedProviders.length === 0 ? '添加供应商' : '从供应商导入'}
         </button>
       </div>
 
@@ -2536,7 +2870,28 @@ export function ModelsSettings() {
               </button>
             </p>
           ) : null}
-          {!canCreate ? (
+          {providerLoadError && !loadError ? (
+            <p className="cat-notice warn" role="status">
+              供应商信息读取失败：{providerLoadError}{' '}
+              <button type="button" className="btn" onClick={() => void load()}>
+                重试
+              </button>
+            </p>
+          ) : null}
+          {missing && !editing ? (
+            loading && !items.length ? <LoadingLine label="加载模型目录…" /> : loadError ? null : (
+              <MissingCatalogTarget
+                target={missing}
+                onRefresh={() => {
+                  setQuery('')
+                  setFilter('all')
+                  void load()
+                }}
+                onSearch={searchAgain}
+                loading={loading}
+              />
+            )
+          ) : providersKnown && catalogSettled && !providerLoadError && !canCreate ? (
             <p
               className="cat-notice warn"
               title="请先在「供应商」分类中添加并启用一个 HTTP 供应商，再登记或探测模型。"
@@ -2549,7 +2904,9 @@ export function ModelsSettings() {
               操作未完成：{actionError}
             </p>
           ) : null}
-          <OpenCodeGoGuide cliDetected={goCliDetected} />
+          {(!missing || editing) && catalogSettled && !providerLoadError ? (
+            <OpenCodeGoGuide cliDetected={goCliDetected} />
+          ) : null}
 
           {editing !== null ? (
             <form
@@ -2912,16 +3269,20 @@ export function ModelsSettings() {
                 </small>
               </div>
             </div>
-          ) : (
+          ) : missing ? null : catalogState === 'loading' ? (
+            <LoadingLine label="加载模型目录…" />
+          ) : catalogState === 'error' ? null : (
             <div className="page-empty">
               <Cpu size={22} />
               <b>{items.length ? '没有匹配的模型' : '暂无模型'}</b>
               <span>
                 {items.length
                   ? '调整搜索词或筛选条件。'
+                  : !providersKnown
+                    ? '模型目录为空；供应商信息暂不可用，重试后可确认登记前置条件。'
                   : '通过供应商探测自动导入，或手动登记模型 ID 与能力；OpenCode Go 固定模型按本机 OpenCode CLI 检测结果自动显示，不在此手工登记。'}
               </span>
-              {!items.length && canCreate ? (
+              {!items.length && providersKnown && canCreate ? (
                 <button type="button" className="btn primary" onClick={startCreate}>
                   <Plus size={14} />
                   添加模型
@@ -2959,6 +3320,25 @@ export function ProvidersSettings() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [removingId, setRemovingId] = useState<string | null>(null)
   const [probe, setProbe] = useState<ProbeState | null>(null)
+  const probeFocusPendingRef = useRef(false)
+  const focusProbe = useCallback((panel: HTMLDivElement | null) => {
+    if (!panel || !probeFocusPendingRef.current) return
+    probeFocusPendingRef.current = false
+    window.requestAnimationFrame(() => {
+      const reduceMotion =
+        document.documentElement.hasAttribute('data-reduce-motion') ||
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      panel.scrollIntoView({
+        block: 'nearest',
+        behavior: reduceMotion ? 'auto' : 'smooth',
+      })
+      const firstCandidate = panel.querySelector<HTMLInputElement>(
+        '.page-probe-item input:not(:disabled)',
+      )
+      const target = firstCandidate ?? panel
+      target.focus({ preventScroll: true })
+    })
+  }, [])
   const [testResults, setTestResults] = useState<Record<string, StudioProviderTestResult>>({})
   const [formError, setFormError] = useState('')
   const [actionError, setActionError] = useState<{ providerId: string; message: string } | null>(null)
@@ -2975,23 +3355,29 @@ export function ProvidersSettings() {
 
   const load = useCallback(
     async (quiet = false) => {
-      if (!quiet) setLoading(true)
-      try {
-        const [providerResult, modelResult] = await Promise.all([
-          listStudioProviders(),
-          listStudioModels().catch(() => null),
-        ])
-        setProviders(Array.isArray(providerResult.items) ? providerResult.items : [])
-        setModels(Array.isArray(modelResult?.items) ? modelResult.items : [])
-        setModelsKnown(modelResult !== null)
+      if (!quiet) {
+        setLoading(true)
         setLoadError('')
-      } catch (caught) {
-        const message = errorText(caught)
+      }
+      const [providerOutcome, modelOutcome] = await Promise.allSettled([
+        listStudioProviders(),
+        listStudioModels(),
+      ])
+      if (providerOutcome.status === 'fulfilled') {
+        const providerResult = providerOutcome.value
+        setProviders(Array.isArray(providerResult.items) ? providerResult.items : [])
+        setLoadError('')
+      } else {
+        const message = errorText(providerOutcome.reason)
         setLoadError(message)
         if (!quiet) actions.showToast('加载供应商失败', message, 'error')
-      } finally {
-        if (!quiet) setLoading(false)
       }
+      if (modelOutcome.status === 'fulfilled') {
+        const modelResult = modelOutcome.value
+        setModels(Array.isArray(modelResult.items) ? modelResult.items : [])
+        setModelsKnown(true)
+      }
+      if (!quiet) setLoading(false)
     },
     [actions],
   )
@@ -3306,19 +3692,23 @@ export function ProvidersSettings() {
       setTestResults((current) => ({ ...current, [provider.id]: result }))
       const demo = isDemoTestResult(result)
       const ok = result.state === 'ok' && !demo && !result.reason
-      const detail = result.reason || result.hint || `${provider.name} · ${testStateLabel(result.state)}`
-      actions.showToast(
-        demo ? '连接测试返回演示结果' : ok ? '连接测试通过' : '连接测试未通过',
-        detail,
-        ok ? 'ok' : 'warn',
-      )
-      if (!ok) setActionError({ providerId: provider.id, message: detail })
+      if (ok) {
+        actions.showToast(
+          '连接测试通过',
+          `${provider.name}${result.latencyMs != null ? ` · ${result.latencyMs}ms` : ''}`,
+          'ok',
+        )
+      }
     } catch (caught) {
       const message = errorText(caught)
       const hint = actionErrorHint(caught)
       const detail = hint && !message.includes(hint) ? `${message} ${hint}` : message
+      setTestResults((current) => {
+        const next = { ...current }
+        delete next[provider.id]
+        return next
+      })
       setActionError({ providerId: provider.id, message: detail })
-      actions.showToast('测试失败', message, 'error')
     } finally {
       setBusy('')
     }
@@ -3346,7 +3736,11 @@ export function ProvidersSettings() {
       const items = Array.isArray(result.items) ? result.items : []
       const demo = isDemoProbeResult(result, items)
       const emptyList = items.length === 0
+      const demoCandidates = demo && !emptyList && (
+        !result.state || result.state === 'ok' || isDemoSource(result.state)
+      )
       const ok = result.state === 'ok' && !demo && !result.reason && !emptyList
+      probeFocusPendingRef.current = true
       setProbe({
         providerId: provider.id,
         result: { ...result, items },
@@ -3354,25 +3748,25 @@ export function ProvidersSettings() {
       })
       const emptyMessage =
         '供应商未返回任何模型。请确认服务地址指向 OpenAI 兼容（Chat Completions）或 OpenAI Responses 的 base URL（通常以 /v1 结尾），且服务已加载模型。'
-      const message = result.reason
-        ? result.reason
-        : result.hint
-          ? result.hint
-          : emptyList
-            ? emptyMessage
-            : `发现 ${items.length} 个模型（${items.filter((item) => !item.imported).length} 个待导入）`
-      actions.showToast(
-        demo ? '探测返回演示数据' : ok ? '探测完成' : '探测未通过',
-        message,
-        ok ? 'ok' : 'warn',
-      )
-      if (!ok) setActionError({ providerId: provider.id, message })
+      if (!ok && !demoCandidates) {
+        const message = result.reason || result.hint || (emptyList ? emptyMessage : testStateLabel(result.state))
+        setActionError({ providerId: provider.id, message })
+      }
     } catch (caught) {
       const message = errorText(caught)
       const hint = actionErrorHint(caught)
-      setActionError({
+      const reason = hint && !message.includes(hint) ? `${message} ${hint}` : message
+      probeFocusPendingRef.current = true
+      setProbe({
         providerId: provider.id,
-        message: hint && !message.includes(hint) ? `${message} ${hint}` : message,
+        result: {
+          probeId: '',
+          expiresAt: '',
+          items: [],
+          state: 'failed',
+          reason,
+        },
+        selected: [],
       })
       actions.showToast('探测失败', message, 'error')
       if ((caught as { status?: number }).status === 409) void load(true)
@@ -3495,16 +3889,23 @@ export function ProvidersSettings() {
     const selectable = probe.result.items.filter((item) => !item.imported)
     const probeDemo = isDemoProbeResult(probe.result, probe.result.items)
     const expiresAt = Date.parse(probe.result.expiresAt)
+    const probeFailed =
+      Boolean(
+        probe.result.state &&
+          probe.result.state !== 'ok' &&
+          !isDemoSource(probe.result.state),
+      ) || (probe.result.items.length === 0 && Boolean(probe.result.reason))
+    const probeSummary = probeDemo
+      ? `已找到 ${probe.result.items.length} 个演示模型，${selectable.length} 个可导入`
+      : probeFailed
+        ? '探测失败 · 未导入任何模型'
+        : probe.result.items.length === 0
+          ? '探测完成 · 未返回可用模型'
+          : `已找到 ${probe.result.items.length} 个模型，${selectable.length} 个可导入`
     return (
-      <div className="page-probe">
+      <div className="page-probe" role="region" aria-label="探测结果" tabIndex={-1} ref={focusProbe}>
         <div className="between">
-          <b>
-            探测结果 · {probe.result.items.length} 个模型
-            {probeDemo ? ' · 演示数据' : ''}
-            {probe.result.state && probe.result.state !== 'ok'
-              ? ` · ${testStateLabel(probe.result.state)}`
-              : ''}
-          </b>
+          <b role="status">{probeSummary}</b>
           <small>
             {Number.isFinite(expiresAt)
               ? `批次有效至 ${new Date(expiresAt).toLocaleString('zh-CN', { hour12: false })}`
@@ -3513,11 +3914,11 @@ export function ProvidersSettings() {
         </div>
         {probeDemo ? (
           <p className="page-notice page-notice--warn" role="status">
-            以下为演示/占位数据，不代表真实供应商已连接或这些模型真实可用；导入后会标记为演示模型。
+            本次返回演示数据，导入后将标为演示模型。实际连接状态请通过「测试连接」检查。
           </p>
         ) : null}
         {probe.result.reason || probe.result.hint ? (
-          <p className="page-notice page-notice--warn" role="alert">
+          <p className="page-notice page-notice--warn" role={probeDemo ? 'status' : 'alert'}>
             {probe.result.reason || probe.result.hint}
           </p>
         ) : null}
@@ -3611,9 +4012,65 @@ export function ProvidersSettings() {
     ? models.some((model) => isOpenCodeGoModelItem(model, null))
     : null
   const selectedProviderError =
-    actionError && selectedProvider && actionError.providerId === selectedProvider.id
+    actionError &&
+    selectedProvider &&
+    actionError.providerId === selectedProvider.id &&
+    !(probe && probe.providerId === selectedProvider.id)
       ? actionError.message
       : ''
+  const selectedTestResultDemo =
+    !!selectedTestResult &&
+    (isDemoTestResult(selectedTestResult) || selectedProviderDemo)
+  const selectedTestResultOk =
+    !!selectedTestResult &&
+    selectedTestResult.state === 'ok' &&
+    !selectedTestResultDemo &&
+    !selectedTestResult.reason
+  const selectedTestResultDetails = selectedTestResult
+    ? Array.from(
+        new Set(
+          [selectedTestResult.reason?.trim() ?? '', selectedTestResult.hint?.trim() ?? ''].filter(
+            Boolean,
+          ),
+        ),
+      )
+    : []
+  const selectedTestResultCard =
+    selectedProvider && selectedTestResult ? (
+      <div
+        className={`pp-test-result ${selectedTestResultOk ? 'is-ok' : 'is-warn'}`}
+        role={selectedTestResultOk ? 'status' : 'alert'}
+        aria-label={`${selectedProvider.name} 连接测试结果`}
+      >
+        <div className="pp-test-result__head">
+          <Pill tone={selectedTestResultOk ? 'ok' : 'warn'}>
+            {selectedTestResultDemo
+              ? '演示结果（非真实连接）'
+              : testStateLabel(selectedTestResult.state)}
+          </Pill>
+          <span className="pp-test-result__meta">
+            {selectedProvider.name}
+            {selectedTestResult.checkedAt
+              ? ` · 测试于 ${formatDateTime(selectedTestResult.checkedAt)}`
+              : ''}
+            {selectedTestResult.latencyMs != null
+              ? ` · ${selectedTestResult.latencyMs} ms`
+              : ''}
+          </span>
+        </div>
+        <div className="pp-test-result__detail">
+          {selectedTestResultDetails.length > 0 ? (
+            selectedTestResultDetails.map((detail, index) => <p key={index}>{detail}</p>)
+          ) : (
+            <p>
+              {selectedTestResultOk
+                ? '连接测试已通过，后端未返回额外说明。'
+                : '测试已完成，但后端未返回具体原因。'}
+            </p>
+          )}
+        </div>
+      </div>
+    ) : null
   const selectedProviderFailureGuide =
     selectedProviderOpenCodeGo && selectedProviderError
       ? openCodeFailureGuide(selectedProviderError)
@@ -3623,6 +4080,15 @@ export function ProvidersSettings() {
     !selectedProvider.enabled ||
     !selectedProviderSupported ||
     (!selectedProviderOpenCodeGo && selectedProvider.credentialState === 'missing')
+  const catalogState =
+    loading && providers.length === 0
+      ? 'loading'
+      : loadError && providers.length === 0
+        ? 'error'
+        : !loading && !loadError && providers.length === 0
+          ? 'empty'
+          : 'ready'
+  const catalogSettled = !loading && !loadError
 
   return (
     <div className="cat-page pp-page" data-page="providers">
@@ -3662,20 +4128,31 @@ export function ProvidersSettings() {
               <option value="off">已停用</option>
               <option value="ready">凭据就绪</option>
             </select>
-            <button
-              type="button"
-              className="btn"
-              onClick={startCreate}
-              disabled={editing !== null || !!busy}
-            >
-              <Plus size={14} />
-              添加供应商
-            </button>
+            {catalogSettled ? (
+              <button
+                type="button"
+                className="btn"
+                onClick={startCreate}
+                disabled={editing !== null || !!busy}
+              >
+                <Plus size={14} />
+                添加供应商
+              </button>
+            ) : null}
           </div>
         </div>
         <div className="pp-list" aria-label="供应商目录">
           {loading && providers.length === 0 ? <LoadingLine label="加载供应商…" /> : null}
-          {!loading && visible.length === 0 ? (
+          {catalogState === 'error' ? (
+            <div className="pp-list-error" role="alert">
+              <b>供应商目录读取失败</b>
+              <small>{loadError}</small>
+              <button type="button" className="btn" onClick={() => void load()}>
+                重试
+              </button>
+            </div>
+          ) : null}
+          {!loading && loadError === '' && visible.length === 0 ? (
             <p className="pp-empty">{providers.length ? '没有匹配的供应商' : '暂无供应商'}</p>
           ) : null}
           {visible.map((provider) => {
@@ -3784,14 +4261,16 @@ export function ProvidersSettings() {
             )
           })}
         </div>
-        <button
-          type="button"
-          className="pp-bottom"
-          onClick={() => actions.openSettings('models')}
-        >
-          <Cpu size={15} />
-          查看模型
-        </button>
+        {catalogSettled ? (
+          <button
+            type="button"
+            className="pp-bottom"
+            onClick={() => actions.openSettings('models')}
+          >
+            <Cpu size={15} />
+            查看模型
+          </button>
+        ) : null}
       </div>
 
       <div className="pp-main">
@@ -3804,7 +4283,7 @@ export function ProvidersSettings() {
               </button>
             </p>
           ) : null}
-          <OpenCodeGoGuide cliDetected={goCliDetected} />
+          {catalogSettled ? <OpenCodeGoGuide cliDetected={goCliDetected} /> : null}
 
           {editing !== null ? (
             <form
@@ -4075,6 +4554,7 @@ export function ProvidersSettings() {
               </div>
 
               <div className="pp-content">
+                {renderProbePanel(selectedProvider)}
                 {!selectedProviderSupported && !selectedProviderOpenCodeGo ? (
                   <p className="cat-notice warn" role="alert">
                     当前协议（{providerProtocolLabel(selectedProvider.protocol)}）尚未接入，不能测试、探测或用于对话。请点击「编辑」改为 OpenAI 兼容（Chat Completions）或 OpenAI Responses 协议并保存。
@@ -4136,20 +4616,7 @@ export function ProvidersSettings() {
                     {selectedTestResult ? (
                       <div className="pp-line">
                         <span className="pp-key">连接测试</span>
-                        <div className="flex">
-                          <Pill
-                            tone={
-                              selectedTestResult.state === 'ok' && !selectedTestResult.reason
-                                ? 'ok'
-                                : 'warn'
-                            }
-                            title={selectedTestResult.reason ?? undefined}
-                          >
-                            {testStateLabel(selectedTestResult.state)}
-                            {selectedTestResult.reason ? ` · ${selectedTestResult.reason}` : ''}
-                            {selectedTestResult.hint ? ` · ${selectedTestResult.hint}` : ''}
-                          </Pill>
-                        </div>
+                        {selectedTestResultCard}
                       </div>
                     ) : null}
                   </div>
@@ -4191,25 +4658,7 @@ export function ProvidersSettings() {
                     {selectedTestResult ? (
                       <div className="pp-line">
                         <span className="pp-key">连接测试</span>
-                        <div className="flex">
-                          <Pill
-                            tone={
-                              selectedTestResult.state === 'ok' &&
-                              !isDemoTestResult(selectedTestResult) &&
-                              !selectedTestResult.reason &&
-                              !selectedProviderDemo
-                                ? 'ok'
-                                : 'warn'
-                            }
-                            title={selectedTestResult.reason ?? undefined}
-                          >
-                            {isDemoTestResult(selectedTestResult) || selectedProviderDemo
-                              ? '演示结果（非真实连接）'
-                              : testStateLabel(selectedTestResult.state)}
-                            {selectedTestResult.reason ? ` · ${selectedTestResult.reason}` : ''}
-                            {selectedTestResult.hint ? ` · ${selectedTestResult.hint}` : ''}
-                          </Pill>
-                        </div>
+                        {selectedTestResultCard}
                       </div>
                     ) : null}
                   </div>
@@ -4256,7 +4705,6 @@ export function ProvidersSettings() {
                   )}
                 </div>
 
-                {renderProbePanel(selectedProvider)}
               </div>
 
               <div className="pp-actions">
@@ -4313,7 +4761,9 @@ export function ProvidersSettings() {
                 )}
               </div>
             </div>
-          ) : (
+          ) : catalogState === 'loading' ? (
+            <LoadingLine label="加载供应商…" />
+          ) : catalogState === 'error' ? null : (
             <div className="page-empty">
               <Globe size={22} />
               <b>{providers.length ? '没有匹配的供应商' : '暂无供应商'}</b>
@@ -4324,15 +4774,18 @@ export function ProvidersSettings() {
                   ? '调整搜索词或筛选条件。'
                   : '接入 OpenAI 兼容或 Responses HTTP 供应商，保存后测试连接、探测并导入模型。'}
               </span>
-              {!providers.length ? (
+              {!providers.length && catalogSettled ? (
                 <button type="button" className="btn primary" onClick={startCreate}>
                   <Plus size={14} />
                   添加供应商
                 </button>
               ) : null}
-              <small className="page-inline-note" title="Go CLI/PATH 变更需重启应用。">
-                共 {providers.length} 个供应商、{models.length} 个模型（不含 OpenCode Go）。
-              </small>
+              {catalogSettled ? (
+                <small className="page-inline-note" title="Go CLI/PATH 变更需重启应用。">
+                  共 {providers.length} 个供应商、
+                  {modelsKnown ? `${models.length} 个模型` : '模型数量暂不可用'}（不含 OpenCode Go）。
+                </small>
+              ) : null}
             </div>
           )}
         </div>

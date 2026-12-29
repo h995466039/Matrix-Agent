@@ -1,19 +1,23 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Terminal as XTerminal, type IDisposable, type ITheme } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import { CircleStop, ClipboardPaste, Copy, Eraser, Minus, Plus, RotateCw } from 'lucide-react'
 import { studioErrorText } from '../apiCore'
 import { CfError, CfPill } from '../components/ui'
+import { studioCodeFont } from '../theme'
 import {
   agentSessionAction,
   getAgentSessionTerminal,
   type AgentSessionActionInput,
 } from './agentApi'
-import { isAgentActive, type AgentSession, type AgentTerminalSnapshot } from './agentModel'
-
-const TERMINAL_FONT_FAMILY =
-  "'IBM Plex Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace"
+import {
+  agentStateLabel,
+  isAgentActive,
+  isAgentTerminal,
+  type AgentSession,
+  type AgentTerminalSnapshot,
+} from './agentModel'
 
 const TERMINAL_THEMES: Record<'dark' | 'light', ITheme> = {
   dark: {
@@ -73,8 +77,50 @@ function readTheme(): ITheme {
     : TERMINAL_THEMES.dark
 }
 
+function clearTerminalSelection(term: XTerminal): void {
+  // xterm 5.5's DOM renderer keeps the last non-empty selection when
+  // clearSelection() is painted, then repaints it after a resize. A
+  // zero-length public selection reports no selected text and forces the
+  // renderer's cached selection model to a zero-sized rectangle.
+  term.select(0, 0, 0)
+}
+
+function resetTerminal(term: XTerminal): void {
+  term.reset()
+  clearTerminalSelection(term)
+}
+
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value))
+}
+
+const TERMINAL_FONT_PREF = 'matrix.studio.agentTerminal.fontSize'
+const TERMINAL_HISTORY_PREF = 'matrix.studio.agentTerminal.historyOpen'
+
+function readTerminalFontSize(): number {
+  if (typeof window === 'undefined') return 12
+  try {
+    return clamp(Number(window.localStorage.getItem(TERMINAL_FONT_PREF)) || 12, 10, 18)
+  } catch {
+    return 12
+  }
+}
+
+function readTerminalHistoryOpen(): boolean {
+  if (typeof window === 'undefined') return false
+  try {
+    return window.localStorage.getItem(TERMINAL_HISTORY_PREF) === '1'
+  } catch {
+    return false
+  }
+}
+
+function writeTerminalPref(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value)
+  } catch {
+    // Storage may be disabled; the preference still applies for this mount.
+  }
 }
 
 /** Backend `input` action caps each payload at 8 KiB UTF-8; split safely. */
@@ -121,12 +167,16 @@ export default function AgentTerminal({ session, onSessionHint }: Props) {
   const [backend, setBackend] = useState('pty')
   const [dims, setDims] = useState({ cols: 0, rows: 0 })
   const [cursor, setCursor] = useState(0)
-  const [fontSize, setFontSize] = useState(12)
+  const [fontSize, setFontSize] = useState(readTerminalFontSize)
+  const [historyOpen, setHistoryOpen] = useState(readTerminalHistoryOpen)
+  const [cleared, setCleared] = useState(false)
   const [hasSelection, setHasSelection] = useState(false)
   const [plainPreview, setPlainPreview] = useState('')
 
   const hostRef = useRef<HTMLDivElement | null>(null)
   const viewportRef = useRef<HTMLDivElement | null>(null)
+  const historyRef = useRef<HTMLDetailsElement | null>(null)
+  const focusHistoryRef = useRef(false)
   const termRef = useRef<XTerminal | null>(null)
   const fitRef = useRef<FitAddon | null>(null)
   const cursorRef = useRef(0)
@@ -143,6 +193,14 @@ export default function AgentTerminal({ session, onSessionHint }: Props) {
   sessionIdRef.current = sessionId
   onSessionHintRef.current = onSessionHint
   fontSizeRef.current = fontSize
+
+  useEffect(() => {
+    writeTerminalPref(TERMINAL_FONT_PREF, String(fontSize))
+  }, [fontSize])
+
+  useEffect(() => {
+    writeTerminalPref(TERMINAL_HISTORY_PREF, historyOpen ? '1' : '0')
+  }, [historyOpen])
 
   const enqueue = useCallback((task: () => Promise<void>): Promise<void> => {
     const run = queueRef.current.then(task, task)
@@ -181,6 +239,7 @@ export default function AgentTerminal({ session, onSessionHint }: Props) {
       setDims({ cols: snapshot.cols, rows: snapshot.rows })
     }
     if (snapshot.truncated) setTruncated(true)
+    if (snapshot.reset && !preserveScreen) setCleared(false)
     if (preserveScreen) {
       setNotice('终端进程已结束或服务端缓冲已释放；已保留当前屏幕上的最后输出，可复制或展开文本快照。')
     } else if (snapshot.reset) {
@@ -194,7 +253,7 @@ export default function AgentTerminal({ session, onSessionHint }: Props) {
     const term = termRef.current
     if (term) {
       if (snapshot.reset) {
-        term.reset()
+        resetTerminal(term)
         if (snapshot.output) term.write(snapshot.output)
       } else if (snapshot.output) {
         term.write(snapshot.output)
@@ -246,7 +305,8 @@ export default function AgentTerminal({ session, onSessionHint }: Props) {
     setTruncated(false)
     setDims({ cols: 0, rows: 0 })
     setPlainPreview('')
-    termRef.current?.reset()
+    setCleared(false)
+    if (termRef.current) resetTerminal(termRef.current)
     void refreshSnapshot()
   }, [sessionId, refreshSnapshot])
 
@@ -300,7 +360,7 @@ export default function AgentTerminal({ session, onSessionHint }: Props) {
       openRaf = 0
       if (disposed || term || !hasLayout()) return
       const next = new XTerminal({
-        fontFamily: TERMINAL_FONT_FAMILY,
+        fontFamily: studioCodeFont(),
         fontSize: fontSizeRef.current,
         lineHeight: 1.4,
         cursorBlink: false,
@@ -323,7 +383,7 @@ export default function AgentTerminal({ session, onSessionHint }: Props) {
       termRef.current = next
       fitRef.current = nextFit
       if (pendingResetRef.current) {
-        next.reset()
+        resetTerminal(next)
         pendingResetRef.current = false
       }
       if (pendingOutputRef.current) {
@@ -479,6 +539,7 @@ export default function AgentTerminal({ session, onSessionHint }: Props) {
       if (!current || !fit) return
       try {
         fit.fit()
+        current.refresh(0, Math.max(0, current.rows - 1))
       } catch {
         return
       }
@@ -508,12 +569,39 @@ export default function AgentTerminal({ session, onSessionHint }: Props) {
       if (timer !== undefined) window.clearTimeout(timer)
       window.cancelAnimationFrame(raf)
     }
-  }, [terminalReady, performAction])
+  }, [terminalReady, performAction, fontSize])
 
   const clearScreen = () => {
-    termRef.current?.clear()
-    termRef.current?.focus()
+    const term = termRef.current
+    if (term) clearTerminalSelection(term)
+    term?.clear()
+    if (term) term.refresh(0, Math.max(0, term.rows - 1))
+    setNotice(null)
+    setCleared(true)
+    term?.focus()
   }
+
+  const focusHistorySummary = useCallback(() => {
+    const history = historyRef.current
+    if (!history) return
+    history.scrollIntoView({ block: 'nearest' })
+    history.querySelector('summary')?.focus({ preventScroll: true })
+  }, [])
+
+  const showHistory = () => {
+    if (historyOpen) {
+      window.requestAnimationFrame(focusHistorySummary)
+      return
+    }
+    focusHistoryRef.current = true
+    setHistoryOpen(true)
+  }
+
+  useLayoutEffect(() => {
+    if (!historyOpen || !focusHistoryRef.current) return
+    focusHistoryRef.current = false
+    focusHistorySummary()
+  }, [focusHistorySummary, historyOpen])
 
   return (
     <div className="cf-terminal" aria-label="Agent 原始终端">
@@ -600,7 +688,11 @@ export default function AgentTerminal({ session, onSessionHint }: Props) {
 
       {!liveInput ? (
         <p className="cf-notice cf-notice--warn">
-          会话当前状态为 {session.state}，终端输入已禁用；历史输出仍可查看与复制。
+          {isAgentTerminal(session.state)
+            ? `进程已终止${
+                session.exitCode != null ? `（退出码 ${session.exitCode}）` : ''
+              }，终端输入已禁用；历史输出仍可查看与复制。`
+            : `会话正在${agentStateLabel(session.state)}，终端输入暂不可用；历史输出仍可查看与复制。`}
         </p>
       ) : null}
       {truncated ? (
@@ -609,6 +701,14 @@ export default function AgentTerminal({ session, onSessionHint }: Props) {
         </p>
       ) : null}
       {notice ? <p className="cf-notice">{notice}</p> : null}
+      {cleared ? (
+        <div className="cf-terminal-clear-note" role="status">
+          <span>已从当前输出位置清屏，仅影响本机显示；历史仍保留在下方。</span>
+          <button type="button" className="cf-link-btn" onClick={showHistory}>
+            查看历史
+          </button>
+        </div>
+      ) : null}
       <CfError message={error} />
 
       <div className="cf-terminal-viewport" ref={viewportRef}>
@@ -620,8 +720,15 @@ export default function AgentTerminal({ session, onSessionHint }: Props) {
         ) : null}
       </div>
 
-      <details className="cf-terminal-text">
-        <summary>文本快照（无障碍读取 / 复制最近输出）</summary>
+      <details
+        ref={historyRef}
+        className="cf-terminal-text"
+        open={historyOpen}
+        onToggle={(event) => setHistoryOpen(event.currentTarget.open)}
+      >
+        <summary>
+          {cleared ? '查看历史输出（清屏前及之后）' : '文本快照（无障碍读取 / 复制最近输出）'}
+        </summary>
         <pre>{plainPreview || '暂无终端输出'}</pre>
       </details>
     </div>

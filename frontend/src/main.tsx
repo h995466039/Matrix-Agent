@@ -5,6 +5,7 @@ import '@fontsource/ibm-plex-mono/400.css'
 import '@fontsource/ibm-plex-mono/500.css'
 import { PageErrorBoundary } from './components/PageErrorBoundary'
 import { initTheme } from './studio/theme'
+import StudioBootScreen from './studio/StudioBootScreen'
 
 // Resolve the persisted choice (including live system preference) before the
 // lazy React chunk renders, so the first frame already has the right theme.
@@ -52,7 +53,7 @@ function RootRouter() {
   }, [legacy])
 
   return (
-    <Suspense fallback={<div className="studio-boot" aria-busy="true" />}>
+    <Suspense fallback={legacy ? null : <StudioBootScreen />}>
       {legacy ? <LegacyRoot /> : <StudioRoot />}
     </Suspense>
   )

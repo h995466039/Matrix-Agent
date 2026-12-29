@@ -3,7 +3,6 @@ import {
   useId,
   useRef,
   useState,
-  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
 import {
@@ -68,6 +67,13 @@ interface PointerSession {
   moved: boolean
 }
 
+function onBackdrop(event: ReactPointerEvent<HTMLDialogElement>) {
+  if (event.target !== event.currentTarget || event.button !== 0) return false
+  const rect = event.currentTarget.getBoundingClientRect()
+  return event.clientX < rect.left || event.clientX > rect.right ||
+    event.clientY < rect.top || event.clientY > rect.bottom
+}
+
 export default function ImageViewerDialog({
   source,
   onClose,
@@ -79,6 +85,7 @@ export default function ImageViewerDialog({
   const stageRef = useRef<HTMLDivElement | null>(null)
   const overlayRef = useRef<HTMLDivElement | null>(null)
   const pointerRef = useRef<PointerSession | null>(null)
+  const backdropPointerRef = useRef<number | null>(null)
   const closingRef = useRef(false)
   const closeRequestRef = useRef<() => void>(() => {})
   const onCloseRef = useRef(onClose)
@@ -105,6 +112,7 @@ export default function ImageViewerDialog({
     height: number
   } | null>(null)
   const [busy, setBusy] = useState(false)
+  const [confirmClose, setConfirmClose] = useState(false)
   const [error, setError] = useState('')
 
   useEffect(() => {
@@ -114,6 +122,7 @@ export default function ImageViewerDialog({
     setMarks([])
     setDraftBox(null)
     setBusy(false)
+    setConfirmClose(false)
     setError('')
     pointerRef.current = null
     closingRef.current = false
@@ -127,7 +136,7 @@ export default function ImageViewerDialog({
   }, [image.url])
 
   // Modal lifecycle: use native showModal for focus trapping, restore focus
-  // after closing, and route Escape/cancel through the annotation commit path.
+  // after closing, and treat Escape as a request to close.
   useEffect(() => {
     const dialog = dialogRef.current
     if (!dialog) return
@@ -370,16 +379,13 @@ export default function ImageViewerDialog({
   const requestClose = () => {
     if (closingRef.current) return
     if (marks.length > 0) {
-      void commitAnnotations()
+      setConfirmClose(!confirmClose)
+      if (confirmClose) window.requestAnimationFrame(() => closeButtonRef.current?.focus())
       return
     }
     onCloseRef.current()
   }
   closeRequestRef.current = requestClose
-
-  const handleDialogClick = (event: ReactMouseEvent<HTMLDialogElement>) => {
-    if (event.target === event.currentTarget) requestClose()
-  }
 
   return (
     <dialog
@@ -387,7 +393,14 @@ export default function ImageViewerDialog({
       className={`conv-image-viewer${annotating ? ' is-annotating' : ''}`}
       aria-labelledby={titleId}
       aria-busy={busy}
-      onClick={handleDialogClick}
+      onPointerDown={(event) => {
+        backdropPointerRef.current = onBackdrop(event) ? event.pointerId : null
+      }}
+      onPointerUp={(event) => {
+        if (backdropPointerRef.current === event.pointerId && onBackdrop(event)) requestClose()
+        backdropPointerRef.current = null
+      }}
+      onPointerCancel={() => { backdropPointerRef.current = null }}
     >
       <header className="conv-viewer-head">
         <div className="conv-viewer-title-wrap">
@@ -422,7 +435,7 @@ export default function ImageViewerDialog({
               下载
             </button>
           ) : null}
-          {onAddToDraft && !annotating ? (
+          {onAddToDraft && !annotating && showImage ? (
             <button
               type="button"
               className="btn conv-viewer-annotate"
@@ -449,7 +462,7 @@ export default function ImageViewerDialog({
         </div>
       </header>
 
-      <div className="conv-viewer-main">
+      <div className="conv-viewer-main" inert={confirmClose}>
         <div className="conv-viewer-stage" ref={stageRef}>
           {showImage ? (
             <div
@@ -602,11 +615,11 @@ export default function ImageViewerDialog({
               </ol>
             ) : (
               <p className="conv-viewer-side-empty">
-                还没有标注。点击图片放置编号图钉，或按住拖动绘制方框。
+                在图片上添加标注后，可在这里填写说明。
               </p>
             )}
             <p className="conv-viewer-side-foot">
-              加入草稿会生成标注后的 PNG，并把填写的说明追加到输入框草稿。
+              加入草稿时会生成一张新的 PNG，并附上标注说明。
             </p>
           </aside>
         ) : null}
@@ -622,31 +635,31 @@ export default function ImageViewerDialog({
       <footer className="conv-viewer-foot">
         {annotating ? (
           <>
-            <span className="conv-viewer-hint">
-              点击图片放置编号图钉，拖动绘制方框。
-              {marks.length ? ` 已添加 ${marks.length} 个标注。` : ''}
+            <span className="conv-viewer-hint" role="status">
+              {confirmClose ? `${marks.length} 项标注尚未加入草稿。如何处理？` : '点击添加图钉，拖动绘制方框。'}
             </span>
             <div className="conv-viewer-actions">
-              <button
-                type="button"
-                className="btn"
-                disabled={!marks.length || busy}
-                onClick={undoLastMark}
-                title="撤销最后一个标注"
-              >
-                <RotateCcw size={13} aria-hidden="true" />
-                撤销
-              </button>
-              <button
-                type="button"
-                className="btn"
-                disabled={!marks.length || busy}
-                onClick={clearMarks}
-                title="清除全部标注"
-              >
-                <Trash2 size={13} aria-hidden="true" />
-                清除
-              </button>
+              {confirmClose ? (
+                <>
+                  <button type="button" className="btn" disabled={busy} autoFocus onClick={requestClose}>
+                    继续标注
+                  </button>
+                  <button type="button" className="btn conv-viewer-discard" disabled={busy} onClick={() => onCloseRef.current()}>
+                    丢弃标注
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button type="button" className="btn" disabled={!marks.length || busy} onClick={undoLastMark} title="撤销最后一个标注">
+                    <RotateCcw size={13} aria-hidden="true" />
+                    撤销
+                  </button>
+                  <button type="button" className="btn" disabled={!marks.length || busy} onClick={clearMarks} title="清除全部标注">
+                    <Trash2 size={13} aria-hidden="true" />
+                    清除
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 className="btn primary conv-viewer-commit"
@@ -667,8 +680,8 @@ export default function ImageViewerDialog({
         ) : (
           <>
             <span className="conv-viewer-hint">
-              {natural ? `${natural.width} × ${natural.height} · 原图` : ''}
-              {onAddToDraft ? ' · 点击“标注”可添加图钉、方框和说明后加入草稿' : ''}
+              {showImage && natural ? `${natural.width} × ${natural.height} · 原图` : ''}
+              {canAnnotate ? ' · 点击“标注”添加图钉、方框和说明' : ''}
             </span>
             <span className="conv-viewer-esc" aria-hidden="true">
               Esc 关闭

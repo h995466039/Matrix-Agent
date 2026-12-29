@@ -10,6 +10,7 @@ import {
   AlertTriangle,
   BookOpen,
   Braces,
+  ChevronDown,
   Download,
   FlaskConical,
   Loader2,
@@ -135,6 +136,19 @@ interface UninstallResult {
 
 type StatusFilter = 'all' | 'installed' | 'uninstalled' | 'enabled' | 'disabled'
 
+type PluginActionKind = 'install' | 'toggle' | 'uninstall'
+
+interface PluginActionFailure {
+  kind: PluginActionKind
+  message: string
+  targetEnabled?: boolean
+}
+
+interface PendingFocus {
+  pluginKey?: string
+  selector: string
+}
+
 const CATALOG_API = {
   list: () => request<PluginsCatalogResponse>('/studio/plugins/catalog'),
   install: (pluginKey: string) =>
@@ -211,6 +225,18 @@ function pluralResources(parts: { skills: number; mcp: number }): string {
   return chunks.join('、')
 }
 
+function PluginFailureDetails({ message }: { message: string }) {
+  return (
+    <details className="plg-failure-details">
+      <summary>
+        技术详情
+        <ChevronDown size={13} aria-hidden="true" />
+      </summary>
+      <code>{message}</code>
+    </details>
+  )
+}
+
 /* -------------------------------------------------------------------------- */
 /* Component                                                                  */
 /* -------------------------------------------------------------------------- */
@@ -219,18 +245,27 @@ export default function PluginsMarketplace() {
   const actions = useStudioActions()
   const [catalog, setCatalog] = useState<PluginsCatalogResponse | null>(null)
   const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState('all')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [busy, setBusy] = useState('')
   const [confirmKey, setConfirmKey] = useState<string | null>(null)
+  const [actionFailures, setActionFailures] = useState<Record<string, PluginActionFailure>>({})
   const loadSeq = useRef(0)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const cardRefs = useRef(new Map<string, HTMLElement>())
+  const pendingFocus = useRef<PendingFocus | null>(null)
 
   const loadCatalog = useCallback(
-    async (quiet = false) => {
+    async (
+      quiet = false,
+      focus: { success?: string; failure?: string } = {},
+    ) => {
       const seq = ++loadSeq.current
       if (!quiet) setLoading(true)
+      else setRefreshing(true)
       try {
         const data = await CATALOG_API.list()
         if (seq !== loadSeq.current) return
@@ -243,31 +278,48 @@ export default function PluginsMarketplace() {
           execution: data.execution,
         })
         setError('')
+        if (focus.success) pendingFocus.current = { selector: focus.success }
       } catch (caught) {
         if (seq !== loadSeq.current) return
         const message = errorText(caught)
         setError(message)
-        if (!quiet) actions.showToast('加载插件目录失败', message, 'error')
+        if (focus.failure) pendingFocus.current = { selector: focus.failure }
+        actions.dismissToast()
       } finally {
-        if (seq === loadSeq.current && !quiet) setLoading(false)
+        if (seq === loadSeq.current) {
+          if (!quiet) setLoading(false)
+          else setRefreshing(false)
+        }
       }
     },
     [actions],
   )
 
   useEffect(() => {
-    void loadCatalog()
+    void loadCatalog(false, { failure: '.plg-state--error .btn' })
     return () => {
       loadSeq.current += 1
     }
   }, [loadCatalog])
+
+  useEffect(() => {
+    if (busy) return
+    const pending = pendingFocus.current
+    if (!pending) return
+    const scope = pending.pluginKey
+      ? cardRefs.current.get(pending.pluginKey) ?? null
+      : rootRef.current
+    const target = scope?.querySelector<HTMLElement>(pending.selector)
+    if (!target || target.hasAttribute('disabled')) return
+    pendingFocus.current = null
+    target.focus()
+  }, [actionFailures, busy, catalog, confirmKey, error, loading, refreshing])
 
   const items = useMemo(() => catalog?.items ?? [], [catalog])
   const categories = useMemo<PluginCategory[]>(
     () => (catalog?.categories?.length ? catalog.categories : [{ id: 'all', label: '全部' }]),
     [catalog],
   )
-  const executionNote = catalog?.execution ?? '只安装声明式资源，不执行任意代码'
 
   const filteredItems = useMemo(() => {
     const term = query.trim().toLowerCase()
@@ -329,10 +381,48 @@ export default function PluginsMarketplace() {
     return `正在卸载「${item?.name ?? key}」…`
   }, [busy, items])
 
+  const clearActionFailure = (pluginKey: string) => {
+    setActionFailures((current) => {
+      if (!(pluginKey in current)) return current
+      const next = { ...current }
+      delete next[pluginKey]
+      return next
+    })
+  }
+
+  const cancelUninstall = (pluginKey: string) => {
+    setConfirmKey(null)
+    setActionFailures((current) => {
+      if (current[pluginKey]?.kind !== 'uninstall') return current
+      const next = { ...current }
+      delete next[pluginKey]
+      return next
+    })
+    pendingFocus.current = {
+      pluginKey,
+      selector: '[data-plugin-action="uninstall"]',
+    }
+  }
+
+  const retryFailure = (item: PluginCatalogItem) => {
+    const failure = actionFailures[item.pluginKey]
+    if (!failure || busy) return
+    if (failure.kind === 'install') {
+      void handleInstall(item)
+      return
+    }
+    if (failure.kind === 'toggle' && typeof failure.targetEnabled === 'boolean') {
+      void handleToggle(item, failure.targetEnabled)
+      return
+    }
+    if (failure.kind === 'uninstall') void handleUninstall(item)
+  }
+
   /* ------------------------------- actions -------------------------------- */
 
   async function handleInstall(item: PluginCatalogItem) {
     if (busy) return
+    clearActionFailure(item.pluginKey)
     setBusy(`install:${item.pluginKey}`)
     setConfirmKey(null)
     try {
@@ -347,9 +437,23 @@ export default function PluginsMarketplace() {
         `${item.name} · 已创建 ${summary || '随包资源'}`,
         'ok',
       )
+      pendingFocus.current = {
+        pluginKey: item.pluginKey,
+        selector: '[role="switch"]',
+      }
+      clearActionFailure(item.pluginKey)
       await loadCatalog(true)
     } catch (caught) {
-      actions.showToast('安装失败', errorText(caught), 'error')
+      const message = errorText(caught)
+      setActionFailures((current) => ({
+        ...current,
+        [item.pluginKey]: { kind: 'install', message },
+      }))
+      actions.dismissToast()
+      pendingFocus.current = {
+        pluginKey: item.pluginKey,
+        selector: '[data-plugin-action="install"]',
+      }
       await loadCatalog(true)
     } finally {
       setBusy('')
@@ -359,6 +463,7 @@ export default function PluginsMarketplace() {
   async function handleToggle(item: PluginCatalogItem, next: boolean) {
     const state = item.installedState
     if (!state || busy) return
+    clearActionFailure(item.pluginKey)
     setBusy(`toggle:${state.id}`)
     try {
       const result = await CATALOG_API.setEnabled(state.id, state.revision, next)
@@ -371,9 +476,23 @@ export default function PluginsMarketplace() {
           ? `${liveSkills} 个随包技能与归属的 MCP 预设已同步停用`
           : `${liveSkills} 个随包技能已同步停用`
       actions.showToast(next ? '插件已启用' : '插件已停用', `${item.name} · ${detail}`, 'ok')
+      pendingFocus.current = {
+        pluginKey: item.pluginKey,
+        selector: '[role="switch"]',
+      }
+      clearActionFailure(item.pluginKey)
       await loadCatalog(true)
     } catch (caught) {
-      actions.showToast('操作失败', errorText(caught), 'error')
+      const message = errorText(caught)
+      setActionFailures((current) => ({
+        ...current,
+        [item.pluginKey]: { kind: 'toggle', message, targetEnabled: next },
+      }))
+      actions.dismissToast()
+      pendingFocus.current = {
+        pluginKey: item.pluginKey,
+        selector: '[role="switch"]',
+      }
       await loadCatalog(true)
     } finally {
       setBusy('')
@@ -383,9 +502,15 @@ export default function PluginsMarketplace() {
   async function handleUninstall(item: PluginCatalogItem) {
     const state = item.installedState
     if (!state || busy) return
+    clearActionFailure(item.pluginKey)
     setBusy(`uninstall:${state.id}`)
     try {
       const result = await CATALOG_API.uninstall(state.id, state.revision)
+      const visibleIndex = filteredItems.findIndex((entry) => entry.pluginKey === item.pluginKey)
+      const neighborKey =
+        filteredItems[visibleIndex + 1]?.pluginKey ?? filteredItems[visibleIndex - 1]?.pluginKey
+      const willRemainVisible =
+        statusFilter === 'all' || statusFilter === 'uninstalled'
       setConfirmKey(null)
       const removedText = pluralResources({
         skills: result.removedResources.filter((res) => res.type === 'skill').length,
@@ -399,9 +524,32 @@ export default function PluginsMarketplace() {
             ? `已移除 ${removedText}`
             : '未发现可移除的随包资源'
       actions.showToast('插件已卸载', `${item.name} · ${detail}`, preservedCount > 0 ? 'warn' : 'ok')
+      clearActionFailure(item.pluginKey)
+      pendingFocus.current = willRemainVisible
+        ? {
+            pluginKey: item.pluginKey,
+            selector: '[data-plugin-action="install"]',
+          }
+        : neighborKey
+          ? {
+              pluginKey: neighborKey,
+              selector: '.plg-card-foot button:not(:disabled), .plg-card-foot [role="switch"]:not(:disabled)',
+            }
+          : {
+              selector: '.plg-search input',
+            }
       await loadCatalog(true)
     } catch (caught) {
-      actions.showToast('卸载失败', errorText(caught), 'error')
+      const message = errorText(caught)
+      setActionFailures((current) => ({
+        ...current,
+        [item.pluginKey]: { kind: 'uninstall', message },
+      }))
+      actions.dismissToast()
+      pendingFocus.current = {
+        pluginKey: item.pluginKey,
+        selector: '[data-plugin-action="confirm-uninstall"]',
+      }
       await loadCatalog(true)
     } finally {
       setBusy('')
@@ -414,16 +562,36 @@ export default function PluginsMarketplace() {
     const state = item.installedState
     const installed = Boolean(item.installed && state)
     const confirming = confirmKey === item.pluginKey
+    const failure = actionFailures[item.pluginKey] ?? null
+    const inlineFailure = failure && failure.kind !== 'uninstall' ? failure : null
     const statusText = !installed ? '未安装' : state?.enabled ? '已安装 · 已启用' : '已安装 · 已停用'
     const statusTone: PillTone = !installed ? 'muted' : state?.enabled ? 'ok' : 'muted'
     const installBusy = busy === `install:${item.pluginKey}`
     const toggleBusy = state ? busy === `toggle:${state.id}` : false
     const uninstallBusy = state ? busy === `uninstall:${state.id}` : false
     const titleId = `plg-title-${item.pluginKey}`
+    const displayedVersion = installed && state ? state.installedVersion : item.version
+    const capabilitySummary = `${item.capabilities.skills.length} 个技能 · ${item.capabilities.mcpPresets.length} 个 MCP 预设`
+    const toggleFailureTitle = failure?.targetEnabled
+      ? `启用失败，当前${state?.enabled ? '已启用' : '仍已停用'}`
+      : `停用失败，当前${state?.enabled ? '仍已启用' : '已停用'}`
+    const inlineFailureHint = inlineFailure
+      ? inlineFailure.kind === 'install'
+        ? installed
+          ? '目录已更新为已安装，可刷新确认当前状态。'
+          : '插件尚未安装，可直接再次尝试。'
+        : state?.enabled
+          ? '当前仍保持启用，可直接重试停用。'
+          : '当前仍保持停用，可直接重试启用。'
+      : ''
 
     return (
       <article
         key={item.pluginKey}
+        ref={(node) => {
+          if (node) cardRefs.current.set(item.pluginKey, node)
+          else cardRefs.current.delete(item.pluginKey)
+        }}
         className="plg-card"
         data-plugin={item.pluginKey}
         data-installed={installed ? 'true' : 'false'}
@@ -436,11 +604,13 @@ export default function PluginsMarketplace() {
           </span>
           <div className="plg-title">
             <h3 id={titleId}>{item.name}</h3>
-            <small>
-              v{item.version} · {item.author} · {item.categoryLabel}
-            </small>
+            <div className="plg-title-meta">
+              <Pill tone={statusTone}>{statusText}</Pill>
+              <small>
+                v{displayedVersion} · {item.author}
+              </small>
+            </div>
           </div>
-          <Pill tone={statusTone}>{statusText}</Pill>
         </header>
 
         <div className="plg-tags">
@@ -454,64 +624,86 @@ export default function PluginsMarketplace() {
 
         <p className="plg-desc">{item.description}</p>
 
-        <div className="plg-caps-wrap">
-          <h4>
-            <Sparkles size={13} aria-hidden="true" />
-            随包技能 · {item.capabilities.skills.length}
-          </h4>
-          <ul className="plg-caps" aria-label={`${item.name} 随包技能`}>
-            {item.capabilities.skills.map((skill) => {
-              const resource = installed ? findResource(item, 'skill', skill.key) : null
-              const meta = resource ? resourceStatusMeta('skill', resource.status) : null
-              return (
-                <li className="plg-cap" key={skill.key}>
-                  <span className="plg-cap-icon" data-kind="skill" aria-hidden="true">
-                    <Sparkles size={13} />
-                  </span>
-                  <div className="plg-cap-main">
-                    <div className="plg-cap-title">
-                      <b>{resource?.name || skill.name}</b>
-                      <code>/{skill.key}</code>
-                      {meta ? <Pill tone={meta.tone}>{meta.label}</Pill> : null}
-                    </div>
-                    <small>{skill.description}</small>
-                  </div>
-                </li>
-              )
-            })}
-          </ul>
+        {installed && state?.updateAvailable ? (
+          <p className="plg-update-note">
+            <RefreshCw size={13} aria-hidden="true" />
+            <span>
+              当前 v{state.installedVersion}，清单提供 v{state.latestVersion}；当前版本不提供原地更新，卸载后重新安装会保留自建或已修改资源。
+            </span>
+          </p>
+        ) : null}
 
-          {item.capabilities.mcpPresets.length > 0 ? (
-            <>
-              <h4>
-                <Plug size={13} aria-hidden="true" />
-                MCP 预设 · {item.capabilities.mcpPresets.length}
-              </h4>
-              <ul className="plg-caps" aria-label={`${item.name} MCP 预设`}>
-                {item.capabilities.mcpPresets.map((preset) => {
-                  const resource = installed ? findResource(item, 'mcp_server', preset.key) : null
-                  const meta = resource ? resourceStatusMeta('mcp_server', resource.status) : null
-                  return (
-                    <li className="plg-cap" key={preset.key}>
-                      <span className="plg-cap-icon" data-kind="mcp" aria-hidden="true">
-                        <Plug size={13} />
-                      </span>
-                      <div className="plg-cap-main">
-                        <div className="plg-cap-title">
-                          <b>{preset.name}</b>
-                          <span className="plg-cap-badge">HTTP · 默认停用</span>
-                          {meta ? <Pill tone={meta.tone}>{meta.label}</Pill> : null}
-                        </div>
-                        <small>{preset.description}</small>
-                        <code className="plg-cap-url">{preset.url}</code>
+        <details className="plg-caps-wrap">
+          <summary className="plg-caps-summary">
+            <span className="plg-caps-counts">
+              <Sparkles size={13} aria-hidden="true" />
+              {capabilitySummary}
+            </span>
+            <span className="plg-caps-toggle">
+              <span className="plg-when-closed">展开查看</span>
+              <span className="plg-when-open">收起</span>
+              <ChevronDown size={14} aria-hidden="true" />
+            </span>
+          </summary>
+          <div className="plg-caps-body">
+            <h4>
+              <Sparkles size={13} aria-hidden="true" />
+              随包技能 · {item.capabilities.skills.length}
+            </h4>
+            <ul className="plg-caps" aria-label={`${item.name} 随包技能`}>
+              {item.capabilities.skills.map((skill) => {
+                const resource = installed ? findResource(item, 'skill', skill.key) : null
+                const meta = resource ? resourceStatusMeta('skill', resource.status) : null
+                return (
+                  <li className="plg-cap" key={skill.key}>
+                    <span className="plg-cap-icon" data-kind="skill" aria-hidden="true">
+                      <Sparkles size={13} />
+                    </span>
+                    <div className="plg-cap-main">
+                      <div className="plg-cap-title">
+                        <b>{resource?.name || skill.name}</b>
+                        <code>/{skill.key}</code>
+                        {meta ? <Pill tone={meta.tone}>{meta.label}</Pill> : null}
                       </div>
-                    </li>
-                  )
-                })}
-              </ul>
-            </>
-          ) : null}
-        </div>
+                      <small>{skill.description}</small>
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
+
+            {item.capabilities.mcpPresets.length > 0 ? (
+              <>
+                <h4>
+                  <Plug size={13} aria-hidden="true" />
+                  MCP 预设 · {item.capabilities.mcpPresets.length}
+                </h4>
+                <ul className="plg-caps" aria-label={`${item.name} MCP 预设`}>
+                  {item.capabilities.mcpPresets.map((preset) => {
+                    const resource = installed ? findResource(item, 'mcp_server', preset.key) : null
+                    const meta = resource ? resourceStatusMeta('mcp_server', resource.status) : null
+                    return (
+                      <li className="plg-cap" key={preset.key}>
+                        <span className="plg-cap-icon" data-kind="mcp" aria-hidden="true">
+                          <Plug size={13} />
+                        </span>
+                        <div className="plg-cap-main">
+                          <div className="plg-cap-title">
+                            <b>{preset.name}</b>
+                            <span className="plg-cap-badge">HTTP · 默认停用</span>
+                            {meta ? <Pill tone={meta.tone}>{meta.label}</Pill> : null}
+                          </div>
+                          <small>{preset.description}</small>
+                          <code className="plg-cap-url">{preset.url}</code>
+                        </div>
+                      </li>
+                    )
+                  })}
+                </ul>
+              </>
+            ) : null}
+          </div>
+        </details>
 
         <div className="plg-perms">
           <Lock size={12} aria-hidden="true" />
@@ -521,31 +713,34 @@ export default function PluginsMarketplace() {
         </div>
 
         {installed && state ? (
-          <div className="plg-installed-meta">
-            安装于 {formatDateTime(state.installedAt)} · 修订 {state.revision} ·{' '}
-            <code>{state.id}</code>
-          </div>
+          <details className="plg-installed-meta">
+            <summary>
+              安装于 {formatDateTime(state.installedAt)}
+              <ChevronDown size={13} aria-hidden="true" />
+            </summary>
+            <div className="plg-installed-diagnostic">
+              修订 {state.revision} · 安装记录 <code>{state.id}</code>
+            </div>
+          </details>
         ) : null}
 
         <footer className="plg-card-foot">
           {!installed || !state ? (
-            <>
-              <small className="plg-foot-note">仅写入本地数据库，不下载远程包</small>
-              <button
-                type="button"
-                className="btn primary plg-btn"
-                onClick={() => void handleInstall(item)}
-                disabled={Boolean(busy)}
-                aria-label={`安装插件 ${item.name}`}
-              >
-                {installBusy ? (
-                  <Loader2 className="page-spin" size={14} aria-hidden="true" />
-                ) : (
-                  <Download size={14} aria-hidden="true" />
-                )}
-                {installBusy ? '安装中…' : '安装插件'}
-              </button>
-            </>
+            <button
+              type="button"
+              className="btn primary plg-btn"
+              data-plugin-action="install"
+              onClick={() => void handleInstall(item)}
+              disabled={Boolean(busy)}
+              aria-label={`安装插件 ${item.name}`}
+            >
+              {installBusy ? (
+                <Loader2 className="page-spin" size={14} aria-hidden="true" />
+              ) : (
+                <Download size={14} aria-hidden="true" />
+              )}
+              {installBusy ? '安装中…' : '安装插件'}
+            </button>
           ) : (
             <>
               <div className="plg-toggle">
@@ -566,16 +761,21 @@ export default function PluginsMarketplace() {
                 ) : null}
               </div>
               <div className="plg-card-actions">
-                {state.updateAvailable ? (
-                  <Pill tone="info">可更新 {state.latestVersion}</Pill>
-                ) : null}
                 <button
                   type="button"
                   className="btn plg-uninstall"
-                  onClick={() => setConfirmKey(item.pluginKey)}
+                  data-plugin-action="uninstall"
+                  onClick={() => {
+                    pendingFocus.current = {
+                      pluginKey: item.pluginKey,
+                      selector: '[data-plugin-action="cancel-uninstall"]',
+                    }
+                    setConfirmKey(item.pluginKey)
+                  }}
                   disabled={Boolean(busy) || confirming}
                   aria-label={`卸载插件 ${item.name}`}
                   aria-expanded={confirming}
+                  aria-controls={`plg-confirm-${item.pluginKey}`}
                 >
                   <Trash2 size={14} aria-hidden="true" />
                   卸载
@@ -585,8 +785,50 @@ export default function PluginsMarketplace() {
           )}
         </footer>
 
+        {inlineFailure ? (
+          <div className="plg-inline-error" role="alert" data-plugin-failure={inlineFailure.kind}>
+            <AlertTriangle size={14} aria-hidden="true" />
+            <div>
+              <b>
+                {inlineFailure.kind === 'install'
+                  ? installed
+                    ? '安装响应异常，目录已更新为已安装'
+                    : '安装失败，插件仍未安装'
+                  : toggleFailureTitle}
+              </b>
+              <span className="plg-failure-next">{inlineFailureHint}</span>
+              <PluginFailureDetails message={inlineFailure.message} />
+            </div>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => retryFailure(item)}
+              disabled={Boolean(busy)}
+              aria-label={`${inlineFailure.kind === 'install' ? '重试安装' : inlineFailure.targetEnabled ? '重试启用' : '重试停用'}插件 ${item.name}`}
+            >
+              <RefreshCw size={13} aria-hidden="true" />
+              {inlineFailure.kind === 'install'
+                ? '重试安装'
+                : inlineFailure.targetEnabled
+                  ? '重试启用'
+                  : '重试停用'}
+            </button>
+          </div>
+        ) : null}
+
         {confirming && installed && state ? (
-          <div className="plg-confirm" role="group" aria-label={`确认卸载 ${item.name}`}>
+          <div
+            id={`plg-confirm-${item.pluginKey}`}
+            className="plg-confirm"
+            role="group"
+            aria-label={`确认卸载 ${item.name}`}
+            onKeyDown={(event) => {
+              if (event.key !== 'Escape') return
+              event.preventDefault()
+              event.stopPropagation()
+              cancelUninstall(item.pluginKey)
+            }}
+          >
             <p>
               <AlertTriangle size={14} aria-hidden="true" />
               <span>
@@ -597,7 +839,8 @@ export default function PluginsMarketplace() {
               <button
                 type="button"
                 className="btn"
-                onClick={() => setConfirmKey(null)}
+                data-plugin-action="cancel-uninstall"
+                onClick={() => cancelUninstall(item.pluginKey)}
                 disabled={Boolean(busy)}
               >
                 取消
@@ -607,16 +850,35 @@ export default function PluginsMarketplace() {
                 className="btn plg-danger"
                 onClick={() => void handleUninstall(item)}
                 disabled={Boolean(busy)}
-                aria-label={`确认卸载插件 ${item.name}`}
+                data-plugin-action="confirm-uninstall"
+                aria-label={
+                  failure?.kind === 'uninstall'
+                    ? `重试卸载插件 ${item.name}`
+                    : `确认卸载插件 ${item.name}`
+                }
               >
                 {uninstallBusy ? (
                   <Loader2 className="page-spin" size={14} aria-hidden="true" />
                 ) : (
                   <Trash2 size={14} aria-hidden="true" />
                 )}
-                {uninstallBusy ? '卸载中…' : '确认卸载'}
+                {uninstallBusy
+                  ? '卸载中…'
+                  : failure?.kind === 'uninstall'
+                    ? '重试卸载'
+                    : '确认卸载'}
               </button>
             </div>
+            {failure?.kind === 'uninstall' ? (
+              <div className="plg-confirm-error" role="alert">
+                <AlertTriangle size={14} aria-hidden="true" />
+                <div>
+                  <b>卸载失败，插件与资源仍保留</b>
+                  <span className="plg-failure-next">确认区已保留，可直接重试卸载。</span>
+                  <PluginFailureDetails message={failure.message} />
+                </div>
+              </div>
+            ) : null}
           </div>
         ) : null}
       </article>
@@ -635,13 +897,25 @@ export default function PluginsMarketplace() {
     }
     if (!catalog) {
       return (
-        <div className="plg-state" role="alert">
+        <div className="plg-state plg-state--error" role="alert">
           <AlertTriangle size={22} aria-hidden="true" />
           <b>无法加载插件目录</b>
-          <span>{error || '请确认后端已注册插件市场路由并重试。'}</span>
-          <button type="button" className="btn" onClick={() => void loadCatalog()}>
+          <span>未能读取内置插件清单。请确认本地服务可用后重试。</span>
+          <PluginFailureDetails
+            message={error || '请确认后端已注册插件市场路由并重试。'}
+          />
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              void loadCatalog(false, {
+                success: '.plg-refresh',
+                failure: '.plg-state--error .btn',
+              })
+            }}
+          >
             <RefreshCw size={14} aria-hidden="true" />
-            重试
+            重试加载
           </button>
         </div>
       )
@@ -683,12 +957,21 @@ export default function PluginsMarketplace() {
           <button
             type="button"
             className="icon plg-refresh"
-            aria-label="刷新插件目录"
+            aria-label={refreshing ? '正在刷新插件目录' : '刷新插件目录'}
             title="刷新插件目录"
-            onClick={() => void loadCatalog(true)}
-            disabled={loading || Boolean(busy)}
+            onClick={() =>
+              void loadCatalog(true, {
+                success: '.plg-refresh',
+                failure: '.plg-error .btn',
+              })
+            }
+            disabled={loading || refreshing || Boolean(busy)}
           >
-            <RefreshCw size={15} className={loading ? 'page-spin' : undefined} aria-hidden="true" />
+            <RefreshCw
+              size={15}
+              className={loading || refreshing ? 'page-spin' : undefined}
+              aria-hidden="true"
+            />
           </button>
         </div>
 
@@ -719,23 +1002,35 @@ export default function PluginsMarketplace() {
         <p className="plg-notice" role="note">
           <ShieldCheck size={15} aria-hidden="true" />
           <span>
-            本地声明式市场：插件清单内置且只读，接口不接受自定义代码、脚本或外部清单地址，安装与启停都不会执行远程代码或自动连接外部服务。
-            启用插件会同步启用随包技能；MCP 预设始终以停用状态安装，需到「MCP 服务器」补全地址与凭据后再手动启用。
+            本地声明式市场：仅支持内置清单，不接受自定义代码；MCP 预设始终以停用状态安装，需到「MCP 服务器」补全后手动启用。
           </span>
         </p>
 
         {error ? (
           <div className="plg-error" role="alert">
             <AlertTriangle size={15} aria-hidden="true" />
-            <span>刷新插件目录失败：{error}</span>
+            <div className="plg-error-copy">
+              <b>刷新插件目录失败，已保留当前目录</b>
+              <span>仍可继续浏览已加载的插件，稍后可再次刷新。</span>
+              <PluginFailureDetails message={error} />
+            </div>
             <button
               type="button"
               className="btn"
-              onClick={() => void loadCatalog(true)}
-              disabled={loading || Boolean(busy)}
+              onClick={() => {
+                void loadCatalog(true, {
+                  success: '.plg-refresh',
+                  failure: '.plg-error .btn',
+                })
+              }}
+              disabled={loading || refreshing || Boolean(busy)}
             >
-              <RefreshCw size={13} aria-hidden="true" />
-              重试
+              {refreshing ? (
+                <Loader2 className="page-spin" size={13} aria-hidden="true" />
+              ) : (
+                <RefreshCw size={13} aria-hidden="true" />
+              )}
+              {refreshing ? '刷新中…' : '重试刷新'}
             </button>
           </div>
         ) : null}
@@ -745,7 +1040,12 @@ export default function PluginsMarketplace() {
             显示 <b>{filteredItems.length}</b> / {items.length} 个插件
             {hasActiveFilters ? '（已筛选）' : ''}
           </span>
-          <small>{executionNote}</small>
+          {busyLabel ? (
+            <small className="plg-busy" role="status" aria-live="polite">
+              <Loader2 className="page-spin" size={13} aria-hidden="true" />
+              {busyLabel}
+            </small>
+          ) : null}
         </div>
 
         {items.length === 0 ? (
@@ -753,7 +1053,16 @@ export default function PluginsMarketplace() {
             <Store size={22} aria-hidden="true" />
             <b>本地插件目录为空</b>
             <span>当前后端没有提供内置插件，请稍后重试。</span>
-            <button type="button" className="btn" onClick={() => void loadCatalog()}>
+            <button
+              type="button"
+              className="btn"
+              onClick={() =>
+                void loadCatalog(false, {
+                  success: '.plg-refresh',
+                  failure: '.plg-state--error .btn',
+                })
+              }
+            >
               <RefreshCw size={14} aria-hidden="true" />
               重新加载
             </button>
@@ -778,7 +1087,7 @@ export default function PluginsMarketplace() {
   }
 
   return (
-    <div className="plg-root">
+    <div className="plg-root" ref={rootRef}>
       <div className="plg-content" aria-busy={loading && !catalog ? true : undefined}>
         <header className="plg-head">
           <div className="plg-head-main">
@@ -786,8 +1095,22 @@ export default function PluginsMarketplace() {
               <Store size={24} />
             </span>
             <div className="plg-head-copy">
-              <h2>插件市场</h2>
-              <p>把常用技能组合与停用的 MCP 预设打包安装到本地工作区，随时启停或安全卸载。</p>
+              <div className="plg-head-title">
+                <h2>内置插件</h2>
+                <details className="plg-scope">
+                  <summary>
+                    安装范围与规则
+                    <ChevronDown size={13} aria-hidden="true" />
+                  </summary>
+                  <p>
+                    本地声明式市场：插件清单内置且只读，接口不接受自定义代码、脚本或外部清单地址。启用插件会同步启用随包技能；MCP
+                    预设始终以停用状态安装，需到「MCP 服务器」补全地址与凭据后再手动启用。卸载会移除未修改的随包资源，保留自建或已修改资源。
+                  </p>
+                </details>
+              </div>
+              <p className="plg-head-summary">
+                将常用技能与停用 MCP 预设打包安装到当前工作区，随时启停或安全卸载。
+              </p>
             </div>
           </div>
           <div className="plg-stats" role="group" aria-label="插件统计">
@@ -805,18 +1128,6 @@ export default function PluginsMarketplace() {
           </div>
         </header>
         {renderBody()}
-      </div>
-      <div className="plg-footer">
-        <small role="status">
-          {busyLabel ? (
-            <>
-              <Loader2 className="page-spin" size={13} aria-hidden="true" />
-              {busyLabel}
-            </>
-          ) : (
-            `本地声明式目录 · 共 ${catalog?.total ?? 0} 个插件 · 已安装 ${installedCount} 个 · 不下载或执行远程代码`
-          )}
-        </small>
       </div>
     </div>
   )

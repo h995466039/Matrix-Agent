@@ -141,13 +141,11 @@ try {
     const restoredTarget = {
       aria: await page.locator('.conv-recipient').first().getAttribute('aria-label'),
       badgeSource: await page.locator('.conv-recipient .conv-source-badge').getAttribute('data-source'),
-      bannerSource: await page.locator('.conv-source-banner').first().getAttribute('data-source'),
-      bannerText: (await page.locator('.conv-source-banner').first().innerText()).trim(),
       modeText: (await page.locator('.conv-mode').first().innerText()).trim(),
       projectLabel: (await page.locator('.conv-repo-pick').innerText()).trim(),
     }
     assert.equal(restoredTarget.badgeSource, 'real')
-    assert.equal(restoredTarget.bannerSource, 'real')
+    assert.equal(await page.locator('.conv-source-banner').count(), 0)
     assert.ok(restoredTarget.projectLabel.includes(projectACode))
     assert.ok(!restoredTarget.projectLabel.includes(projectBCode))
 
@@ -170,11 +168,12 @@ try {
     await page.locator('#bottom').waitFor({ state: 'visible' })
     const composerBeforeSend = {
       aria: await page.locator('.conv-recipient').first().getAttribute('aria-label'),
-      banner: (await page.locator('.conv-source-banner').first().innerText()).trim(),
+      badgeSource: await page.locator('.conv-recipient .conv-source-badge').first().getAttribute('data-source'),
       mode: (await page.locator('.conv-mode').first().innerText()).trim(),
       project: (await page.locator('.conv-repo-pick').innerText()).trim(),
     }
     assert.ok(composerBeforeSend.aria.includes('Pi'))
+    assert.equal(composerBeforeSend.badgeSource, 'real')
     assert.match(composerBeforeSend.mode, /只读调查/)
     assert.ok(composerBeforeSend.project.includes(projectACode) && !composerBeforeSend.project.includes(projectBCode))
 

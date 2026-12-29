@@ -23,6 +23,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import type { StudioPage } from '../../types'
+import { macShortcuts } from '../../shortcuts'
 import { useSettingsDirtyState } from './settingsGuard'
 import {
   countSettingsMatches,
@@ -30,6 +31,7 @@ import {
   formatSettingsSearchStatus,
   isSettingsSearchShortcut,
   normalizeSettingsQuery,
+  settingsSearchHitDetail,
 } from './settingsUx'
 import './settings-ux.css'
 
@@ -44,6 +46,11 @@ export interface SettingsNavItem {
 export interface SettingsNavGroup {
   heading: string
   items: SettingsNavItem[]
+}
+
+export interface SettingsNavSelectionTarget {
+  query?: string
+  detail?: string
 }
 
 /** Mirrors the prototype's settingGroups order and search keywords. */
@@ -211,7 +218,7 @@ export function SettingsNav({
   ariaLabel = '设置分类',
 }: {
   activeKey: string
-  onSelect: (item: SettingsNavItem) => void
+  onSelect: (item: SettingsNavItem, target?: SettingsNavSelectionTarget) => void
   collapsed: boolean
   onCollapsedChange: (next: boolean) => void
   onBack: () => void
@@ -222,6 +229,7 @@ export function SettingsNav({
   const inputRef = useRef<HTMLInputElement>(null)
   const navRef = useRef<HTMLElement>(null)
   const pendingFocusRef = useRef(false)
+  const restoreCollapsedRef = useRef(false)
   const dirtyState = useSettingsDirtyState()
 
   const normalized = normalizeSettingsQuery(query)
@@ -249,13 +257,31 @@ export function SettingsNav({
     openGroupFor(activeKey)
   }, [activeKey, openGroupFor])
 
+  useEffect(() => {
+    if (collapsed || normalized) return
+    const nav = navRef.current
+    const list = nav?.querySelector<HTMLElement>('#prefCategories')
+    if (!list) return
+    const revealActive = () => {
+      const item = list.querySelector<HTMLElement>('[aria-current="true"]')
+      item?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    }
+    revealActive()
+    const observer = new ResizeObserver(revealActive)
+    observer.observe(list)
+    return () => observer.disconnect()
+  }, [activeKey, collapsed, normalized])
+
   const focusSearch = useCallback(
     (selectText = true) => {
       const input = inputRef.current
       if (!input) return false
       if (input.getClientRects().length === 0) {
         pendingFocusRef.current = true
-        if (collapsed) onCollapsedChange(false)
+        if (collapsed) {
+          restoreCollapsedRef.current = true
+          onCollapsedChange(false)
+        }
         return false
       }
       input.focus({ preventScroll: true })
@@ -288,7 +314,8 @@ export function SettingsNav({
     if (!query) return
     const handleEscapeCapture = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.isComposing) return
-      if (event.target !== inputRef.current) return
+      const input = inputRef.current
+      if (!input || event.target !== input || !input.value) return
       event.preventDefault()
       event.stopPropagation()
       setQuery('')
@@ -297,11 +324,16 @@ export function SettingsNav({
     return () => window.removeEventListener('keydown', handleEscapeCapture, true)
   }, [query])
 
-  // Ctrl/Cmd+F or "/" jumps to settings search when focus is not inside a field.
+  // Settings search owns Ctrl/Cmd+Shift+F globally. "/" is intentionally
+  // scoped to the navigation itself so Ctrl/Cmd+F remains available to the
+  // active settings pane (notably the shortcut filter).
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return
-      if (!isSettingsSearchShortcut(event)) return
+      const inSettingsNav = Boolean(
+        navRef.current && document.activeElement && navRef.current.contains(document.activeElement),
+      )
+      if (!isSettingsSearchShortcut(event, inSettingsNav)) return
       if (typeof document !== 'undefined' && document.querySelectorAll('dialog[open]').length > 1) {
         return
       }
@@ -312,10 +344,20 @@ export function SettingsNav({
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [focusSearch])
 
-  const selectItem = (item: SettingsNavItem) => {
+  const restoreCollapsedAfterSearch = () => {
+    if (!restoreCollapsedRef.current) return
+    restoreCollapsedRef.current = false
+    onCollapsedChange(true)
+  }
+
+  const selectItem = (item: SettingsNavItem, detail?: string) => {
+    const target: SettingsNavSelectionTarget | undefined = normalized
+      ? { query: normalized, detail }
+      : undefined
     setQuery('')
     openGroupFor(item.key)
-    onSelect(item)
+    onSelect(item, target)
+    restoreCollapsedAfterSearch()
   }
 
   const focusFirstVisibleNavButton = () => {
@@ -336,7 +378,10 @@ export function SettingsNav({
         event.stopPropagation()
         setQuery('')
       } else {
+        event.preventDefault()
+        event.stopPropagation()
         event.currentTarget.blur()
+        restoreCollapsedAfterSearch()
       }
       return
     }
@@ -344,7 +389,7 @@ export function SettingsNav({
       const first = normalized ? visibleGroups[0]?.items[0] : undefined
       if (first) {
         event.preventDefault()
-        selectItem(first)
+        selectItem(first, settingsSearchHitDetail(first.key, normalized, macShortcuts))
       }
       return
     }
@@ -389,11 +434,31 @@ export function SettingsNav({
           aria-label={collapsed ? '展开设置导航' : '收起设置导航'}
           aria-expanded={!collapsed}
           title={collapsed ? '展开设置导航' : '收起设置导航'}
-          onClick={() => onCollapsedChange(!collapsed)}
+          onClick={() => {
+            const next = !collapsed
+            if (!next) setQuery('')
+            restoreCollapsedRef.current = false
+            onCollapsedChange(next)
+          }}
         >
           <PanelLeft size={16} />
         </button>
       </div>
+      {collapsed ? (
+        <button
+          type="button"
+          className="icon pref-rail-search"
+          aria-label="搜索设置"
+          title={`搜索设置 · ${macShortcuts ? '⌘ ⇧ F' : 'Ctrl Shift F'}`}
+          onClick={() => {
+            restoreCollapsedRef.current = true
+            pendingFocusRef.current = true
+            onCollapsedChange(false)
+          }}
+        >
+          <Search size={16} aria-hidden="true" />
+        </button>
+      ) : null}
       <div
         className="pref-search"
         role="search"
@@ -428,7 +493,9 @@ export function SettingsNav({
           >
             <X size={13} aria-hidden="true" />
           </button>
-        ) : null}
+        ) : (
+          <kbd title="展开并搜索设置">{macShortcuts ? '⌘ ⇧ F' : 'Ctrl Shift F'}</kbd>
+        )}
       </div>
       <p
         id="prefSearchCount"
@@ -437,7 +504,7 @@ export function SettingsNav({
         aria-live="polite"
         role="status"
       >
-        {statusText || 'Ctrl/⌘ F 或 / 搜索'}
+        {statusText || '搜索设置'}
       </p>
       <div className="pref-categories" id="prefCategories">
         {visibleGroups.map((group) => (
@@ -453,6 +520,7 @@ export function SettingsNav({
             </summary>
             {group.items.map((item) => {
               const ItemIcon = item.icon
+              const hitDetail = settingsSearchHitDetail(item.key, query, macShortcuts)
               return (
                 <button
                   type="button"
@@ -460,16 +528,19 @@ export function SettingsNav({
                   title={item.label}
                   aria-label={item.label}
                   aria-current={activeKey === item.key ? 'true' : undefined}
-                  onClick={() => selectItem(item)}
+                  onClick={() => selectItem(item, hitDetail || undefined)}
                 >
                   <ItemIcon size={17} />
-                  <span>{item.label}</span>
+                  <span className="pref-nav-item-copy">
+                    <span>{item.label}</span>
+                    {hitDetail ? <small>{hitDetail}</small> : null}
+                  </span>
                 </button>
               )
             })}
           </details>
         ))}
-        {visibleGroups.length === 0 ? (
+        {!collapsed && visibleGroups.length === 0 ? (
           <div className="page-nav-empty pref-no-match" role="status">
             <p>没有匹配的设置</p>
             <button type="button" className="btn" onClick={clearSearch}>

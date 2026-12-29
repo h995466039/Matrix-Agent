@@ -11,6 +11,12 @@ export const LEGACY_THEME_KEY = 'relay.theme'
 export const STUDIO_PREFS_KEY = 'relay.studio.ui.prefs.v2'
 export const DEFAULT_THEME_CHOICE: ThemeChoice = 'light'
 
+/** Monaco and xterm draw their own text outside the CSS cascade. */
+export function studioCodeFont(): string {
+  const fonts = getComputedStyle(document.documentElement).getPropertyValue('--studio-code-font')
+  return fonts.trim().replace(/\s+/g, ' ') || 'monospace'
+}
+
 export function parseThemeChoice(value: unknown): ThemeChoice | null {
   return value === 'light' || value === 'dark' || value === 'system' ? value : null
 }

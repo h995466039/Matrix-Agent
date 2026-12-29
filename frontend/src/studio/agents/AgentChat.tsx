@@ -12,7 +12,6 @@ import {
   Info,
   Loader2,
   Send,
-  Terminal,
   Wrench,
 } from 'lucide-react'
 import { studioErrorText } from '../apiCore'
@@ -21,6 +20,7 @@ import type { AgentTiming } from './agentApi'
 import {
   agentStateLabel,
   canSendAgentMessage,
+  isAgentTerminal,
   mergeAgentTimeline,
   type AgentEvent,
   type AgentMessage,
@@ -37,8 +37,9 @@ interface Props {
   sending: boolean
   onSend: (body: string, timing: AgentTiming) => Promise<void>
   onInterrupt: () => void | Promise<void>
+  interruptError?: string | null
+  onRetryInterrupt?: () => void | Promise<void>
   interruptBusy?: boolean
-  onOpenTerminal: () => void
 }
 
 function sourceTone(source: TimelineSource): CfTone {
@@ -139,15 +140,6 @@ function TimelineEntryView({ entry }: { entry: AgentTimelineEntry }) {
           {time ? <time className="cf-mono">{time}</time> : null}
         </header>
         <div className={`cf-bubble-body ${entry.unstructured ? 'is-raw' : ''}`}>{entry.text}</div>
-        {entry.unstructured ? (
-          <p className="cf-bubble-note">
-            输出未结构化，来自终端（PTY）。它可能包含终端控制字符或 TUI 画面；需要完整交互或复制请切换到“终端”视图。
-          </p>
-        ) : entry.source === 'unknown' ? (
-          <p className="cf-bubble-note">
-            来源未标注：适配器/后端没有声明这条输出是结构化还是 PTY 文本。
-          </p>
-        ) : null}
       </div>
     </article>
   )
@@ -161,8 +153,9 @@ export default function AgentChat({
   sending,
   onSend,
   onInterrupt,
+  interruptError = null,
+  onRetryInterrupt,
   interruptBusy = false,
-  onOpenTerminal,
 }: Props) {
   const [body, setBody] = useState('')
   const [timing, setTiming] = useState<AgentTiming>('auto')
@@ -178,6 +171,7 @@ export default function AgentChat({
   )
   const sendable = canSendAgentMessage(session.state)
   const running = session.state === 'running' || session.state === 'starting'
+  const terminal = isAgentTerminal(session.state)
   const effectiveTiming: AgentTiming = running ? timing : 'auto'
   const busy = sending || submitBusy
 
@@ -228,16 +222,7 @@ export default function AgentChat({
   return (
     <div className="cf-chat">
       <div className="cf-chat-toolbar">
-        <div className="cf-row-wrap">
-          <CfPill tone="muted">Chat 时间线</CfPill>
-          <small className="cf-muted">
-            共 {entries.length} 条事件/消息 · 合并自会话事件与消息记录
-          </small>
-        </div>
-        <button type="button" className="btn cf-btn-sm" onClick={onOpenTerminal}>
-          <Terminal size={13} aria-hidden="true" />
-          原始终端
-        </button>
+        <span>共 {entries.length} 条记录</span>
       </div>
 
       <div
@@ -270,25 +255,50 @@ export default function AgentChat({
         {running ? (
           <div className="cf-typing" role="status">
             <Loader2 size={13} className="page-spin" aria-hidden="true" />
-            <span>Agent 正在运行（状态：{agentStateLabel(session.state)}）…</span>
+            <span>Agent 正在处理…</span>
           </div>
         ) : null}
       </div>
 
       <div className="cf-composer">
-        {!sendable ? (
-          <p className="cf-notice cf-notice--warn">
-            会话当前状态为 {agentStateLabel(session.state)}，无法继续发送消息；可在顶部点击“重启”恢复会话或“关闭”结束记录。
-          </p>
-        ) : running ? (
-          <p className="cf-composer-hint">
-            Agent 正在运行：消息默认排队到下一轮；如需打断当前轮，可选择“立即插入（steer）”，或点击“中断”。
-          </p>
-        ) : (
-          <p className="cf-composer-hint">
-            Enter 发送 · Shift+Enter 换行。当前会话空闲，消息将立即投递。
-          </p>
-        )}
+        <div className="cf-composer-status" aria-live="polite">
+          {interruptError ? (
+            <div
+              className="cf-composer-inline-error"
+              role="alert"
+              title={interruptError}
+            >
+              <AlertTriangle size={13} aria-hidden="true" />
+              <span>
+                <b>中断失败</b> · {interruptError}
+              </span>
+              {onRetryInterrupt ? (
+                <button
+                  type="button"
+                  className="cf-link-btn"
+                  disabled={interruptBusy}
+                  onClick={() => void onRetryInterrupt()}
+                >
+                  重试
+                </button>
+              ) : null}
+            </div>
+          ) : !sendable ? (
+            <p className="cf-composer-hint">
+              {terminal
+                ? `会话已终止${
+                    session.exitCode != null ? `（退出码 ${session.exitCode}）` : ''
+                  }，记录与 transcript 已保留。如需继续，可在顶部点击“重启”。`
+                : `会话正在${agentStateLabel(session.state)}，暂不能发送消息。`}
+            </p>
+          ) : running ? (
+            <p className="cf-composer-hint">
+              默认排到下一轮；需要立即插话时选择“立即插入”。
+            </p>
+          ) : (
+            <p className="cf-composer-hint">Enter 发送 · Shift+Enter 换行</p>
+          )}
+        </div>
         <div className="cf-composer-row">
           <textarea
             ref={inputRef}
@@ -303,20 +313,16 @@ export default function AgentChat({
           />
           <div className="cf-composer-side">
             {running ? (
-              <label className="cf-composer-timing">
-                <span>投递</span>
-                <select
-                  className="cf-select"
-                  value={timing}
-                  onChange={(event) => setTiming(event.target.value as AgentTiming)}
-                  disabled={busy}
-                  aria-label="运行中消息投递时机"
-                >
-                  <option value="auto">排队（auto）</option>
-                  <option value="steer">立即插入（steer）</option>
-                  <option value="after_turn">下一轮（after_turn）</option>
-                </select>
-              </label>
+              <select
+                className="cf-select cf-composer-timing"
+                value={timing}
+                onChange={(event) => setTiming(event.target.value as AgentTiming)}
+                disabled={busy}
+                aria-label="运行中消息投递时机"
+              >
+                <option value="auto">下一轮发送</option>
+                <option value="steer">立即插入</option>
+              </select>
             ) : null}
             <button
               type="button"

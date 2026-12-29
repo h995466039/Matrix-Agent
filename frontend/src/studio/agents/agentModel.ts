@@ -651,6 +651,7 @@ export const DEFAULT_AGENT_SESSION_FILTERS: AgentSessionFilters = {
 export function buildAgentSessionsQuery(
   filters: Partial<AgentSessionFilters>,
   limit = 60,
+  cursor?: string | null,
 ): string {
   const merged = { ...DEFAULT_AGENT_SESSION_FILTERS, ...filters }
   const search = new URLSearchParams()
@@ -660,6 +661,7 @@ export function buildAgentSessionsQuery(
   if (merged.spaceId) search.set('spaceId', merged.spaceId)
   if (merged.projectId) search.set('projectId', merged.projectId)
   if (merged.runId) search.set('runId', merged.runId)
+  if (cursor?.trim()) search.set('cursor', cursor.trim())
   if (limit > 0) search.set('limit', String(limit))
   const text = search.toString()
   return text ? `?${text}` : ''
@@ -1043,6 +1045,9 @@ function makeMessageEntry(
 export function mergeAgentTimeline(input: AgentTimelineInput): AgentTimelineEntry[] {
   const { events, messages, agentName } = input
   const messageIds = new Set(messages.map((message) => message.id).filter(Boolean))
+  const messageRequestIds = new Set(
+    messages.map((message) => message.clientRequestId).filter(Boolean),
+  )
   const messageSignatures = new Set(
     messages.map((message) => `${message.direction}|${message.body}|${message.createdAt}`),
   )
@@ -1055,6 +1060,19 @@ export function mergeAgentTimeline(input: AgentTimelineInput): AgentTimelineEntr
     if (!entry) continue
     if (entry.kind === 'message') {
       if (entry.messageId && messageIds.has(entry.messageId)) continue
+      const payload = event.payload
+      const nested = isRecord(payload.message) ? payload.message : null
+      const requestId = nullableStr(
+        nested?.clientRequestId ??
+          nested?.client_request_id ??
+          nested?.clientId ??
+          nested?.client_id ??
+          payload.clientRequestId ??
+          payload.client_request_id ??
+          payload.clientId ??
+          payload.client_id,
+      )
+      if (requestId && messageRequestIds.has(requestId)) continue
       if (!entry.messageId) {
         const direction = entry.role === 'user' ? 'in' : 'out'
         const signature = `${direction}|${entry.text}|${entry.createdAt}`
@@ -1120,7 +1138,16 @@ export function messagesFromEvents(events: AgentEvent[], sessionId = ''): AgentM
         nullableStr(payload.messageId ?? payload.message_id ?? payload.id) ??
         `evt-${event.seq}`,
       sessionId,
-      clientRequestId: str(payload.clientRequestId ?? payload.client_request_id),
+      clientRequestId: str(
+        nested?.clientRequestId ??
+          nested?.client_request_id ??
+          nested?.clientId ??
+          nested?.client_id ??
+          payload.clientRequestId ??
+          payload.client_request_id ??
+          payload.clientId ??
+          payload.client_id,
+      ),
       direction,
       body: text,
       attachments: asArray<unknown>(nested?.attachments ?? payload.attachments),
@@ -1136,20 +1163,99 @@ export function messagesFromEvents(events: AgentEvent[], sessionId = ''): AgentM
   return result
 }
 
+function sameAgentMessage(left: AgentMessage, right: AgentMessage): boolean {
+  if (left.id && right.id && left.id === right.id) return true
+  return Boolean(
+    left.clientRequestId &&
+      right.clientRequestId &&
+      left.clientRequestId === right.clientRequestId &&
+      (!left.sessionId || !right.sessionId || left.sessionId === right.sessionId) &&
+      (!left.direction || !right.direction || left.direction === right.direction),
+  )
+}
+
+function agentMessageStateRank(state: string): number {
+  switch (state) {
+    case 'queued':
+      return 0
+    case 'delivered':
+      return 1
+    case 'applied':
+      return 2
+    case 'failed':
+      return 3
+    default:
+      return -1
+  }
+}
+
+export function reconcileAgentMessageState(previous: string, incoming: string): string {
+  return agentMessageStateRank(incoming) >= agentMessageStateRank(previous)
+    ? incoming
+    : previous
+}
+
+function earliestTimestamp(left: string | null, right: string | null): string | null {
+  return [left, right].filter((value): value is string => Boolean(value)).toSorted()[0] ?? null
+}
+
+function mergeAgentAttachments(previous: unknown[], incoming: unknown[]): unknown[] {
+  const seen = new Set<string>()
+  return [...previous, ...incoming].filter((attachment) => {
+    let key: string
+    try {
+      key = JSON.stringify(attachment) ?? String(attachment)
+    } catch {
+      key = String(attachment)
+    }
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
+function mergeAgentMessage(previous: AgentMessage, incoming: AgentMessage): AgentMessage {
+  const previousIsSynthetic = !previous.id || previous.id.startsWith('evt-')
+  const incomingIsSynthetic = !incoming.id || incoming.id.startsWith('evt-')
+  const id =
+    previousIsSynthetic && !incomingIsSynthetic ? incoming.id : previous.id || incoming.id
+  const createdAt =
+    [previous.createdAt, incoming.createdAt].filter(Boolean).toSorted()[0] ?? incoming.createdAt
+  const state = reconcileAgentMessageState(previous.state, incoming.state)
+  const preferredState = state === incoming.state ? incoming : previous
+  return {
+    ...previous,
+    ...incoming,
+    id,
+    sessionId: incoming.sessionId || previous.sessionId,
+    clientRequestId: incoming.clientRequestId || previous.clientRequestId,
+    direction: incoming.direction || previous.direction,
+    body: incoming.body || previous.body,
+    attachments: mergeAgentAttachments(previous.attachments, incoming.attachments),
+    state: state || incoming.state || previous.state,
+    createdAt,
+    deliveredAt: earliestTimestamp(previous.deliveredAt, incoming.deliveredAt),
+    appliedAt: earliestTimestamp(previous.appliedAt, incoming.appliedAt),
+    error: preferredState.error ?? incoming.error ?? previous.error,
+    source: previous.source ?? incoming.source,
+  }
+}
+
 export function mergeMessageLists(
   existing: AgentMessage[],
   incoming: AgentMessage[],
 ): AgentMessage[] {
-  const map = new Map<string, AgentMessage>()
-  for (const message of existing) {
-    if (message.id) map.set(message.id, message)
+  const merged: AgentMessage[] = []
+  for (const message of [...existing, ...incoming]) {
+    if (!message.id && !message.clientRequestId) continue
+    const index = merged.findIndex((previous) => sameAgentMessage(previous, message))
+    if (index < 0) {
+      merged.push({ ...message })
+    } else {
+      merged[index] = mergeAgentMessage(merged[index], message)
+    }
   }
-  for (const message of incoming) {
-    if (!message.id) continue
-    const previous = map.get(message.id)
-    map.set(message.id, previous ? { ...previous, ...message } : message)
-  }
-  return [...map.values()].toSorted((left, right) => {
+  return merged.toSorted((left, right) => {
     const lt = Date.parse(left.createdAt)
     const rt = Date.parse(right.createdAt)
     return (Number.isFinite(lt) ? lt : 0) - (Number.isFinite(rt) ? rt : 0)

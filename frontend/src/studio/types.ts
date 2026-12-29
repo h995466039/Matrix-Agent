@@ -76,6 +76,8 @@ export interface DraftState {
   intent: StudioIntent
   timing: StudioTiming
   projectIds: string[]
+  /** False for legacy drafts that still need the conversation member scope confirmed. */
+  projectScopeKnown?: boolean
   contextMode: StudioContextMode
   attachments: DraftAttachment[]
   skillBindings?: DraftSkillBinding[]
@@ -84,6 +86,8 @@ export interface DraftState {
 export type SendOverrides = Partial<DraftState> & {
   /** Only valid together with timing='steer' for an active task attempt. */
   targetAttemptId?: string
+  /** A queued follow-up owns its input snapshot and displays its error inline. */
+  onQueueError?: (message: string) => void
 }
 
 export interface StudioToast {
@@ -91,7 +95,7 @@ export interface StudioToast {
   title: string
   detail?: string
   tone: 'info' | 'ok' | 'warn' | 'error'
-  action?: { label: string; onClick: () => void }
+  action?: { label: string; onClick: () => void; onDismiss?: () => void }
 }
 
 export interface StudioState {
@@ -135,6 +139,7 @@ export interface StudioState {
   activeProjectFilter: string | null
   toast: StudioToast | null
   sending: boolean
+  sendingDraft: DraftState | null
   lastError: string | null
   replayAt: number | null
   online: boolean
@@ -154,6 +159,7 @@ export interface StudioActions {
     callId: string,
     decision: 'approve' | 'deny',
     reason?: string,
+    onError?: (message: string) => void,
   ) => Promise<boolean>
   openConversation: (conversationId: string) => Promise<void>
   newDraft: (seed?: Partial<DraftState> & { projectId?: string }) => string
@@ -187,6 +193,7 @@ export interface StudioActions {
     callId: string,
     decision: 'approve' | 'deny',
     reason?: string,
+    onError?: (message: string) => void,
   ) => Promise<boolean>
   attachProjects: (projectIds: string[], purpose?: string) => Promise<void>
   setBenchTab: (tab: BenchTab) => void
@@ -200,7 +207,7 @@ export interface StudioActions {
   setProjectFilter: (code: string | null) => void
   setQuickSwitchOpen: (open: boolean) => void
   setPendingOpen: (open: boolean) => void
-  openSettings: (section?: string) => void
+  openSettings: (section?: string, query?: Record<string, string>) => void
   setSettingsSection: (section: string) => void
   setReplayAt: (at: number | null) => void
   showToast: (

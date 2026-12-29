@@ -36,6 +36,7 @@ const server = await startRelay({ root })
 const api = apiFactory(server)
 const pageErrors = []
 const consoleErrors = []
+let expected503Responses = 0
 let browser
 let page
 
@@ -70,6 +71,21 @@ function cardSelector(pluginKey) {
   return `dialog#panel[open] .plg-card[data-plugin="${pluginKey}"]`
 }
 
+async function expandCapabilities(cardLocator) {
+  const details = cardLocator.locator('.plg-caps-wrap')
+  if (!(await details.evaluate((node) => node.open))) {
+    await details.locator(':scope > summary').click()
+  }
+  await details.waitFor({ state: 'visible' })
+}
+
+async function collapseCapabilities(cardLocator) {
+  const details = cardLocator.locator('.plg-caps-wrap')
+  if (await details.evaluate((node) => node.open)) {
+    await details.locator(':scope > summary').click()
+  }
+}
+
 try {
   browser = await launchBrowser(false)
   const context = await browser.newContext({ viewport: { width: 1440, height: 960 } })
@@ -77,7 +93,13 @@ try {
   page.setDefaultTimeout(20_000)
   page.on('pageerror', (error) => pageErrors.push(String(error)))
   page.on('console', (message) => {
-    if (message.type() === 'error') consoleErrors.push(message.text())
+    if (message.type() !== 'error') return
+    const text = message.text()
+    if (expected503Responses > 0 && text.includes('503')) {
+      expected503Responses -= 1
+      return
+    }
+    consoleErrors.push(text)
   })
 
   // 1. Open Studio and navigate to the library through the existing nav.
@@ -100,7 +122,7 @@ try {
 
   // 2. Switch to 插件市场 and verify the declarative catalog cards.
   await dialog.getByRole('button', { name: '插件市场', exact: true }).click()
-  await dialog.getByRole('heading', { name: '插件市场' }).waitFor({ state: 'visible' })
+  await dialog.getByRole('heading', { name: '内置插件' }).waitFor({ state: 'visible' })
   await page.waitForFunction(() => document.querySelectorAll('dialog#panel[open] .plg-card').length === 6)
   const keys = await dialog.locator('.plg-card').evaluateAll((nodes) => nodes.map((node) => node.dataset.plugin))
   assert.deepEqual(keys, EXPECTED_PLUGINS, 'catalog renders six deterministic plugins in order')
@@ -110,11 +132,17 @@ try {
   assert.match(noticeText, /不接受自定义代码/)
   assert.match(noticeText, /MCP 预设始终以停用状态安装/)
   assert.equal(await dialog.locator('.plg-stat').first().innerText().then((text) => text.replace(/\s+/g, ' ')), '已安装 0 / 6')
+  assert.equal(await dialog.locator('.plg-nav-note').evaluate((node) => node.open), false, 'sidebar rules start collapsed')
+  assert.equal(await dialog.locator('.plg-scope').evaluate((node) => node.open), false, 'install scope starts collapsed')
 
   const apiCard = card(page, 'api-contract-kit')
-  const apiCardText = await apiCard.innerText()
-  for (const expected of ['API 契约工具包', 'OpenAPI 契约评审', '/openapi-review', 'API 文档 MCP 预设', '默认停用', 'https://mcp.example.invalid/api-docs', '写入技能库', '添加停用的 MCP 预设']) {
-    assert.ok(apiCardText.includes(expected), `api-contract-kit card should include "${expected}": ${apiCardText}`)
+  const capabilityDetails = apiCard.locator('.plg-caps-wrap')
+  assert.equal(await capabilityDetails.evaluate((node) => node.open), false, 'capabilities start collapsed')
+  assert.match(await capabilityDetails.locator(':scope > summary').innerText(), /1 个技能 · 1 个 MCP 预设/)
+  assert.match(await capabilityDetails.locator(':scope > summary').innerText(), /展开查看/)
+  const apiVisibleText = await apiCard.innerText()
+  for (const expected of ['API 契约工具包', '写入技能库', '添加停用的 MCP 预设']) {
+    assert.ok(apiVisibleText.includes(expected), `api-contract-kit card should include "${expected}": ${apiVisibleText}`)
   }
 
   // Styling sanity: the card uses the themed tokens and the active tab is highlighted.
@@ -136,6 +164,42 @@ try {
   assert.ok(Number(styleProbe.activeTabWeight) >= 500, `active tab should be emphasized: ${JSON.stringify(styleProbe)}`)
 
   await page.screenshot({ path: join(shotsDir, '01-catalog-dark-1440.png') })
+
+  await page.setViewportSize({ width: 1024, height: 680 })
+  await page.waitForTimeout(200)
+  const firstScreen = await page.evaluate(() => {
+    const content = document.querySelector('dialog#panel[open] .plg-content')
+    const contentRect = content?.getBoundingClientRect()
+    const visibleBottom = Math.min(contentRect?.bottom ?? window.innerHeight, window.innerHeight)
+    const cards = Array.from(document.querySelectorAll('dialog#panel[open] .plg-card')).slice(0, 2)
+    return {
+      visibleBottom,
+      actions: cards.map((node) => {
+        const action = node.querySelector('.plg-card-foot button')
+        const rect = action?.getBoundingClientRect()
+        return {
+          plugin: node.getAttribute('data-plugin'),
+          top: rect?.top ?? -1,
+          bottom: rect?.bottom ?? -1,
+        }
+      }),
+    }
+  })
+  assert.equal(firstScreen.actions.length, 2, 'first screen contains at least two catalog cards')
+  for (const action of firstScreen.actions) {
+    assert.ok(
+      action.top >= 0 && action.bottom <= firstScreen.visibleBottom + 1,
+      `1024×680 must show a complete primary action for ${action.plugin}: ${JSON.stringify(firstScreen)}`,
+    )
+  }
+  await page.screenshot({ path: join(shotsDir, '01b-catalog-dark-1024x680.png') })
+  await page.setViewportSize({ width: 1440, height: 960 })
+
+  await expandCapabilities(apiCard)
+  const apiCardText = await apiCard.innerText()
+  for (const expected of ['OpenAPI 契约评审', '/openapi-review', 'API 文档 MCP 预设', '默认停用', 'https://mcp.example.invalid/api-docs']) {
+    assert.ok(apiCardText.includes(expected), `expanded api-contract-kit card should include "${expected}": ${apiCardText}`)
+  }
 
   // 3. Search, category and status filters.
   const search = dialog.getByRole('searchbox', { name: '搜索插件、技能或标签' })
@@ -176,10 +240,49 @@ try {
   await page.setViewportSize({ width: 1440, height: 960 })
 
   // 5. Install API 契约工具包 → skill enabled, MCP preset created disabled.
+  const installPattern = '**/api/v1/studio/plugins/install'
+  let failInstallOnce = true
+  const installFailureHandler = async (route) => {
+    if (failInstallOnce && route.request().method() === 'POST') {
+      failInstallOnce = false
+      await route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ok: false,
+          error: { code: 'SIMULATED_INSTALL_FAILURE', message: '模拟安装失败，请重试。' },
+        }),
+      })
+      return
+    }
+    await route.continue()
+  }
+  expected503Responses += 1
+  await page.route(installPattern, installFailureHandler)
   await apiCard.getByRole('button', { name: '安装插件 API 契约工具包' }).click()
+  const installError = apiCard.locator('.plg-inline-error')
+  await installError.waitFor({ state: 'visible' })
+  assert.match(await installError.innerText(), /安装失败，插件仍未安装/)
+  assert.match(await installError.innerText(), /插件尚未安装，可直接再次尝试/)
+  assert.doesNotMatch(await installError.innerText(), /模拟安装失败/)
+  assert.equal(await installError.locator('details').evaluate((node) => node.open), false)
+  assert.match(await installError.locator('details code').textContent(), /模拟安装失败/)
+  assert.equal(await apiCard.getAttribute('data-installed'), 'false')
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.getAttribute('data-plugin-action')),
+    'install',
+    'failed install returns focus to the install button',
+  )
+  await apiCard.getByRole('button', { name: '重试安装插件 API 契约工具包' }).click()
   await waitAttr(cardSelector('api-contract-kit'), 'data-installed', 'true')
+  await page.unroute(installPattern, installFailureHandler)
   assert.equal(await apiCard.getAttribute('data-enabled'), 'true')
   assert.match(await apiCard.innerText(), /已安装 · 已启用/)
+  const installMeta = apiCard.locator('.plg-installed-meta')
+  assert.equal(await installMeta.evaluate((node) => node.open), false, 'install diagnostics start collapsed')
+  assert.match(await installMeta.locator(':scope > summary').innerText(), /安装于/)
+  assert.doesNotMatch(await installMeta.innerText(), /安装记录/)
+  await expandCapabilities(apiCard)
   assert.match(await apiCard.locator('.plg-caps').first().innerText(), /已启用/)
   assert.match(await apiCard.locator('.plg-caps').nth(1).innerText(), /预设停用/)
 
@@ -209,11 +312,46 @@ try {
   await dialog.getByRole('button', { name: '插件市场', exact: true }).click()
   await page.waitForFunction(() => document.querySelectorAll('dialog#panel[open] .plg-card').length === 6)
   await waitAttr(cardSelector('api-contract-kit'), 'data-installed', 'true')
+  await expandCapabilities(apiCard)
 
-  // 6. Disable / enable toggling from the UI.
+  // 6. Disable / enable failures keep the current state and retry the same target.
+  const togglePattern = '**/api/v1/studio/plugins/*'
+  let failDisableOnce = true
+  const disableFailureHandler = async (route) => {
+    if (failDisableOnce && route.request().method() === 'PATCH') {
+      failDisableOnce = false
+      await route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ok: false,
+          error: { code: 'SIMULATED_DISABLE_FAILURE', message: '模拟停用失败，请重试。' },
+        }),
+      })
+      return
+    }
+    await route.continue()
+  }
+  expected503Responses += 1
+  await page.route(togglePattern, disableFailureHandler)
   await apiCard.getByRole('switch', { name: '停用插件 API 契约工具包' }).click()
+  const toggleError = apiCard.locator('.plg-inline-error')
+  await toggleError.waitFor({ state: 'visible' })
+  assert.match(await toggleError.innerText(), /停用失败，当前仍已启用/)
+  assert.doesNotMatch(await toggleError.innerText(), /模拟停用失败/)
+  assert.equal(await toggleError.locator('details').evaluate((node) => node.open), false)
+  assert.match(await toggleError.locator('details code').textContent(), /模拟停用失败/)
+  assert.equal(await apiCard.getAttribute('data-enabled'), 'true')
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.getAttribute('role')),
+    'switch',
+    'failed toggle returns focus to the switch',
+  )
+  await apiCard.getByRole('button', { name: '重试停用插件 API 契约工具包' }).click()
   await waitAttr(cardSelector('api-contract-kit'), 'data-enabled', 'false')
+  await page.unroute(togglePattern, disableFailureHandler)
   assert.match(await apiCard.innerText(), /已安装 · 已停用/)
+  await expandCapabilities(apiCard)
   assert.match(await apiCard.locator('.plg-caps').first().innerText(), /已停用/)
   installed = await pluginData()
   assert.equal(installed[0].enabled, false)
@@ -223,8 +361,35 @@ try {
   mcps = await mcpItems()
   assert.equal(mcps.find((item) => item.id === preset.id).enabled, false)
 
+  let failEnableOnce = true
+  const enableFailureHandler = async (route) => {
+    if (failEnableOnce && route.request().method() === 'PATCH') {
+      failEnableOnce = false
+      await route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ok: false,
+          error: { code: 'SIMULATED_ENABLE_FAILURE', message: '模拟启用失败，请重试。' },
+        }),
+      })
+      return
+    }
+    await route.continue()
+  }
+  expected503Responses += 1
+  await page.route(togglePattern, enableFailureHandler)
   await apiCard.getByRole('switch', { name: '启用插件 API 契约工具包' }).click()
+  await toggleError.waitFor({ state: 'visible' })
+  assert.match(await toggleError.innerText(), /启用失败，当前仍已停用/)
+  assert.doesNotMatch(await toggleError.innerText(), /模拟启用失败/)
+  assert.equal(await toggleError.locator('details').evaluate((node) => node.open), false)
+  assert.match(await toggleError.locator('details code').textContent(), /模拟启用失败/)
+  assert.equal(await apiCard.getAttribute('data-enabled'), 'false')
+  await apiCard.getByRole('button', { name: '重试启用插件 API 契约工具包' }).click()
   await waitAttr(cardSelector('api-contract-kit'), 'data-enabled', 'true')
+  await page.unroute(togglePattern, enableFailureHandler)
+  await expandCapabilities(apiCard)
   assert.match(await apiCard.locator('.plg-caps').first().innerText(), /已启用/)
   installed = await pluginData()
   assert.equal(installed[0].enabled, true)
@@ -235,22 +400,86 @@ try {
   assert.equal(mcps.find((item) => item.id === preset.id).enabled, false, 're-enabling must not enable the MCP preset')
   await page.screenshot({ path: join(shotsDir, '03-installed-enabled-dark-1440.png') })
 
-  // 7. Uninstall with inline confirmation (cancel first, then confirm).
-  await apiCard.getByRole('button', { name: '卸载插件 API 契约工具包' }).click()
+  // 7. Inline confirmation preserves geometry, handles Escape and cancel focus, and retries failure in place.
+  await collapseCapabilities(apiCard)
+  const uninstallButton = apiCard.getByRole('button', { name: '卸载插件 API 契约工具包', exact: true })
+  await uninstallButton.scrollIntoViewIfNeeded()
+  const uninstallBoxBefore = await uninstallButton.boundingBox()
+  await uninstallButton.click()
   const confirmGroup = apiCard.getByRole('group', { name: '确认卸载 API 契约工具包' })
   await confirmGroup.waitFor({ state: 'visible' })
+  const uninstallBoxAfter = await uninstallButton.boundingBox()
+  assert.ok(uninstallBoxBefore && uninstallBoxAfter, 'uninstall button must remain measurable')
+  for (const key of ['x', 'y', 'width', 'height']) {
+    assert.ok(
+      Math.abs(uninstallBoxBefore[key] - uninstallBoxAfter[key]) <= 1,
+      `opening confirmation must not move the uninstall button (${key}): ${JSON.stringify({ uninstallBoxBefore, uninstallBoxAfter })}`,
+    )
+  }
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.getAttribute('data-plugin-action')),
+    'cancel-uninstall',
+    'opening confirmation focuses Cancel first',
+  )
   const confirmText = await confirmGroup.innerText()
   assert.match(confirmText, /未修改的随包技能与停用的 MCP 预设会一并删除/)
   assert.match(confirmText, /自建或已修改的资源会保留/)
+  await page.screenshot({ path: join(shotsDir, '04-uninstall-confirm-dark-1440.png') })
+  await page.keyboard.press('Escape')
+  await confirmGroup.waitFor({ state: 'hidden' })
+  await dialog.waitFor({ state: 'visible' })
+  await page.waitForFunction(
+    () => document.activeElement?.getAttribute('aria-label') === '卸载插件 API 契约工具包',
+  )
+
+  await uninstallButton.click()
+  await confirmGroup.waitFor({ state: 'visible' })
   await confirmGroup.getByRole('button', { name: '取消' }).click()
   await confirmGroup.waitFor({ state: 'hidden' })
   assert.equal(await apiCard.getAttribute('data-installed'), 'true')
-  await page.screenshot({ path: join(shotsDir, '04-uninstall-confirm-dark-1440.png') })
+  await page.waitForFunction(
+    () => document.activeElement?.getAttribute('aria-label') === '卸载插件 API 契约工具包',
+  )
 
-  await apiCard.getByRole('button', { name: '卸载插件 API 契约工具包' }).click()
+  await uninstallButton.click()
   await confirmGroup.waitFor({ state: 'visible' })
+  const uninstallPattern = '**/api/v1/studio/plugins/*'
+  let failUninstallOnce = true
+  const uninstallFailureHandler = async (route) => {
+    if (failUninstallOnce && route.request().method() === 'DELETE') {
+      failUninstallOnce = false
+      await route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ok: false,
+          error: { code: 'SIMULATED_UNINSTALL_FAILURE', message: '模拟卸载失败，资源未变更。' },
+        }),
+      })
+      return
+    }
+    await route.continue()
+  }
+  expected503Responses += 1
+  await page.route(uninstallPattern, uninstallFailureHandler)
   await apiCard.getByRole('button', { name: '确认卸载插件 API 契约工具包' }).click()
+  const confirmError = confirmGroup.locator('.plg-confirm-error')
+  await confirmError.waitFor({ state: 'visible' })
+  assert.match(await confirmError.innerText(), /卸载失败，插件与资源仍保留/)
+  assert.match(await confirmError.innerText(), /确认区已保留，可直接重试卸载/)
+  assert.doesNotMatch(await confirmError.innerText(), /模拟卸载失败/)
+  assert.equal(await confirmError.locator('details').evaluate((node) => node.open), false)
+  assert.match(await confirmError.locator('details code').textContent(), /模拟卸载失败/)
+  assert.equal(await apiCard.getAttribute('data-installed'), 'true')
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.getAttribute('data-plugin-action')),
+    'confirm-uninstall',
+    'failed uninstall returns focus to the retry button in the retained confirmation',
+  )
+  await page.screenshot({ path: join(shotsDir, '04b-uninstall-retry-dark-1440.png') })
+  await apiCard.getByRole('button', { name: '重试卸载插件 API 契约工具包' }).click()
   await waitAttr(cardSelector('api-contract-kit'), 'data-installed', 'false')
+  await page.unroute(uninstallPattern, uninstallFailureHandler)
   assert.match(await apiCard.innerText(), /未安装/)
   await apiCard.getByRole('button', { name: '安装插件 API 契约工具包' }).waitFor({ state: 'visible' })
 

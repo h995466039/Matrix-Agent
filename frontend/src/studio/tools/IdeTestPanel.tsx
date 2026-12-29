@@ -39,6 +39,7 @@ import {
   type IdeRunStatus,
 } from './ideRunApi'
 import { listProjectWorktrees, type StudioWorktreeItem } from './gitWorktreesApi'
+import { ConfirmDialog } from '../components/ui'
 import { Notice, Pill, toolError, useToolToast, type PillTone } from './shared'
 import './ide-test.css'
 
@@ -138,13 +139,35 @@ function worktreeLabel(item: StudioWorktreeItem): string {
   return `工作树 ${branch} · ${base}`
 }
 
-export default function IdeTestPanel({
+interface CommandDraft {
+  name: string
+  command: string
+  args: string
+}
+
+export default function IdeTestPanel(props: IdeTestPanelProps) {
+  const [drafts, setDrafts] = useState<Record<string, CommandDraft>>({})
+  const scope = `${props.conversationId}\u0000${props.projectId}`
+  const draft = drafts[scope] ?? { name: '', command: 'node', args: '' }
+  return (
+    <ProjectTests
+      key={scope}
+      {...props}
+      draft={draft}
+      updateDraft={(next) => setDrafts((previous) => ({ ...previous, [scope]: next }))}
+    />
+  )
+}
+
+function ProjectTests({
   conversationId,
   projectId,
   projectCode,
   readOnly = false,
   onChanged,
-}: IdeTestPanelProps) {
+  draft,
+  updateDraft,
+}: IdeTestPanelProps & { draft: CommandDraft; updateDraft: (draft: CommandDraft) => void }) {
   const toast = useToolToast()
   const onChangedRef = useRef(onChanged)
   onChangedRef.current = onChanged
@@ -171,9 +194,9 @@ export default function IdeTestPanel({
   const [configBusy, setConfigBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
 
-  const [customName, setCustomName] = useState('')
-  const [customCommand, setCustomCommand] = useState('node')
-  const [customArgs, setCustomArgs] = useState('')
+  const { name: customName, command: customCommand, args: customArgs } = draft
+  const [removeId, setRemoveId] = useState<string | null>(null)
+  const commandToRemove = config?.customCommands.find((command) => command.id === removeId)
 
   // Embedded Node Inspector / CDP debugger state (only for debug runs).
   const [debug, setDebug] = useState<IdeDebugSnapshot | null>(null)
@@ -190,22 +213,13 @@ export default function IdeTestPanel({
   const hasProject = projectId.trim().length > 0
   const activeRun = run !== null && isActiveStatus(run.status)
   const busy = action !== null || activeRun
-  const controlsBusy = busy || configBusy
+  const controlsBusy = busy || configBusy || configLoading
 
   const debugRunId = run?.kind === 'debug' ? run.id : null
   const debugRunActive = run?.kind === 'debug' && isActiveStatus(run.status)
   const debugInspectorReady = run?.kind === 'debug' && run.inspector !== null
   const showDebugger = debugRunId !== null && debugInspectorReady
   const debugControlsDisabled = debugBusy !== null || readOnly || !debugRunActive || !debug?.connected
-
-  // Switch project/conversation: drop the previous selection and output.
-  useEffect(() => {
-    setRun(null)
-    setOutput('')
-    offsetRef.current = 0
-    setActionError(null)
-    setRuns([])
-  }, [projectId, conversationId])
 
   // Linked worktrees of this project/conversation; failure just hides the selector.
   useEffect(() => {
@@ -248,6 +262,9 @@ export default function IdeTestPanel({
     })
       .then((next) => {
         if (cancelled) return
+        if (next.projectId !== projectId || (next.root.worktreeId ?? '') !== worktreeId) {
+          throw new Error('返回的配置与当前项目或工作树不匹配，请重新检测。')
+        }
         setConfig(next)
         setTestId((prev) =>
           next.testCandidates.some((item) => item.id === prev) ? prev : next.testCandidates[0]?.id ?? '',
@@ -404,7 +421,7 @@ export default function IdeTestPanel({
   )
 
   const start = async (kind: IdeRunKind): Promise<void> => {
-    if (readOnly || controlsBusy) return
+    if (readOnly || controlsBusy || config?.projectId !== projectId || (config.root.worktreeId ?? '') !== worktreeId) return
     const candidateId = kind === 'test' ? testId : debugId
     if (!candidateId) {
       toast.warn(
@@ -471,13 +488,23 @@ export default function IdeTestPanel({
     nextCommands: Array<{ name: string; command: string; args: string[] }>,
     successMessage: string,
   ): Promise<boolean> => {
+    if (readOnly || controlsBusy || config?.projectId !== projectId) return false
     setConfigBusy(true)
     setActionError(null)
     try {
+      // This endpoint replaces the whole list. Check the rendered snapshot
+      // against the selected project again before sending a replacement.
+      const latest = await getIdeConfig(projectId, { conversationId, ...(worktreeId ? { worktreeId } : {}) })
+      if (latest.projectId !== projectId || (latest.root.worktreeId ?? '') !== worktreeId ||
+        JSON.stringify(latest.customCommands) !== JSON.stringify(config.customCommands)) {
+        setConfigSeq((value) => value + 1)
+        throw new Error('命令列表已变化，请核对刷新后的列表再操作。')
+      }
       const result = await updateIdeConfig(projectId, { customCommands: nextCommands })
+      setConfigLoading(true)
       setConfigSeq((value) => value + 1)
       void refreshRuns()
-      toast.success(successMessage, `当前共 ${result.customCommands.length} 条自定义命令`)
+      toast.success(successMessage, `${projectCode || projectId} · 现有 ${result.customCommands.length} 条自定义命令`)
       return true
     } catch (error) {
       setActionError(toolError(error))
@@ -507,17 +534,17 @@ export default function IdeTestPanel({
     }))
     const ok = await saveCustomCommands([...existing, { name, command, args }], '已添加自定义测试命令')
     if (ok) {
-      setCustomName('')
-      setCustomArgs('')
+      updateDraft({ ...draft, name: '', args: '' })
     }
   }
 
   const removeCustomCommand = async (id: string): Promise<void> => {
-    if (readOnly || controlsBusy) return
-    const existing = (config?.customCommands ?? [])
+    if (readOnly || controlsBusy || !config?.customCommands.some((item) => item.id === id)) return
+    const existing = config.customCommands
       .filter((item) => item.id !== id)
       .map((item) => ({ name: item.name, command: item.command, args: item.args }))
     await saveCustomCommands(existing, '已移除自定义测试命令')
+    setRemoveId(null)
   }
 
   const debugAct = async (next: IdeDebugActionInput): Promise<void> => {
@@ -1374,7 +1401,7 @@ export default function IdeTestPanel({
                     <button
                       type="button"
                       className="mt-icon-btn"
-                      onClick={() => void removeCustomCommand(item.id)}
+                      onClick={() => setRemoveId(item.id)}
                       disabled={controlsBusy || readOnly}
                       aria-label={`移除自定义命令 ${item.name}`}
                       title="移除"
@@ -1400,7 +1427,7 @@ export default function IdeTestPanel({
                   <input
                     className="mt-input"
                     value={customName}
-                    onChange={(event) => setCustomName(event.target.value)}
+                    onChange={(event) => updateDraft({ ...draft, name: event.target.value })}
                     placeholder="例如：单元测试（自定义）"
                     maxLength={80}
                     disabled={controlsBusy || readOnly}
@@ -1412,7 +1439,7 @@ export default function IdeTestPanel({
                   <input
                     className="mt-input"
                     value={customCommand}
-                    onChange={(event) => setCustomCommand(event.target.value)}
+                    onChange={(event) => updateDraft({ ...draft, command: event.target.value })}
                     placeholder="node"
                     maxLength={64}
                     disabled={controlsBusy || readOnly}
@@ -1426,7 +1453,7 @@ export default function IdeTestPanel({
                 <textarea
                   className="mt-input ide-textarea"
                   value={customArgs}
-                  onChange={(event) => setCustomArgs(event.target.value)}
+                  onChange={(event) => updateDraft({ ...draft, args: event.target.value })}
                   placeholder={'-e\nconsole.log("hello")'}
                   rows={3}
                   disabled={controlsBusy || readOnly}
@@ -1454,6 +1481,20 @@ export default function IdeTestPanel({
                 </button>
               </div>
             </form>
+            {commandToRemove ? (
+              <ConfirmDialog
+                title="移除自定义测试命令？"
+                message={`将从项目 ${projectCode || projectId} 移除“${commandToRemove.name}”。`}
+                confirmLabel="移除命令"
+                tone="danger"
+                busy={configBusy}
+                disabled={controlsBusy || readOnly}
+                onClose={() => setRemoveId(null)}
+                onConfirm={() => void removeCustomCommand(commandToRemove.id)}
+              >
+                <code className="ide-command">{displayCommand(commandToRemove.command, commandToRemove.args)}</code>
+              </ConfirmDialog>
+            ) : null}
           </details>
         </section>
       ) : null}

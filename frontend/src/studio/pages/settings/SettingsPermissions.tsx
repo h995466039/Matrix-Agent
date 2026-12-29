@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { Check, CircleAlert, Loader2, RefreshCw, ShieldCheck } from 'lucide-react'
+import { Check, CircleAlert, Loader2, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react'
 import {
   getDefaultStudioSessionPermission,
   newClientKey,
@@ -62,9 +62,8 @@ function handlePermissionGroupKeys(event: KeyboardEvent<HTMLDivElement>) {
 
 /**
  * Global default permission copied into newly created Studio conversations.
- * Existing conversations keep their own per-conversation mode. Selecting a
- * mode saves immediately; the checked radio only moves after the server
- * confirms, so a failed write never looks successful.
+ * The checked radio follows the last server-confirmed value. Full access
+ * requires an explicit second action, including after a failed save.
  */
 export function SessionPermissionSettings() {
   const actions = useStudioActions()
@@ -78,7 +77,10 @@ export function SessionPermissionSettings() {
   const [saved, setSaved] = useState<DefaultPermissionSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [saveError, setSaveError] = useState<string | null>(null)
+  const [saveError, setSaveError] = useState<{ mode: StudioSessionPermissionMode; message: string } | null>(null)
+  const [confirmFull, setConfirmFull] = useState(false)
+  const fullOptionRef = useRef<HTMLButtonElement>(null)
+  const errorRef = useRef<HTMLDivElement>(null)
   const [saving, setSaving] = useState<StudioSessionPermissionMode | null>(null)
   const [reloadToken, setReloadToken] = useState(0)
   const savingRef = useRef<StudioSessionPermissionMode | null>(null)
@@ -113,33 +115,40 @@ export function SessionPermissionSettings() {
     }
   }, [reloadToken])
 
-  const choose = async (mode: StudioSessionPermissionMode) => {
+  useEffect(() => {
+    if (saveError) errorRef.current?.scrollIntoView({ block: 'nearest' })
+  }, [saveError])
+
+  const cancelFull = () => {
+    setConfirmFull(false)
+    fullOptionRef.current?.focus()
+  }
+
+  const choose = async (mode: StudioSessionPermissionMode, confirmed = false) => {
     if (!saved || loading || savingRef.current !== null) return
+    setSaveError(null)
+    if (mode === 'full_access' && saved.mode !== mode && !confirmed) {
+      setConfirmFull(true)
+      return
+    }
+    setConfirmFull(false)
     if (mode === saved.mode) return
     savingRef.current = mode
     setSaving(mode)
-    setSaveError(null)
     try {
       const result = await updateDefaultStudioSessionPermission(
         { mode },
         newClientKey('studio-default-permission'),
       )
       if (!mountedRef.current) return
-      const next = normalizeSnapshot(result?.defaultSessionPermission ?? { mode })
+      if (!isSessionPermissionMode(result?.defaultSessionPermission?.mode)) {
+        throw new Error('服务未返回已保存的权限，请重试。')
+      }
+      const next = normalizeSnapshot(result.defaultSessionPermission)
       setSaved(next)
-      const meta = sessionPermissionMeta(next.mode)
-      actions.showToast(
-        `新会话默认权限已更新为 ${meta.label}`,
-        meta.warning
-          ? '之后新建的会话将自动执行所有工具，不再逐次确认；已有会话不受影响。'
-          : '之后新建的会话将按此权限初始化；已有会话继续使用各自权限。',
-        meta.warning ? 'warn' : 'ok',
-      )
     } catch (error) {
       if (!mountedRef.current) return
-      const message = errorText(error)
-      setSaveError(message)
-      actions.showToast('默认会话权限更新失败', message, 'error')
+      setSaveError({ mode, message: errorText(error) })
     } finally {
       savingRef.current = null
       if (mountedRef.current) setSaving(null)
@@ -155,7 +164,7 @@ export function SessionPermissionSettings() {
         <PrefSection title="当前会话">
           <PrefRow
             label={activeProjection.conversation.title || activeProjection.conversation.id}
-            description={`当前会话权限：${activePermissionMeta.label}（${activePermissionMeta.description}）。下方默认设置不会改写已有会话；如需调整当前会话，请返回会话输入区下方的权限选择器。`}
+            description={activePermissionMeta.description}
           >
             <span className="row">
               <Pill tone={activePermissionMeta.warning ? 'warn' : 'muted'}>
@@ -171,7 +180,7 @@ export function SessionPermissionSettings() {
       <PrefSection title="新会话默认权限">
         <div className="studio-perm-default">
         <p className="studio-perm-default__hint">
-          仅影响新建会话；已有会话继续使用各自权限；默认新会话受此设置初始化。
+          仅用于此后新建的会话。其他档位选中即保存，完全访问需再次确认。
         </p>
 
         {loading ? (
@@ -202,7 +211,7 @@ export function SessionPermissionSettings() {
                 <small>
                   {saved.updatedAt
                     ? `最后更新于 ${formatDateTime(saved.updatedAt)}`
-                    : '尚未保存过默认值，当前使用初始默认「询问批准」'}
+                    : '初始默认权限'}
                 </small>
               </span>
             </div>
@@ -220,6 +229,7 @@ export function SessionPermissionSettings() {
                 return (
                   <button
                     key={item.mode}
+                    ref={item.warning ? fullOptionRef : undefined}
                     type="button"
                     role="radio"
                     aria-checked={checked}
@@ -227,7 +237,8 @@ export function SessionPermissionSettings() {
                     data-permission-mode={item.mode}
                     data-permission-tone={item.tone}
                     className={`studio-perm-option ${item.className}${checked ? ' is-selected' : ''}`}
-                    disabled={busy}
+                    aria-disabled={busy}
+                    aria-describedby={item.warning && confirmFull ? 'full-access-scope' : undefined}
                     onClick={() => void choose(item.mode)}
                   >
                     <span className="studio-perm-option__radio" aria-hidden="true">
@@ -249,6 +260,42 @@ export function SessionPermissionSettings() {
               })}
             </div>
 
+            {confirmFull ? (
+              <div
+                className="studio-perm-confirm"
+                role="group"
+                aria-labelledby="full-access-title"
+                onKeyDown={(event) => {
+                  if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+                  event.preventDefault()
+                  event.stopPropagation()
+                  cancelFull()
+                }}
+              >
+                <b id="full-access-title"><ShieldAlert size={16} aria-hidden="true" />将完全访问设为默认权限？</b>
+                <p id="full-access-scope">
+                  新会话将从「{savedMeta.label}」改为自动批准所有会话工具，包括执行命令和删除文件。已有会话继续使用各自的权限。
+                </p>
+                <div className="studio-perm-confirm__actions">
+                  <button type="button" className="btn" data-cancel-permission autoFocus onClick={cancelFull}>
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    data-confirm-permission
+                    onClick={(event) => {
+                      if (event.detail > 1) return
+                      fullOptionRef.current?.focus({ preventScroll: true })
+                      void choose('full_access', true)
+                    }}
+                  >
+                    设为新会话默认
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
             {saving ? (
               <p className="studio-perm-default__saving" role="status">
                 <Loader2 size={13} className="page-spin" aria-hidden="true" />
@@ -257,20 +304,29 @@ export function SessionPermissionSettings() {
             ) : null}
 
             {saveError ? (
-              <p
+              <div
+                ref={errorRef}
                 className="page-notice page-notice--error studio-perm-default__save-error"
                 role="alert"
               >
                 <CircleAlert size={14} aria-hidden="true" />
-                <span>
-                  保存失败：{saveError}。已保留原设置「{savedMeta.label}」。
-                </span>
-              </p>
+                <div className="flex">
+                  保存「{sessionPermissionMeta(saveError.mode).label}」失败，当前仍为「{savedMeta.label}」。
+                  <details><summary>错误详情</summary>{saveError.message}</details>
+                </div>
+                <button
+                  className="btn"
+                  type="button"
+                  onClick={(event) => {
+                    event.currentTarget.closest('.studio-perm-default')
+                      ?.querySelector<HTMLButtonElement>(`[data-permission-mode="${saveError.mode}"]`)?.focus()
+                    void choose(saveError.mode)
+                  }}
+                >
+                  重试设置为{sessionPermissionMeta(saveError.mode).label}
+                </button>
+              </div>
             ) : null}
-
-            <p className="studio-perm-default__note">
-              点击模式即保存；默认仅作用于随后创建的会话，不会改写已有会话的权限。
-            </p>
           </>
         ) : null}
         </div>

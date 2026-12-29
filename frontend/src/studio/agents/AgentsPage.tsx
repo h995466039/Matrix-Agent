@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   Bot,
+  ChevronDown,
   CircleStop,
   Loader2,
   MessageSquare,
@@ -39,6 +40,7 @@ import {
   agentStateLabel,
   agentStateTone,
   authStateLabel,
+  buildAgentSessionsQuery,
   canStopAgentSession,
   filterAgentSessions,
   runtimeStatus,
@@ -80,19 +82,17 @@ export default function AgentsPage() {
     ...DEFAULT_AGENT_SESSION_FILTERS,
     ...agentStore.getState().sessionFilters,
   }))
-  const [stopBusy, setStopBusy] = useState<string | null>(null)
-  const [stopError, setStopError] = useState<string | null>(null)
-  const initializedRef = useRef(false)
+  const [stopBusyIds, setStopBusyIds] = useState<Record<string, boolean>>({})
+  const [stopErrors, setStopErrors] = useState<Record<string, string>>({})
+  const filterQueryKey = buildAgentSessionsQuery(filters, 0)
+  const lastFilterQueryRef = useRef(filterQueryKey)
   const refreshTimerRef = useRef<number | null>(null)
+  const stopBusyRef = useRef<Set<string>>(new Set())
+  const openActionRefs = useRef(new Map<string, HTMLButtonElement>())
 
   useEffect(() => {
-    if (!initializedRef.current) {
-      initializedRef.current = true
-      void agentStore.loadRuntimes().catch(() => undefined)
-      void agentStore.loadSessions(filters).catch(() => undefined)
-    } else {
-      void agentStore.loadSessions().catch(() => undefined)
-    }
+    void agentStore.loadRuntimes().catch(() => undefined)
+    void agentStore.loadSessions(filters).catch(() => undefined)
     void listWorkspaces(false)
       .then((items) => {
         const map = new Map(items.map((item) => [item.id, item.name]))
@@ -108,12 +108,13 @@ export default function AgentsPage() {
   }, [])
 
   useEffect(() => {
-    if (!initializedRef.current) return
+    if (lastFilterQueryRef.current === filterQueryKey) return
+    lastFilterQueryRef.current = filterQueryKey
     const timer = window.setTimeout(() => {
       void agentStore.loadSessions(filters).catch(() => undefined)
     }, 250)
     return () => window.clearTimeout(timer)
-  }, [filters])
+  }, [filterQueryKey, filters])
 
   const scheduleListRefresh = useCallback(() => {
     if (refreshTimerRef.current != null) window.clearTimeout(refreshTimerRef.current)
@@ -165,6 +166,7 @@ export default function AgentsPage() {
     () => filterAgentSessions(store.sessions, filters),
     [store.sessions, filters],
   )
+  const filtersApplied = filterQueryKey === buildAgentSessionsQuery(store.sessionFilters, 0)
 
   const agentFilterOptions = useMemo(() => {
     const map = new Map<string, string>()
@@ -184,20 +186,39 @@ export default function AgentsPage() {
   }
 
   const stopSession = async (session: AgentSession) => {
-    if (stopBusy) return
-    setStopBusy(session.id)
-    setStopError(null)
+    if (stopBusyRef.current.has(session.id)) return
+    stopBusyRef.current.add(session.id)
+    setStopBusyIds((current) => ({ ...current, [session.id]: true }))
+    setStopErrors((current) => {
+      const next = { ...current }
+      delete next[session.id]
+      return next
+    })
     try {
       await agentStore.stop(session.id)
       actions.showToast('已请求停止', agentSessionTitle(session), 'ok')
       scheduleListRefresh()
     } catch (caught) {
-      const message = studioErrorText(caught)
-      setStopError(message)
-      actions.showToast('停止会话失败', message, 'error')
+      setStopErrors((current) => ({
+        ...current,
+        [session.id]: studioErrorText(caught),
+      }))
     } finally {
-      setStopBusy(null)
+      stopBusyRef.current.delete(session.id)
+      setStopBusyIds((current) => {
+        const next = { ...current }
+        delete next[session.id]
+        return next
+      })
     }
+  }
+
+  const loadMoreSessions = async () => {
+    const appended = await agentStore.loadMoreSessions()
+    if (appended.length === 0 || agentStore.getState().sessionsNextCursor) return
+    window.requestAnimationFrame(() => {
+      openActionRefs.current.get(appended[0].id)?.focus()
+    })
   }
 
   if (agentSessionId) {
@@ -410,17 +431,27 @@ export default function AgentsPage() {
               <section className="cf-section" aria-label="Agent 会话列表">
                 <div className="between cf-section-head">
                   <div>
-                    <h3>Agent 会话（{filteredSessions.length}）</h3>
+                    <h3>
+                      Agent 会话
+                      {store.sessionsLoaded
+                        ? `（已载入 ${store.sessions.length} 条）`
+                        : ''}
+                    </h3>
                     <p className="cf-muted">
                       同一个会话可在 Chat 与终端视图之间切换；结束后的会话仍保留 transcript 只读查看。
+                      {filtersApplied && filteredSessions.length !== store.sessions.length
+                        ? ` 当前筛选显示 ${filteredSessions.length} 条。`
+                        : ''}
                     </p>
                   </div>
                   <div className="cf-row-wrap">
                     <button
                       type="button"
                       className="btn cf-btn-sm"
-                      onClick={() => void agentStore.loadSessions(undefined, { quiet: true })}
-                      disabled={store.sessionsLoading}
+                      onClick={() =>
+                        void agentStore.loadSessions(filters, { preservePages: true })
+                      }
+                      disabled={store.sessionsLoading || store.sessionsLoadingMore}
                     >
                       <RefreshCw
                         size={13}
@@ -507,14 +538,41 @@ export default function AgentsPage() {
                   ) : null}
                 </div>
 
-                {stopError ? <CfError message={stopError} /> : null}
-                {store.sessionsError && store.sessions.length === 0 ? (
-                  <CfError message={`加载 Agent 会话失败：${store.sessionsError}`} />
+                {store.sessionsError ? (
+                  <div className="cf-feedback-row">
+                    <CfError
+                      message={
+                        store.sessions.length > 0
+                          ? `刷新 Agent 会话失败，当前显示上次结果${
+                              store.sessionsRefreshedAt
+                                ? `（上次成功更新：${formatRelativeTime(store.sessionsRefreshedAt)}）`
+                                : ''
+                            }：${store.sessionsError}`
+                          : `加载 Agent 会话失败：${store.sessionsError}`
+                      }
+                    />
+                    <button
+                      type="button"
+                      className="btn cf-btn-sm"
+                      onClick={() =>
+                        void agentStore.loadSessions(filters, {
+                          preservePages: store.sessionsLoaded && store.sessions.length > 0,
+                        })
+                      }
+                      disabled={store.sessionsLoading}
+                    >
+                      {store.sessionsLoading ? '重试中…' : '重试'}
+                    </button>
+                  </div>
                 ) : null}
                 {store.sessionsLoading && store.sessions.length === 0 ? (
                   <CfLoading label="加载 Agent 会话…" />
                 ) : null}
-                {store.sessionsLoaded && filteredSessions.length === 0 && !store.sessionsLoading ? (
+                {store.sessionsLoaded &&
+                filtersApplied &&
+                filteredSessions.length === 0 &&
+                !store.sessionsLoading &&
+                !store.sessionsError ? (
                   <CfEmpty
                     icon={<Bot size={26} aria-hidden="true" />}
                     title={
@@ -611,6 +669,10 @@ export default function AgentsPage() {
                               type="button"
                               className="btn cf-btn-sm primary"
                               onClick={() => actions.openAgentSession(session.id)}
+                              ref={(node) => {
+                                if (node) openActionRefs.current.set(session.id, node)
+                                else openActionRefs.current.delete(session.id)
+                              }}
                             >
                               <MessageSquare size={13} aria-hidden="true" />
                               打开
@@ -619,10 +681,13 @@ export default function AgentsPage() {
                               type="button"
                               className="btn cf-btn-sm"
                               onClick={() => void stopSession(session)}
-                              disabled={!stoppable || stopBusy === session.id}
+                              disabled={!stoppable || Boolean(stopBusyIds[session.id])}
                               title={stoppable ? '停止 Agent 进程' : '当前状态不可停止'}
+                              aria-describedby={
+                                stopErrors[session.id] ? `agent-stop-error-${session.id}` : undefined
+                              }
                             >
-                              {stopBusy === session.id ? (
+                              {stopBusyIds[session.id] ? (
                                 <Loader2 size={13} className="page-spin" aria-hidden="true" />
                               ) : (
                                 <CircleStop size={13} aria-hidden="true" />
@@ -630,9 +695,92 @@ export default function AgentsPage() {
                               停止
                             </button>
                           </div>
+                          {stopErrors[session.id] ? (
+                            <div
+                              className="cf-session-card-feedback"
+                              id={`agent-stop-error-${session.id}`}
+                              role="alert"
+                            >
+                              <CfError
+                                message={`未能停止「${agentSessionTitle(session)}」：${stopErrors[session.id]}`}
+                              />
+                              <button
+                                type="button"
+                                className="btn cf-btn-sm"
+                                onClick={() => void stopSession(session)}
+                                disabled={!stoppable || Boolean(stopBusyIds[session.id])}
+                              >
+                                重试停止
+                              </button>
+                            </div>
+                          ) : null}
                         </article>
                       )
                     })}
+                  </div>
+                ) : null}
+
+                {filteredSessions.length > 0 ? (
+                  <div
+                    className="cf-session-paging"
+                    aria-live="polite"
+                    aria-atomic="true"
+                    aria-busy={store.sessionsLoadingMore || undefined}
+                  >
+                    <div className="cf-session-paging-status">
+                      <strong>已载入 {store.sessions.length} 条</strong>
+                      <span
+                        className={
+                          filtersApplied &&
+                          !store.sessionsLoading &&
+                          !store.sessionsNextCursor &&
+                          !store.sessionsLoadMoreError
+                            ? 'cf-session-paging-end'
+                            : undefined
+                        }
+                      >
+                        {!filtersApplied || store.sessionsLoading
+                          ? '正在更新会话列表…'
+                          : store.sessionsNextCursor
+                            ? '还有更早的会话'
+                            : store.sessionsLoadMoreError
+                              ? '加载更多会话失败'
+                              : '已加载全部会话'}
+                      </span>
+                    </div>
+                    {filtersApplied &&
+                    !store.sessionsLoading &&
+                    store.sessionsNextCursor ? (
+                      <button
+                        type="button"
+                        className="btn cf-btn-sm cf-session-load-more"
+                        onClick={() => void loadMoreSessions()}
+                        disabled={store.sessionsLoadingMore}
+                        aria-busy={store.sessionsLoadingMore || undefined}
+                      >
+                        {store.sessionsLoadingMore ? (
+                          <Loader2 size={13} className="page-spin" aria-hidden="true" />
+                        ) : store.sessionsLoadMoreError ? (
+                          <RefreshCw size={13} aria-hidden="true" />
+                        ) : (
+                          <ChevronDown
+                            size={14}
+                            className="cf-session-load-more-icon"
+                            aria-hidden="true"
+                          />
+                        )}
+                        {store.sessionsLoadingMore
+                          ? '正在加载更早会话…'
+                          : store.sessionsLoadMoreError
+                            ? '重试加载更多'
+                            : '加载更多会话'}
+                      </button>
+                    ) : null}
+                    {filtersApplied && store.sessionsLoadMoreError ? (
+                      <div className="cf-session-paging-error" role="alert">
+                        <CfError message={`加载更多会话失败：${store.sessionsLoadMoreError}`} />
+                      </div>
+                    ) : null}
                   </div>
                 ) : null}
               </section>

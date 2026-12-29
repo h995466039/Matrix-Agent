@@ -1,7 +1,20 @@
 /* QuickSwitch server-search states, type badges and responsive row metadata. */
 
-.quick-switch .modal-body {
+#panel.quick-switch .modal-body {
+  min-height: min(218px, 38dvh);
+  scrollbar-gutter: stable;
   overscroll-behavior: contain;
+}
+
+#panel.quick-switch[open] {
+  border: 1px solid var(--hairline);
+  border-radius: 14px;
+  box-shadow: 0 16px 48px #0002, 0 2px 8px #0001;
+  animation: studio-menu-in 150ms var(--ease);
+}
+
+#panel.quick-switch .modal-head:has(#query:focus) {
+  border-bottom-color: var(--orca-focus);
 }
 
 .quick-switch .switch-search-note {
@@ -9,7 +22,7 @@
   align-items: center;
   gap: 7px;
   margin: 0;
-  padding: 9px 12px 3px;
+  padding: 0;
   color: var(--muted);
   font-size: 12px;
 }
@@ -38,6 +51,26 @@
   overflow-wrap: anywhere;
 }
 
+.quick-switch .switch-search-error summary {
+  padding: 3px 0;
+  font-size: 12px;
+  color: var(--orca-highlight);
+}
+
+.quick-switch .switch-search-error details[open] span {
+  display: block;
+  max-height: 5lh;
+  overflow: auto;
+  user-select: text;
+}
+
+#panel.quick-switch .switch-empty {
+  margin: 0;
+  padding: 46px 12px;
+  color: var(--muted);
+  text-align: center;
+}
+
 .quick-switch .switch-retry {
   flex: none;
   padding: 3px 9px;
@@ -51,15 +84,24 @@
 #panel.quick-switch #matches .modal-row {
   height: auto;
   min-height: 47px;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 7px 10px;
+  align-items: center;
+  gap: 11px;
+  padding: 8px 12px;
   white-space: normal;
+  transition: none;
+}
+
+#panel.quick-switch #matches .modal-row[aria-selected='true'] :is(b, .switch-mark, .switch-kind) {
+  color: var(--orca-highlight);
+}
+
+#panel.quick-switch #matches .modal-row b {
+  font-size: 14px;
 }
 
 #panel.quick-switch #matches .modal-row .switch-mark {
   flex: none;
-  margin-top: 2px;
+  color: var(--muted);
 }
 
 #panel.quick-switch #matches .modal-row .stack {
@@ -91,18 +133,14 @@
   flex: none;
   max-width: 40%;
   min-width: 0;
-  align-self: flex-start;
+  align-self: center;
 }
 
 .quick-switch .switch-kind {
   flex: none;
   max-width: 100%;
-  padding: 1px 6px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--panel) 70%, transparent);
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 12px;
   line-height: 1.55;
   white-space: nowrap;
   overflow: hidden;

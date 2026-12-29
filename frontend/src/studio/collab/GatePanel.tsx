@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   Bot,
   Check,
@@ -49,17 +49,29 @@ function GateCreateDialog({
   const [taskId, setTaskId] = useState('')
   const [optionsText, setOptionsText] = useState('')
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [titleError, setTitleError] = useState<string | null>(null)
+  const [submitError, setSubmitError] = useState<string | null>(null)
+  const [submitErrorDetail, setSubmitErrorDetail] = useState<string | null>(null)
+  const titleInputRef = useRef<HTMLInputElement>(null)
+  const clearSubmitError = () => {
+    if (submitError) setSubmitError(null)
+    if (submitErrorDetail) setSubmitErrorDetail(null)
+  }
 
   const submit = async (event?: FormEvent) => {
     event?.preventDefault()
     if (busy) return
     if (!title.trim()) {
-      setError('决策门标题不能为空。')
+      setTitleError('决策门标题不能为空。')
+      setSubmitError(null)
+      setSubmitErrorDetail(null)
+      titleInputRef.current?.focus()
       return
     }
     setBusy(true)
-    setError(null)
+    setTitleError(null)
+    setSubmitError(null)
+    setSubmitErrorDetail(null)
     try {
       const options = parseLabelsInput(optionsText)
       const gate = await collabStore.createGate(runId, {
@@ -70,7 +82,8 @@ function GateCreateDialog({
       })
       onCreated(gate)
     } catch (caught) {
-      setError(studioErrorText(caught))
+      setSubmitError('创建决策门失败，已填写内容仍保留。请重试。')
+      setSubmitErrorDetail(studioErrorText(caught))
     } finally {
       setBusy(false)
     }
@@ -98,21 +111,49 @@ function GateCreateDialog({
         </>
       }
     >
-      <form id="cf-gate-create-form" className="cf-form" onSubmit={(event) => void submit(event)}>
-        <CfField label="标题">
+      <form
+        id="cf-gate-create-form"
+        className="cf-form"
+        noValidate
+        onSubmit={(event) => void submit(event)}
+      >
+        <CfField
+          label={
+            <>
+              标题
+              <span className="cf-field-required">必填</span>
+            </>
+          }
+          htmlFor="cf-gate-create-title"
+          error={titleError}
+          errorId="cf-gate-create-title-error"
+        >
           <input
+            id="cf-gate-create-title"
+            ref={titleInputRef}
+            data-initial-focus
             className="cf-input"
             value={title}
-            onChange={(event) => setTitle(event.target.value)}
+            onChange={(event) => {
+              const next = event.target.value
+              setTitle(next)
+              if (titleError && next.trim()) setTitleError(null)
+              clearSubmitError()
+            }}
             placeholder="例如：确认是否切换支付回调重试策略"
             disabled={busy}
+            aria-invalid={Boolean(titleError)}
+            aria-describedby="cf-gate-create-title-error"
           />
         </CfField>
         <CfField label="说明（可选）">
           <textarea
             className="cf-textarea"
             value={description}
-            onChange={(event) => setDescription(event.target.value)}
+            onChange={(event) => {
+              setDescription(event.target.value)
+              clearSubmitError()
+            }}
             rows={3}
             placeholder="补充背景、影响范围或需要裁决的问题…"
             disabled={busy}
@@ -123,7 +164,10 @@ function GateCreateDialog({
             <select
               className="cf-select"
               value={taskId}
-              onChange={(event) => setTaskId(event.target.value)}
+              onChange={(event) => {
+                setTaskId(event.target.value)
+                clearSubmitError()
+              }}
               disabled={busy}
             >
               <option value="">不关联任务</option>
@@ -138,13 +182,18 @@ function GateCreateDialog({
             <input
               className="cf-input"
               value={optionsText}
-              onChange={(event) => setOptionsText(event.target.value)}
+              onChange={(event) => {
+                setOptionsText(event.target.value)
+                clearSubmitError()
+              }}
               placeholder="接受, 拒绝, 需要更多信息"
               disabled={busy}
             />
           </CfField>
         </div>
-        <CfError message={error} />
+        <div className="cf-form-feedback">
+          <CfError summary={submitError} message={submitErrorDetail} />
+        </div>
       </form>
     </ModalDialog>
   )
@@ -154,16 +203,20 @@ function GateCard({
   gate,
   tasks,
   participants,
+  canOperate,
 }: {
   gate: CollabGate
   tasks: CollabTask[]
   participants: CollabParticipant[]
+  canOperate: boolean
 }) {
   const [resolution, setResolution] = useState('')
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [errorDetail, setErrorDetail] = useState<string | null>(null)
   const open = gate.state === 'open'
+  const canResolve = open && canOperate
   const task = gate.taskId ? tasks.find((item) => item.id === gate.taskId) ?? null : null
   const requester = gate.requestedBySessionId
     ? participants.find((item) => item.sessionId === gate.requestedBySessionId) ?? null
@@ -177,14 +230,16 @@ function GateCard({
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (busy || !open) return
+    if (busy || !canResolve) return
     const finalResolution = resolution.trim()
     if (!finalResolution) {
       setError('请填写或选择裁决结果。')
+      setErrorDetail(null)
       return
     }
     setBusy(true)
     setError(null)
+    setErrorDetail(null)
     try {
       await collabStore.resolveGate(gate.id, {
         resolution: finalResolution,
@@ -192,7 +247,8 @@ function GateCard({
       })
       setNote('')
     } catch (caught) {
-      setError(studioErrorText(caught))
+      setError('裁决提交失败，已填写内容仍保留。请重试。')
+      setErrorDetail(studioErrorText(caught))
     } finally {
       setBusy(false)
     }
@@ -244,7 +300,7 @@ function GateCard({
         </div>
       ) : null}
 
-      {open ? (
+      {canResolve ? (
         <form className="cf-gate-resolve" onSubmit={(event) => void submit(event)}>
           <CfField label="裁决结果" htmlFor={`cf-gate-resolution-${gate.id}`}>
             {options.length > 0 ? (
@@ -252,7 +308,11 @@ function GateCard({
                 id={`cf-gate-resolution-${gate.id}`}
                 className="cf-select"
                 value={resolution}
-                onChange={(event) => setResolution(event.target.value)}
+                onChange={(event) => {
+                  setResolution(event.target.value)
+                  if (error) setError(null)
+                  if (errorDetail) setErrorDetail(null)
+                }}
                 disabled={busy}
               >
                 <option value="">请选择裁决结果…</option>
@@ -267,7 +327,11 @@ function GateCard({
                 id={`cf-gate-resolution-${gate.id}`}
                 className="cf-input"
                 value={resolution}
-                onChange={(event) => setResolution(event.target.value)}
+                onChange={(event) => {
+                  setResolution(event.target.value)
+                  if (error) setError(null)
+                  if (errorDetail) setErrorDetail(null)
+                }}
                 placeholder="填写裁决结果（必填）"
                 disabled={busy}
               />
@@ -278,12 +342,18 @@ function GateCard({
               id={`cf-gate-note-${gate.id}`}
               className="cf-input"
               value={note}
-              onChange={(event) => setNote(event.target.value)}
+                onChange={(event) => {
+                  setNote(event.target.value)
+                  if (error) setError(null)
+                  if (errorDetail) setErrorDetail(null)
+                }}
               placeholder="补充说明或后续动作…"
               disabled={busy}
             />
           </CfField>
-          <CfError message={error} />
+          <div className="cf-gate-feedback" aria-live="polite">
+            <CfError summary={error} message={errorDetail} />
+          </div>
           <div className="cf-row-wrap">
             <button type="submit" className="btn primary cf-btn-sm" disabled={busy}>
               {busy ? (
@@ -295,6 +365,10 @@ function GateCard({
             </button>
           </div>
         </form>
+      ) : open ? (
+        <p className="cf-notice cf-notice--warn cf-gate-readonly">
+          Run 已关闭，这里仅保留待裁决记录，不能再提交裁决。
+        </p>
       ) : resolved ? (
         <div className="cf-gate-resolution">
           <small className="cf-muted">裁决结果</small>
@@ -332,6 +406,7 @@ export default function GatePanel({
   const [createOpen, setCreateOpen] = useState(false)
   const sorted = useMemo(() => sortGates(gates), [gates])
   const openCount = sorted.filter((gate) => gate.state === 'open').length
+  const canOperate = runCanOperate(run.state)
 
   return (
     <section className="cf-aside-section" aria-label="决策门">
@@ -346,22 +421,33 @@ export default function GatePanel({
           type="button"
           className="btn cf-btn-sm"
           onClick={() => setCreateOpen(true)}
-          title="新建决策门（operator）"
+          disabled={!canOperate}
+          title={canOperate ? '新建决策门' : 'Run 已关闭，不能新建决策门'}
         >
           <Plus size={12} aria-hidden="true" />
           新建
         </button>
       </div>
       {sorted.length === 0 ? (
-        <p className="cf-muted cf-aside-empty">暂无决策门。需要人工裁决时由操作员或 Agent 创建。</p>
+        <p className="cf-muted cf-aside-empty">
+          {canOperate
+            ? '暂无决策门。需要人工裁决时，可由操作员或 Agent 创建。'
+            : '暂无决策门。已关闭 Run 只展示历史记录。'}
+        </p>
       ) : (
         <div className="cf-gate-list">
           {sorted.map((gate) => (
-            <GateCard key={gate.id} gate={gate} tasks={tasks} participants={participants} />
+            <GateCard
+              key={gate.id}
+              gate={gate}
+              tasks={tasks}
+              participants={participants}
+              canOperate={canOperate}
+            />
           ))}
         </div>
       )}
-      {createOpen ? (
+      {createOpen && canOperate ? (
         <GateCreateDialog
           runId={run.id}
           tasks={tasks}

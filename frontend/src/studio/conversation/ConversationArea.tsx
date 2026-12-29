@@ -63,6 +63,7 @@ export default function ConversationArea() {
   const searchInputRef = useRef<HTMLInputElement>(null)
   const searchReturnFocusRef = useRef<HTMLElement | null>(null)
   const nearBottomRef = useRef(true)
+  const pinnedTopRef = useRef<number | null>(null)
   const jumpLockRef = useRef(false)
   const jumpTimerRef = useRef<number | null>(null)
   const flashTimersRef = useRef<Set<number>>(new Set())
@@ -81,6 +82,11 @@ export default function ConversationArea() {
   const [helpOpen, setHelpOpen] = useState(false)
   const [resyncNotice, setResyncNotice] = useState(false)
   const [completionNotice, setCompletionNotice] = useState('')
+
+  const pinToLatest = useCallback((thread: HTMLElement) => {
+    thread.scrollTop = thread.scrollHeight
+    pinnedTopRef.current = thread.scrollTop
+  }, [])
 
   const isDraft = isDraftKey(activeTab)
   const isFresh = !!activeTab && isDraft && view === 'chat'
@@ -186,6 +192,7 @@ export default function ConversationArea() {
 
   useEffect(() => {
     nearBottomRef.current = true
+    pinnedTopRef.current = null
     jumpLockRef.current = false
     cancelJumpTimer()
     setShowJump(false)
@@ -198,11 +205,9 @@ export default function ConversationArea() {
       el.scrollTop = 0
       return
     }
-    const id = window.requestAnimationFrame(() => {
-      el.scrollTop = el.scrollHeight
-    })
+    const id = window.requestAnimationFrame(() => pinToLatest(el))
     return () => window.cancelAnimationFrame(id)
-  }, [activeTab, view, cancelJumpTimer])
+  }, [activeTab, view, cancelJumpTimer, pinToLatest])
 
   // Count newly appended message items only while the reader is parked away
   // from the bottom. Streaming token updates change scrollKey without adding a
@@ -225,10 +230,10 @@ export default function ConversationArea() {
     const el = threadRef.current
     if (!el) return
     const id = window.requestAnimationFrame(() => {
-      el.scrollTop = el.scrollHeight
+      if (nearBottomRef.current && !jumpLockRef.current) pinToLatest(el)
     })
     return () => window.cancelAnimationFrame(id)
-  }, [scrollKey, view])
+  }, [scrollKey, view, pinToLatest])
 
   // Images, late fonts, expanding tool rows and window resizes change content
   // or viewport height without changing scrollKey. Keep a reader pinned to the
@@ -240,13 +245,13 @@ export default function ConversationArea() {
     const keepPinned = () => {
       if (viewRef.current !== 'chat') return
       if (!nearBottomRef.current || jumpLockRef.current) return
-      thread.scrollTop = thread.scrollHeight
+      pinToLatest(thread)
     }
     const observer = new ResizeObserver(keepPinned)
     observer.observe(pageNode)
     observer.observe(thread)
     return () => observer.disconnect()
-  }, [activeTab])
+  }, [activeTab, pinToLatest])
 
   // Keep the visible input value and active search hit in sync with the query.
   useEffect(() => {
@@ -384,8 +389,9 @@ export default function ConversationArea() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || event.keyCode === 229) return
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
       const target = event.target instanceof HTMLElement ? event.target : null
+      if (target?.closest('#hBench') || document.querySelector('#shell[data-bench-expanded]')) return
       const editing = Boolean(
         target &&
           (target.tagName === 'INPUT' ||
@@ -452,6 +458,10 @@ export default function ConversationArea() {
       jumpTimerRef.current = window.setTimeout(finishJump, SMOOTH_JUMP_IDLE_MS)
       return
     }
+    // A scroll event from the previous auto-pin can arrive after new lines or
+    // a taller composer have changed the distance. The reader did not move.
+    if (nearBottomRef.current && el.scrollTop === pinnedTopRef.current) return
+    pinnedTopRef.current = null
     nearBottomRef.current = metrics.nearBottom
     setShowJump(metrics.showJump)
     if (metrics.nearBottom) {
@@ -470,7 +480,7 @@ export default function ConversationArea() {
     setUnseenCount(0)
     setUnseenAnchorId(null)
     if (prefersReducedMotion() || typeof el.scrollTo !== 'function') {
-      el.scrollTop = el.scrollHeight
+      pinToLatest(el)
       return
     }
     // Smooth scrolling emits intermediate scroll events whose distance still
@@ -480,7 +490,7 @@ export default function ConversationArea() {
     jumpLockRef.current = true
     jumpTimerRef.current = window.setTimeout(finishJump, SMOOTH_JUMP_FALLBACK_MS)
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
-  }, [cancelJumpTimer, finishJump])
+  }, [cancelJumpTimer, finishJump, pinToLatest])
 
   if (!activeTab) {
     return (
@@ -499,6 +509,7 @@ export default function ConversationArea() {
     return (
       <main id="desk" className="fresh conv-desk">
         <NewSession tabKey={activeTab} />
+        {helpOpen ? <ShortcutHelpDialog onClose={() => setHelpOpen(false)} /> : null}
       </main>
     )
   }

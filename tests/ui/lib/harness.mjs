@@ -190,12 +190,15 @@ export async function stopRelay(child) {
 }
 
 export function apiFactory(server) {
+  let writeSequence = 0
   return async function api(method, path, body) {
+    const write = method !== 'GET' && method !== 'HEAD'
     const response = await fetch(`${server.apiUrl}${path}`, {
       method,
       headers: {
         accept: 'application/json',
         ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+        ...(write ? { 'idempotency-key': `harness-${process.pid}-${++writeSequence}` } : {}),
         ...(server.token ? { authorization: `Bearer ${server.token}` } : {}),
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),

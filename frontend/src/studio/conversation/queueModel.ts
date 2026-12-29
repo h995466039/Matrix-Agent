@@ -30,6 +30,7 @@ export interface FollowUpQueueState {
   pauseReason: string
   waitGenId: string | null
   pendingSend: boolean
+  editing?: { id: string; body: string }
 }
 
 export type GenerationTerminalState =
@@ -145,7 +146,17 @@ export function normalizeFollowUpQueue(value: unknown): FollowUpQueueState {
   const waitGenId =
     typeof value.waitGenId === 'string' && value.waitGenId ? value.waitGenId : null
   const pendingSend = value.pendingSend === true
-  return { items, paused, pauseReason, waitGenId, pendingSend }
+  const queue: FollowUpQueueState = { items, paused, pauseReason, waitGenId, pendingSend }
+  const editing = value.editing
+  if (
+    isRecord(editing) &&
+    typeof editing.id === 'string' &&
+    typeof editing.body === 'string' &&
+    items.some((item) => item.id === editing.id)
+  ) {
+    queue.editing = { id: editing.id, body: editing.body }
+  }
+  return queue
 }
 
 export function parseFollowUpQueues(raw: string | null | undefined): Record<string, FollowUpQueueState> {
@@ -268,7 +279,7 @@ export function markWaitingGeneration(
 export function claimNextForSend(
   queue: FollowUpQueueState,
 ): { queue: FollowUpQueueState; item: QueuedFollowUp } | null {
-  if (queue.paused || queue.pendingSend || queue.items.length === 0) return null
+  if (queue.paused || queue.editing || queue.pendingSend || queue.items.length === 0) return null
   const [item, ...rest] = queue.items
   if (!item) return null
   return {
@@ -294,8 +305,7 @@ export function commitFollowUpSend(
   return {
     ...queue,
     pendingSend: false,
-    paused: false,
-    pauseReason: '',
+    // A user may have cancelled an edit on a remaining item during this send.
     waitGenId: generationId,
   }
 }
@@ -320,7 +330,7 @@ export function handleGenerationTerminal(
   generationId: string,
   state: GenerationTerminalState,
 ): { queue: FollowUpQueueState; action: 'none' | 'send_next' | 'paused' } {
-  if (queue.pendingSend) return { queue, action: 'none' }
+  if (queue.pendingSend || queue.editing) return { queue, action: 'none' }
   if (queue.waitGenId && queue.waitGenId !== generationId) {
     return { queue, action: 'none' }
   }

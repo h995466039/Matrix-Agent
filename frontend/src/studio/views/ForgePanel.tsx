@@ -64,6 +64,62 @@ function hasControlCharacters(value: string): boolean {
   return false
 }
 
+interface ForgePrDraft {
+  title: string
+  body: string
+  base: string
+  head: string
+  draft: boolean
+}
+
+interface ForgePrDraftRecord {
+  draft: ForgePrDraft
+  auto: ForgePrDraft
+  deliveryKey: string
+}
+
+interface ForgePrSubmission extends ForgePrDraft {
+  projectId: string
+  remoteName: string | null
+}
+
+const EMPTY_FORGE_PR_DRAFT: ForgePrDraft = {
+  title: '',
+  body: '',
+  base: '',
+  head: '',
+  draft: false,
+}
+
+function sameForgePrDraft(left: ForgePrDraft, right: ForgePrDraft): boolean {
+  return (
+    left.title === right.title &&
+    left.body === right.body &&
+    left.base === right.base &&
+    left.head === right.head &&
+    left.draft === right.draft
+  )
+}
+
+function forgeDeliveryKey(markdown: string, fallbackTitle: string): string {
+  return `${fallbackTitle}\u0000${markdown}`
+}
+
+function autoForgePrDraft(
+  project: HandoffProjectEntry,
+  markdown: string,
+  fallbackTitle: string,
+): ForgePrDraft {
+  const draft = buildForgePrDraft(markdown, fallbackTitle)
+  return {
+    title: draft.title,
+    body: draft.body,
+    base: project.remote?.compareBase || 'main',
+    head: project.remote?.branch || project.projectBranch || '',
+    draft: false,
+  }
+}
+
 export default function ForgePanel({
   conversationId,
   projects,
@@ -176,16 +232,23 @@ export default function ForgePanel({
 
   // ----- PR / MR creation modal -------------------------------------------
   const [modalOpen, setModalOpen] = useState(false)
-  const [prTitle, setPrTitle] = useState('')
-  const [prBody, setPrBody] = useState('')
-  const [prBase, setPrBase] = useState('')
-  const [prHead, setPrHead] = useState('')
-  const [prDraft, setPrDraft] = useState(false)
+  const [prForm, setPrForm] = useState<ForgePrDraft>(EMPTY_FORGE_PR_DRAFT)
+  const [prAuto, setPrAuto] = useState<ForgePrDraft>(EMPTY_FORGE_PR_DRAFT)
+  const [prRestored, setPrRestored] = useState(false)
+  const [prSubmission, setPrSubmission] = useState<ForgePrSubmission | null>(null)
   const [prKey, setPrKey] = useState(() => newIdempotencyKey('forge-pr'))
   const [prSubmitting, setPrSubmitting] = useState(false)
   const [prError, setPrError] = useState<string | null>(null)
   const [prResult, setPrResult] = useState<ForgePrCreateResult | null>(null)
   const [createdResult, setCreatedResult] = useState<ForgePrCreateResult | null>(null)
+  const modalRef = useRef<HTMLDivElement | null>(null)
+  const prDraftsRef = useRef<Record<string, ForgePrDraftRecord>>({})
+  const prSubmittingRef = useRef(false)
+  const prTitle = prForm.title
+  const prBody = prForm.body
+  const prBase = prForm.base
+  const prHead = prForm.head
+  const prDraft = prForm.draft
 
   useEffect(() => {
     setIssueResult(null)
@@ -196,33 +259,90 @@ export default function ForgePanel({
     setModalOpen(false)
     setPrError(null)
     setPrResult(null)
+    setPrSubmission(null)
+    setPrRestored(false)
   }, [selectedId])
 
   useEffect(() => {
     if (!modalOpen) return undefined
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const focusFrame = window.requestAnimationFrame(() => {
+      const root = modalRef.current
+      if (!root) return
+      const initial =
+        root.querySelector<HTMLElement>('[data-initial-focus]') ??
+        root.querySelector<HTMLElement>(
+          'input:not(:disabled), textarea:not(:disabled), button:not(:disabled)',
+        ) ??
+        root
+      initial.focus({ preventScroll: true })
+    })
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !prSubmitting) {
+      if (event.key === 'Escape') {
+        if (prSubmittingRef.current) return
+        event.preventDefault()
         setModalOpen(false)
         setPrError(null)
+        setPrRestored(false)
+        setPrSubmission(null)
+        return
+      }
+      if (event.key !== 'Tab') return
+      const root = modalRef.current
+      if (!root) return
+      const focusable = Array.from(
+        root.querySelectorAll<HTMLElement>(
+          'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((node) => node.offsetParent !== null)
+      if (focusable.length === 0) {
+        event.preventDefault()
+        root.focus()
+        return
+      }
+      const first = focusable[0]
+      const last = focusable[focusable.length - 1]
+      const active = document.activeElement
+      if (event.shiftKey && (active === first || !root.contains(active))) {
+        event.preventDefault()
+        last.focus()
+      } else if (!event.shiftKey && (active === last || !root.contains(active))) {
+        event.preventDefault()
+        first.focus()
       }
     }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [modalOpen, prSubmitting])
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.cancelAnimationFrame(focusFrame)
+      document.removeEventListener('keydown', onKeyDown)
+      if (previous?.isConnected) previous.focus({ preventScroll: true })
+    }
+  }, [modalOpen])
 
   const openPrModal = () => {
     if (!selectedProject) return
-    const draft = buildForgePrDraft(markdown, fallbackTitle)
-    const base = selectedProject.remote?.compareBase || 'main'
-    const head = selectedProject.remote?.branch || selectedProject.projectBranch || ''
-    setPrTitle(draft.title)
-    setPrBody(draft.body)
-    setPrBase(base)
-    setPrHead(head)
-    setPrDraft(false)
+    const auto = autoForgePrDraft(selectedProject, markdown, fallbackTitle)
+    const deliveryKey = forgeDeliveryKey(markdown, fallbackTitle)
+    const stored = prDraftsRef.current[selectedProject.projectId]
+    const sameDelivery = stored?.deliveryKey === deliveryKey
+    const restored = Boolean(
+      stored && sameDelivery && !sameForgePrDraft(stored.draft, stored.auto),
+    )
+    if (stored && !sameDelivery) delete prDraftsRef.current[selectedProject.projectId]
+    setPrAuto(auto)
+    setPrForm(restored ? stored.draft : auto)
+    setPrRestored(restored)
+    if (restored) {
+      prDraftsRef.current[selectedProject.projectId] = {
+        draft: stored.draft,
+        auto,
+        deliveryKey,
+      }
+    }
     setPrKey(newIdempotencyKey('forge-pr'))
     setPrError(null)
     setPrResult(null)
+    setPrSubmission(null)
     setModalOpen(true)
   }
 
@@ -230,11 +350,42 @@ export default function ForgePanel({
     if (prSubmitting) return
     setModalOpen(false)
     setPrError(null)
+    setPrRestored(false)
+    setPrSubmission(null)
   }
 
-  const markDirty = () => {
+  const patchPrForm = (patch: Partial<ForgePrDraft>) => {
+    const next = { ...prForm, ...patch }
+    setPrForm(next)
+    if (selectedProject) {
+      prDraftsRef.current[selectedProject.projectId] = {
+        draft: next,
+        auto: prAuto,
+        deliveryKey: forgeDeliveryKey(markdown, fallbackTitle),
+      }
+    }
     setPrKey(newIdempotencyKey('forge-pr'))
     setPrError(null)
+  }
+
+  const restoreAutomaticPrDraft = () => {
+    if (!selectedProject) return
+    delete prDraftsRef.current[selectedProject.projectId]
+    setPrForm(prAuto)
+    setPrRestored(false)
+    setPrKey(newIdempotencyKey('forge-pr'))
+    setPrError(null)
+    window.requestAnimationFrame(() => {
+      modalRef.current?.querySelector<HTMLElement>('[data-initial-focus]')?.focus({
+        preventScroll: true,
+      })
+    })
+  }
+
+  const discardSavedPrDraft = () => {
+    if (prSubmitting) return
+    if (selectedProject) delete prDraftsRef.current[selectedProject.projectId]
+    closePrModal()
   }
 
   const titleError = useMemo(() => {
@@ -267,32 +418,46 @@ export default function ForgePanel({
   )
 
   const handleConfirmCreate = async () => {
-    if (!selectedProject || !canSubmit) return
+    if (!selectedProject || !canSubmit || prSubmittingRef.current) return
+    const remoteName = safeForgeRemoteName(selectedProject.remote?.name)
+    const submission: ForgePrSubmission = {
+      projectId: selectedProject.projectId,
+      remoteName: remoteName || null,
+      title: prForm.title.trim(),
+      body: prForm.body,
+      base: prForm.base.trim(),
+      head: prForm.head.trim(),
+      draft: prForm.draft,
+    }
+    prSubmittingRef.current = true
+    setPrSubmission(submission)
     setPrSubmitting(true)
     setPrError(null)
     try {
-      const remoteName = safeForgeRemoteName(selectedProject.remote?.name)
       const result = await createForgePr(
         {
-          projectId: selectedProject.projectId,
+          projectId: submission.projectId,
           ...(conversationId ? { conversationId } : {}),
-          title: prTitle.trim(),
-          body: prBody,
-          ...(prBase.trim() ? { base: prBase.trim() } : {}),
-          ...(prHead.trim() ? { head: prHead.trim() } : {}),
-          draft: prDraft,
+          title: submission.title,
+          body: submission.body,
+          ...(submission.base ? { base: submission.base } : {}),
+          ...(submission.head ? { head: submission.head } : {}),
+          draft: submission.draft,
           confirm: true,
-          ...(remoteName ? { remoteName } : {}),
+          ...(submission.remoteName ? { remoteName: submission.remoteName } : {}),
         },
         prKey,
       )
+      delete prDraftsRef.current[submission.projectId]
       setPrResult(result)
       setCreatedResult(result)
+      setPrRestored(false)
       setChecks(null)
       setChecksError(null)
     } catch (error) {
       setPrError(forgeErrorText(error))
     } finally {
+      prSubmittingRef.current = false
       setPrSubmitting(false)
     }
   }
@@ -733,16 +898,19 @@ export default function ForgePanel({
               }}
             >
               <div
+                ref={modalRef}
                 className="ev-forge-modal"
                 role="dialog"
                 aria-modal="true"
-                aria-label="创建 PR / MR 确认"
+                aria-labelledby="ev-forge-modal-title"
+                aria-busy={prSubmitting}
                 data-testid="forge-pr-modal"
+                tabIndex={-1}
               >
                 <header className="ev-forge-modal-head">
                   <div className="ev-row">
                     <GitPullRequest size={15} aria-hidden="true" />
-                    <h3>
+                    <h3 id="ev-forge-modal-title">
                       创建 {provider === 'gitlab' ? 'Merge Request' : 'Pull Request'} ·{' '}
                       {providerLabelForCli}
                     </h3>
@@ -763,8 +931,18 @@ export default function ForgePanel({
                     <div className="ev-forge-success" role="status">
                       <div className="ev-row">
                         <CheckCircle2 size={16} className="ev-ic-ok" aria-hidden="true" />
-                        <strong>CLI 已返回创建结果</strong>
+                        <strong>
+                          已创建 {prResult.provider === 'gitlab' ? 'MR' : 'PR'} · {prResult.title}
+                        </strong>
                       </div>
+                      {prSubmission ? (
+                        <details className="ev-forge-submitted">
+                          <summary>
+                            查看已发送正文 · {prSubmission.body.length.toLocaleString('zh-CN')} 字符
+                          </summary>
+                          <pre>{prSubmission.body || '（空正文）'}</pre>
+                        </details>
+                      ) : null}
                       {prResult.url ? (
                         <>
                           <p className="ev-muted">真实 PR/MR 链接（来自 CLI 输出）：</p>
@@ -779,6 +957,14 @@ export default function ForgePanel({
                             {prResult.url}
                           </a>
                           <dl className="ev-handoff-kv ev-forge-result-kv">
+                            {prSubmission ? (
+                              <div>
+                                <dt>项目</dt>
+                                <dd>
+                                  <code>{prSubmission.projectId}</code>
+                                </dd>
+                              </div>
+                            ) : null}
                             <div>
                               <dt>分支</dt>
                               <dd>
@@ -913,6 +1099,36 @@ export default function ForgePanel({
                             ) : null}
                           </div>
 
+                          {prRestored && !prSubmitting ? (
+                            <div className="ev-forge-draft-notice" role="status">
+                              <span>
+                                已恢复上次未提交的 PR / MR 草稿。关闭弹层不会丢弃这些修改。
+                              </span>
+                              <div className="ev-row ev-wrap">
+                                <button
+                                  type="button"
+                                  className="ev-btn ev-btn--sm"
+                                  onClick={restoreAutomaticPrDraft}
+                                >
+                                  还原自动生成内容
+                                </button>
+                                <button
+                                  type="button"
+                                  className="ev-btn ev-btn--sm"
+                                  onClick={discardSavedPrDraft}
+                                >
+                                  舍弃草稿并关闭
+                                </button>
+                              </div>
+                            </div>
+                          ) : null}
+
+                          {prSubmitting ? (
+                            <InlineNotice tone="info" icon={<RefreshCw size={15} />}>
+                              已冻结本次提交内容，正在等待 CLI 返回。等待期间仍可选择并复制正文。
+                            </InlineNotice>
+                          ) : null}
+
                           <label className="ev-field">
                             <span>
                               标题（必填，最多 {FORGE_TITLE_MAX} 字符）
@@ -921,14 +1137,16 @@ export default function ForgePanel({
                               type="text"
                               value={prTitle}
                               onChange={(event) => {
-                                setPrTitle(event.target.value)
-                                markDirty()
+                                patchPrForm({ title: event.target.value })
                               }}
                               placeholder="PR / MR 标题"
                               spellCheck={false}
                               autoComplete="off"
                               aria-label="PR 或 MR 标题"
                               aria-invalid={Boolean(titleError)}
+                              aria-readonly={prSubmitting}
+                              readOnly={prSubmitting}
+                              data-initial-focus
                               autoFocus
                             />
                             {titleError ? <small className="ev-handoff-error">{titleError}</small> : null}
@@ -942,13 +1160,14 @@ export default function ForgePanel({
                             <textarea
                               value={prBody}
                               onChange={(event) => {
-                                setPrBody(event.target.value)
-                                markDirty()
+                                patchPrForm({ body: event.target.value })
                               }}
                               rows={9}
                               placeholder="PR / MR 正文"
                               aria-label="PR 或 MR 正文"
                               aria-invalid={Boolean(bodyError)}
+                              aria-readonly={prSubmitting}
+                              readOnly={prSubmitting}
                               spellCheck={false}
                             />
                             {bodyError ? <small className="ev-handoff-error">{bodyError}</small> : null}
@@ -961,14 +1180,14 @@ export default function ForgePanel({
                                 type="text"
                                 value={prBase}
                                 onChange={(event) => {
-                                  setPrBase(event.target.value)
-                                  markDirty()
+                                  patchPrForm({ base: event.target.value })
                                 }}
                                 placeholder="main"
                                 spellCheck={false}
                                 autoComplete="off"
                                 aria-label="基分支 base"
                                 aria-invalid={Boolean(baseError)}
+                                readOnly={prSubmitting}
                               />
                               {baseError ? <small className="ev-handoff-error">{baseError}</small> : null}
                             </label>
@@ -978,14 +1197,14 @@ export default function ForgePanel({
                                 type="text"
                                 value={prHead}
                                 onChange={(event) => {
-                                  setPrHead(event.target.value)
-                                  markDirty()
+                                  patchPrForm({ head: event.target.value })
                                 }}
                                 placeholder="当前本地分支"
                                 spellCheck={false}
                                 autoComplete="off"
                                 aria-label="头分支 head"
                                 aria-invalid={Boolean(headError || sameBranchError)}
+                                readOnly={prSubmitting}
                               />
                               {headError ? (
                                 <small className="ev-handoff-error">{headError}</small>
@@ -1003,9 +1222,9 @@ export default function ForgePanel({
                               type="checkbox"
                               checked={prDraft}
                               onChange={(event) => {
-                                setPrDraft(event.target.checked)
-                                markDirty()
+                                patchPrForm({ draft: event.target.checked })
                               }}
+                              disabled={prSubmitting}
                               aria-label="创建为草稿 Draft"
                             />
                             <span>创建为 Draft（草稿）</span>

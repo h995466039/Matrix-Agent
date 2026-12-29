@@ -51,6 +51,11 @@ export function isUserMessageItem(item: PresentationItemLike): boolean {
   return item.authorRef === 'user'
 }
 
+export function messageSender(author?: string | null): string {
+  const name = author?.trim()
+  return !name || name === '你' || name === 'user' ? '我' : name
+}
+
 export function userMessageIds(items: ReadonlyArray<PresentationItemLike>): string[] {
   const ids: string[] = []
   for (const item of items) {

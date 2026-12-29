@@ -1,0 +1,231 @@
+/* Orca-inspired navigation hierarchy: grouped icon rail, framed section
+ * headers and quiet count chips. Existing controls and sizing hooks remain. */
+
+#hNav > .shortcuts > .shortcut-group {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  padding-top: 9px;
+  gap: 3px;
+}
+
+#hNav > .shortcuts > .shortcut-group:first-child {
+  padding-top: 0;
+}
+
+#hNav > .shortcuts > .shortcut-group:not(:first-child)::before,
+#navRail .shortcut-group:not(:first-child)::before {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 12px;
+  right: 12px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--line) 25%, var(--line) 75%, transparent);
+  pointer-events: none;
+}
+
+#hNav > .shortcuts > .shortcut-group:not(:first-child)::after,
+#navRail .shortcut-group:not(:first-child)::after {
+  content: '';
+  position: absolute;
+  top: 1px;
+  left: 20px;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--orca-focus);
+  opacity: 0.48;
+  pointer-events: none;
+}
+
+:is(#hNav, #navRail) > .shortcuts .shortcut-group .create {
+  margin-bottom: 0;
+}
+
+:is(#hNav, #navRail) > .shortcuts button[aria-current='page']::before,
+:is(#hNav, #navRail) > .shortcuts button[aria-pressed='true']::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: -6px;
+  width: 3px;
+  height: 15px;
+  border-radius: 0 3px 3px 0;
+  background: var(--orca-focus);
+  box-shadow: 0 0 9px color-mix(in srgb, var(--orca-focus) 55%, transparent);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+:is(#hNav, #navRail) > .shortcuts button[aria-current='page'] > svg,
+:is(#hNav, #navRail) > .shortcuts button[aria-pressed='true'] > svg {
+  color: var(--orca-focus);
+}
+
+#navRail > .shortcuts {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  gap: 3px;
+}
+
+#navRail .shortcut-group {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  padding-top: 9px;
+  gap: 3px;
+}
+
+#navRail .shortcut-group:first-child {
+  padding-top: 0;
+}
+
+#navTree .rail-label {
+  position: relative;
+  height: var(--nav-heading);
+  margin: 8px 0 4px;
+  /* The 1px frame + 1px padding reproduces the original 2px inset, keeping
+   * chevrons, avatars and row icons on one shared centerline. */
+  padding: 3px 1px;
+  border: 1px solid color-mix(in srgb, var(--line) 74%, transparent);
+  border-radius: 10px;
+  background:
+    linear-gradient(
+      105deg,
+      color-mix(in srgb, var(--orca-card) 82%, transparent),
+      color-mix(in srgb, var(--orca-card) 48%, transparent)
+    );
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, #ffffff 34%, transparent),
+    0 1px 2px color-mix(in srgb, #000000 5%, transparent);
+  transition:
+    border-color 130ms var(--ease),
+    background-color 130ms var(--ease),
+    box-shadow 130ms var(--ease);
+}
+
+#navTree .nav-search + .rail-label {
+  margin-top: 7px;
+}
+
+#navTree .rail-label::before {
+  content: '';
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  left: -1px;
+  width: 2px;
+  border-radius: 0 2px 2px 0;
+  background: color-mix(in srgb, var(--muted) 48%, transparent);
+  transition:
+    background-color 130ms var(--ease),
+    box-shadow 130ms var(--ease);
+  pointer-events: none;
+}
+
+#navTree .rail-label:hover,
+#navTree .rail-label:focus-within {
+  border-color: color-mix(in srgb, var(--orca-focus) 34%, var(--line));
+  background:
+    linear-gradient(
+      105deg,
+      color-mix(in srgb, var(--orca-card) 94%, transparent),
+      color-mix(in srgb, var(--orca-card) 62%, transparent)
+    );
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, #ffffff 42%, transparent),
+    0 2px 6px color-mix(in srgb, #000000 7%, transparent);
+}
+
+#navTree .rail-label:focus-within::before,
+#navTree .rail-label[data-active='true']::before {
+  background: var(--orca-focus);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--orca-focus) 46%, transparent);
+}
+
+#navTree .rail-label > button.flex:not(.icon) {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+}
+
+#navTree .nav-section-label {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--orca-text);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.005em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#navTree .nav-section-count {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  min-width: 19px;
+  height: 18px;
+  margin-left: auto;
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, var(--line) 84%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--orca-soft) 84%, transparent);
+  color: var(--muted);
+  font: 500 10.5px/1 var(--studio-font);
+  font-variant-numeric: tabular-nums;
+}
+
+#navTree .rail-label[data-active='true'] .nav-section-count {
+  border-color: color-mix(in srgb, var(--orca-focus) 34%, var(--line));
+  background: color-mix(in srgb, var(--selected) 82%, transparent);
+  color: var(--orca-highlight);
+}
+
+#navTree .rail-label > .icon {
+  border-radius: 7px;
+}
+
+#navTree .rail-label > .bot-arrow {
+  background: color-mix(in srgb, var(--orca-soft) 58%, transparent);
+}
+
+#navTree .rail-label > .bot-arrow:hover {
+  background: var(--hover);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduce-motion]) #hNav > .shortcuts > .shortcut-group {
+    animation: studio-nav-group-in 260ms var(--ease) both;
+  }
+
+  :root:not([data-reduce-motion]) #hNav > .shortcuts > .shortcut-group:nth-child(2) {
+    animation-delay: 35ms;
+  }
+
+  :root:not([data-reduce-motion]) #hNav > .shortcuts > .shortcut-group:nth-child(3) {
+    animation-delay: 70ms;
+  }
+}
+
+@keyframes studio-nav-group-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

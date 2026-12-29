@@ -276,6 +276,10 @@ test('session filters and query builder support search, agent, state, space and 
     buildAgentSessionsQuery({ q: '支付 回调', agentId: 'codex', state: 'running', spaceId: 'SPC-1', projectId: 'PRJ-1', runId: 'RUN-1' }, 25),
     '?q=%E6%94%AF%E4%BB%98+%E5%9B%9E%E8%B0%83&agentId=codex&state=running&spaceId=SPC-1&projectId=PRJ-1&runId=RUN-1&limit=25',
   )
+  assert.equal(
+    buildAgentSessionsQuery({ q: '旧会话' }, 80, 'cursor/page=='),
+    '?q=%E6%97%A7%E4%BC%9A%E8%AF%9D&cursor=cursor%2Fpage%3D%3D&limit=80',
+  )
   assert.equal(buildAgentSessionsQuery({}, 0), '')
 })
 
@@ -337,6 +341,83 @@ test('event/terminal/message normalizers tolerate wire variants', () => {
   assert.deepEqual(queued.map((item) => item.id), ['M0', 'M1'])
   assert.equal(queued[1].state, 'delivered')
   assert.deepEqual(queuedOutgoingMessages(queued).map((item) => item.id), ['M0'])
+})
+
+test('mergeMessageLists reconciles event and response IDs by client request without hiding intentional repeats', () => {
+  const eventRow = normalizeAgentMessage({
+    id: 'evt-7',
+    sessionId: 'AGS-1',
+    clientRequestId: 'CLIENT-9',
+    direction: 'in',
+    body: '同一次发送',
+    state: 'queued',
+    createdAt: '2026-12-25T11:00:02.000Z',
+  })
+  const responseRow = normalizeAgentMessage({
+    id: 'MSG-9',
+    sessionId: 'AGS-1',
+    clientRequestId: 'CLIENT-9',
+    direction: 'in',
+    body: '同一次发送',
+    state: 'delivered',
+    createdAt: '2026-12-25T11:00:02.120Z',
+  })
+  const intentionalRepeat = normalizeAgentMessage({
+    id: 'MSG-10',
+    sessionId: 'AGS-1',
+    clientRequestId: 'CLIENT-10',
+    direction: 'in',
+    body: '同一次发送',
+    state: 'delivered',
+    createdAt: '2026-12-25T11:00:02.120Z',
+  })
+
+  for (const merged of [
+    mergeMessageLists([eventRow], [responseRow, intentionalRepeat]),
+    mergeMessageLists([responseRow], [eventRow, intentionalRepeat]),
+  ]) {
+    assert.equal(merged.length, 2)
+    const reconciled = merged.find((item) => item.clientRequestId === 'CLIENT-9')
+    assert.equal(reconciled?.id, 'MSG-9')
+    assert.equal(reconciled?.state, 'delivered')
+    assert.equal(reconciled?.createdAt, '2026-12-25T11:00:02.000Z')
+    assert.ok(merged.some((item) => item.clientRequestId === 'CLIENT-10'))
+  }
+})
+
+test('mergeAgentTimeline uses backend clientId to keep one event and response bubble', () => {
+  const events = [
+    {
+      seq: 12,
+      kind: 'message',
+      role: 'user',
+      payload: {
+        clientId: 'CLIENT-12',
+        direction: 'in',
+        body: '迟到确认',
+        state: 'queued',
+      },
+      createdAt: '2026-12-25T11:00:02.000Z',
+    },
+  ]
+  const derived = messagesFromEvents(events, 'AGS-1')
+  assert.equal(derived[0].clientRequestId, 'CLIENT-12')
+  const messages = mergeMessageLists(derived, [
+    normalizeAgentMessage({
+      id: 'MSG-12',
+      sessionId: 'AGS-1',
+      clientRequestId: 'CLIENT-12',
+      direction: 'in',
+      body: '迟到确认',
+      state: 'applied',
+      createdAt: '2026-12-25T11:00:02.120Z',
+    }),
+  ])
+  const timeline = mergeAgentTimeline({ events, messages, agentName: 'Pi' })
+
+  assert.equal(timeline.length, 1)
+  assert.equal(timeline[0].key, 'msg:MSG-12')
+  assert.equal(timeline[0].messageState, 'applied')
 })
 
 test('mergeAgentTimeline merges events and messages chronologically with honest PTY labeling', () => {

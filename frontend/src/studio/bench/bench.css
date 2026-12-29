@@ -49,7 +49,13 @@
   color: var(--accent);
 }
 
-#hBench .bench-dock .bench-close {
+/* The compact window layout hides secondary dock icons by default. */
+#hBench .bench-dock button > svg {
+  display: block;
+  flex: none;
+}
+
+#hBench .bench-dock :is(.bench-close, .bench-expand) {
   margin-left: 0;
   flex: none;
   width: 30px;
@@ -61,7 +67,7 @@
   color: var(--muted);
 }
 
-#hBench .bench-dock .bench-close:hover:not(:disabled) {
+#hBench .bench-dock :is(.bench-close, .bench-expand):hover:not(:disabled) {
   color: var(--fg);
   background: var(--hover);
 }
@@ -147,40 +153,56 @@
   overflow: hidden;
 }
 
-.bench-view-enter {
-  will-change: transform, opacity;
+.bench-tool-host[hidden] {
+  display: none;
 }
 
 @keyframes bench-view-in {
   from {
-    opacity: 0;
-    transform: translateX(10px);
+    opacity: 0.65;
+    transform: translateY(3px);
   }
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  :root:not([data-reduce-motion]) .bench-view-enter {
-    animation: bench-view-in 0.24s var(--ease) both;
+  :root:not([data-reduce-motion]) .bench-body > :not([hidden]) {
+    animation: bench-view-in 150ms var(--ease);
+  }
+
+  :root:not([data-reduce-motion]) #hBench :is(.bench-dock, .bench-subtabs) button {
+    transition: color 120ms ease, background-color 120ms ease;
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .bench-view-enter {
-    animation: none !important;
-  }
-}
-
-:root[data-reduce-motion] .bench-view-enter {
-  animation: none !important;
-}
-
-@container (max-width: 440px) {
+@container (max-width: 535px) {
   #hBench .bench-dock-tab {
     gap: 0;
-    padding-inline: 7px;
+    flex: 1 1 auto;
+    justify-content: center;
+    padding-inline: 5px;
   }
 
-  #hBench .bench-dock-tab > svg {
+  #hBench .bench-dock button.bench-dock-tab > svg {
+    display: none;
+  }
+}
+
+@container (max-width: 358px) {
+  #hBench .bench-dock-tab > span {
+    display: none;
+  }
+
+  #hBench .bench-dock button.bench-dock-tab > svg {
+    display: block;
+  }
+
+  #hBench .bench-subtabs button {
+    flex: 1 1 auto;
+    justify-content: center;
+    padding-inline: 4px;
+  }
+
+  #hBench .bench-subtabs button > svg {
     display: none;
   }
 }
@@ -643,8 +665,8 @@
 
 .bench-kv {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 7px 14px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 142px), 1fr));
+  gap: 10px 16px;
   margin: 0;
 }
 
@@ -657,7 +679,7 @@
 
 .bench-kv dt {
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   letter-spacing: 0.02em;
 }
@@ -786,20 +808,11 @@
   display: none;
 }
 
-.bench-footnote {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  margin: 0;
-  padding: 10px 14px 0;
-  color: var(--muted);
-  font-size: 11.5px;
-}
-
 /* diff tab */
 
 .bench-diff {
-  overflow: hidden;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 
 #hBench .pathbar.bench-pathbar {
@@ -816,7 +829,7 @@
   gap: 6px;
   min-width: 0;
   flex: 1;
-  font-size: 12px;
+  font-size: 12.5px;
 }
 
 .bench-pathbar .path > svg {
@@ -831,7 +844,7 @@
   padding: 1px 5px;
   border-radius: 4px;
   border: 1px solid color-mix(in srgb, var(--muted) 24%, transparent);
-  font: 600 10.5px var(--mono);
+  font: 550 11.5px var(--mono);
   line-height: 1.45;
   color: var(--muted);
   background: color-mix(in srgb, var(--muted) 10%, transparent);
@@ -863,9 +876,10 @@
 
 #hBench .bench-diff .source {
   flex: 1;
-  min-height: 0;
+  min-height: 124px;
   overflow: auto;
   padding-top: 0;
+  scroll-padding-block: 34px 8px;
 }
 
 #hBench .bench-diff .hunk {
@@ -873,10 +887,14 @@
   top: 0;
   z-index: 1;
   margin-bottom: 4px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  padding: 4px 12px;
 }
 
 #hBench .bench-pane .code-row {
-  font: inherit;
+  font: 13px/1.65 var(--mono);
   width: 100%;
   display: grid;
   grid-template-columns: 38px 18px minmax(0, 1fr);
@@ -885,19 +903,12 @@
   padding: 1px 10px 1px 0;
   border-radius: 0;
   min-height: 23px;
-  cursor: default;
-}
-
-#hBench .bench-pane .code-row:hover {
+  cursor: pointer;
+  appearance: none;
+  border: 0;
+  text-align: left;
+  color: inherit;
   background: transparent;
-}
-
-#hBench .bench-pane .code-row.added:hover {
-  background: light-dark(#dff5e7, #173327);
-}
-
-#hBench .bench-pane .code-row.removed:hover {
-  background: light-dark(#ffe1df, #3a2228);
 }
 
 #hBench .bench-pane .code-row code {
@@ -920,11 +931,13 @@
   padding: 4px 12px;
   background: var(--panel);
   gap: 8px;
-  font-size: 11.5px;
+  font-size: 12px;
+  flex-wrap: wrap;
+  row-gap: 4px;
 }
 
 #hBench .bench-pane .codefooter code {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text);
 }
 
@@ -936,9 +949,8 @@
 /* file tab */
 
 #hBench .bench-files .source {
-  flex: none;
+  flex: 1 0 120px;
   min-height: 120px;
-  max-height: 48vh;
   overflow: auto;
   padding-top: 0;
   border-top: 1px solid var(--line);
@@ -971,11 +983,14 @@
   gap: 1px;
   max-height: 168px;
   overflow: auto;
+  overscroll-behavior: contain;
   padding: 0 6px 7px;
 }
 
 .bench-file-item {
   display: flex;
+  flex: none;
+  min-height: 32px;
   align-items: center;
   gap: 6px;
   width: 100%;
@@ -1010,7 +1025,13 @@
   flex: 1;
   min-width: 0;
   font-family: var(--mono);
-  font-size: 11.5px;
+  font-size: 12.5px;
+}
+
+.bench-file-path,
+.bench-pathbar .path > .ellipsis {
+  direction: rtl;
+  text-align: left;
 }
 
 .bench-file-item .counts {
@@ -1021,7 +1042,7 @@
 .bench-file-size {
   flex: none;
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 11.5px;
 }
 
 .bench-file-more {
@@ -1522,14 +1543,14 @@
 
 /* interactive code lines, syntax tokens and quote action */
 
-#hBench .bench-pane .code-row {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
+#hBench .bench-pane .code-row.added {
+  background: light-dark(#e7f9ee, #142c23);
+  color: light-dark(#16653d, #6dde9b);
+}
+
+#hBench .bench-pane .code-row.removed {
+  background: light-dark(#ffebe9, #321f24);
+  color: light-dark(#aa263b, #ff8b93);
 }
 
 #hBench .bench-pane .code-row:hover {
@@ -1607,9 +1628,8 @@
   font-weight: 600;
 }
 
-#hBench .bench-pane .codefooter {
+.bench-files .codefooter > .bench-row {
   flex-wrap: wrap;
-  row-gap: 4px;
 }
 
 /* team inspector shown inside the workbench when a collaboration node is selected */
@@ -1825,11 +1845,23 @@
 
 /* container responsive */
 
-@container (max-width: 470px) {
-  .bench-kv {
-    grid-template-columns: minmax(0, 1fr);
+@container (max-width: 336px) {
+  .bench-kv > div {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 12px;
   }
 
+  .bench-kv dt {
+    flex: 0 0 68px;
+  }
+
+  .bench-kv dd {
+    min-width: 0;
+  }
+}
+
+@container (max-width: 470px) {
   .bench-timeline-row {
     grid-template-columns: 24px minmax(0, 1fr);
   }
@@ -1872,7 +1904,40 @@
   border-bottom: 1px solid var(--line);
   background: var(--panel);
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: 12.5px;
+}
+
+.diff-notes-summary {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.diff-notes-summary .diff-notes-toggle {
+  flex: 0 0 98px;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.bench-diff .bench-btn--sm,
+.bench-files .bench-btn--sm {
+  min-height: 28px;
+  font-size: 12px;
+}
+
+.diff-delete-preview {
+  margin: 10px 0;
+  padding: 8px 12px;
+  max-height: 28vh;
+  overflow: auto;
+  border-left: 3px solid var(--blue);
+  background: var(--hover);
+  color: var(--fg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .diff-notes-title {
@@ -1903,12 +1968,13 @@
 
 .diff-notes-filters select,
 .diff-notes-filters input {
+  min-height: 28px;
   padding: 3px 6px;
   border-radius: 6px;
   border: 1px solid light-dark(#ced5dc, #373d43);
   background: light-dark(#ffffff, #202529);
   color: var(--text);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.4;
 }
 
@@ -1961,7 +2027,7 @@
 
 .diff-note-composer-range {
   color: var(--blue);
-  font-size: 11px;
+  font-size: 12px;
   overflow-wrap: anywhere;
 }
 
@@ -1976,7 +2042,7 @@
   background: light-dark(#ffffff, #1b2024);
   color: var(--fg);
   font: inherit;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.5;
 }
 
@@ -1997,8 +2063,9 @@
 
 .diff-notes-panel {
   flex: none;
-  max-height: 220px;
+  max-height: min(27vh, 260px);
   overflow: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -2015,6 +2082,7 @@
 
 .diff-note-card {
   display: flex;
+  flex: none;
   flex-direction: column;
   gap: 5px;
   min-width: 0;
@@ -2023,8 +2091,8 @@
   border: 1px solid var(--line);
   background: light-dark(#ffffff, #1a1f24);
   color: var(--text);
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: 13px;
+  line-height: 1.55;
 }
 
 .diff-note-card.is-resolved {
@@ -2050,7 +2118,16 @@
   flex-wrap: wrap;
   gap: 4px;
   min-width: 0;
+  padding: 0;
+  text-align: left;
+  white-space: normal;
   color: var(--muted);
+}
+
+.diff-note-location:hover code {
+  color: var(--blue);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .diff-note-location > svg {
@@ -2060,14 +2137,14 @@
 
 .diff-note-location code {
   color: var(--text);
-  font-size: 11.5px;
+  font-size: 12px;
   overflow-wrap: anywhere;
 }
 
 .diff-note-side {
   padding: 1px 5px;
   border-radius: 4px;
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--blue);
   background: color-mix(in srgb, var(--blue) 12%, transparent);
@@ -2094,7 +2171,7 @@
   padding: 1px 5px;
   border-radius: 4px;
   border: 1px solid transparent;
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 600;
   line-height: 1.45;
 }
@@ -2154,9 +2231,9 @@
   background: color-mix(in srgb, light-dark(#b52d3f, #ff8b93) 10%, transparent);
 }
 
-@media (max-width: 560px) {
+@container (max-width: 680px) {
   .diff-notes-bar {
-    align-items: flex-start;
+    align-items: stretch;
     flex-direction: column;
   }
 
@@ -2165,13 +2242,13 @@
   }
 
   .diff-notes-filters select {
-    flex: 1 1 96px;
+    flex: 1 1 84px;
     max-width: none;
     min-width: 0;
   }
 
   .diff-notes-filters input[type='number'] {
-    width: 72px;
+    width: 64px;
   }
 
   .diff-notes-filters .bench-btn {
@@ -2180,7 +2257,7 @@
   }
 
   .diff-inline-note {
-    padding-left: 12px;
+    padding-inline: 8px;
   }
 
   .diff-note-composer-head {
@@ -2217,9 +2294,13 @@
 
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-reduce-motion]) .diff-note-composer,
-  :root:not([data-reduce-motion]) .diff-notes-panel,
-  :root:not([data-reduce-motion]) .diff-note-card {
-    animation: bench-note-in 0.2s var(--ease) both;
+  :root:not([data-reduce-motion]) .diff-notes-panel {
+    animation: bench-note-in 150ms var(--ease);
+  }
+
+  :root:not([data-reduce-motion]) .bench-file-item,
+  :root:not([data-reduce-motion]) #hBench .bench-pane .code-row {
+    transition: background-color 110ms ease, box-shadow 110ms ease;
   }
 }
 

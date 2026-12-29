@@ -12,6 +12,8 @@ import {
   GitPullRequest,
   History,
   LoaderCircle,
+  Minus,
+  Plus,
   RefreshCw,
   Terminal,
   Trash2,
@@ -844,7 +846,7 @@ function GitPanel({ conversationId }: { conversationId: string }) {
             {status.files.length === 0 ? (
               <p className="mt-muted mt-small">工作树干净，没有未提交的改动。</p>
             ) : (
-              <ul className="mt-files">
+              <ul className="mt-files mt-git-files">
                 {status.files.map((file) => (
                   <li
                     key={file.path}
@@ -860,7 +862,7 @@ function GitPanel({ conversationId }: { conversationId: string }) {
                       disabled={busyNow}
                     >
                       <FileCode size={13} aria-hidden="true" />
-                      <span className="mt-file__path">{file.path}</span>
+                      <span className="mt-file__path"><bdi dir="ltr">{file.path}</bdi></span>
                       <Pill tone={fileTone(file.status)}>{fileLabel(file.status)}</Pill>
                       {file.additions !== undefined || file.deletions !== undefined ? (
                         <span className="mt-file__stat">
@@ -874,24 +876,26 @@ function GitPanel({ conversationId }: { conversationId: string }) {
                       className="mt-mini"
                       onClick={() => stageFile(file.path)}
                       disabled={busyNow}
+                      aria-label={`暂存 ${file.path}`}
                       title={`暂存 ${file.path}`}
                     >
                       {busy === `stage:${file.path}` ? (
                         <LoaderCircle size={11} className="mt-spin" aria-hidden="true" />
-                      ) : null}
-                      暂存
+                      ) : <Plus size={15} className="mt-file__action-icon" aria-hidden="true" />}
+                      <span>暂存</span>
                     </button>
                     <button
                       type="button"
                       className="mt-mini"
                       onClick={() => unstageFile(file.path)}
                       disabled={busyNow}
+                      aria-label={`取消暂存 ${file.path}`}
                       title={`取消暂存 ${file.path}`}
                     >
                       {busy === `unstage:${file.path}` ? (
                         <LoaderCircle size={11} className="mt-spin" aria-hidden="true" />
-                      ) : null}
-                      取消暂存
+                      ) : <Minus size={15} className="mt-file__action-icon" aria-hidden="true" />}
+                      <span>取消暂存</span>
                     </button>
                   </li>
                 ))}

@@ -51,6 +51,18 @@ const EMPTY_FORM: HostForm = {
 
 type FormMode = 'closed' | 'create' | 'edit'
 
+type HostField = 'name' | 'address' | 'port' | 'user' | 'credentialRef' | 'dir'
+type HostFieldErrors = Partial<Record<HostField, string>>
+
+const HOST_FIELD_ORDER: HostField[] = [
+  'name',
+  'address',
+  'port',
+  'user',
+  'credentialRef',
+  'dir',
+]
+
 interface HostTestState {
   busy?: boolean
   result?: SshTestResult
@@ -72,27 +84,35 @@ function hasControlChars(value: string): boolean {
   return false
 }
 
-function validationMessage(form: HostForm, editing: SshHost | null): string | null {
+function validateHostForm(form: HostForm, editing: SshHost | null): HostFieldErrors {
+  const errors: HostFieldErrors = {}
   const name = form.name.trim()
   const address = form.address.trim()
   const user = form.user.trim()
   const port = Number(form.port)
-  if (!name || !address || !user) return '请填写名称、地址和用户。'
-  if (/\s/.test(address)) return '地址不能包含空白字符。'
-  if (address.startsWith('-')) return '地址不能以 - 开头。'
-  if (!Number.isInteger(port) || port < 1 || port > 65535) return '端口必须是 1–65535 之间的整数。'
-  if (/\s/.test(user) || user.startsWith('-')) return '用户不能包含空白或 - 开头。'
+  if (!name) errors.name = '请填写主机名称。'
+  if (!address) errors.address = '请填写主机地址。'
+  else if (/\s/.test(address)) errors.address = '地址不能包含空白字符。'
+  else if (address.startsWith('-')) errors.address = '地址不能以 - 开头。'
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    errors.port = '端口必须是 1–65535 之间的整数。'
+  }
+  if (!user) errors.user = '请填写登录用户。'
+  else if (/\s/.test(user) || user.startsWith('-')) {
+    errors.user = '用户不能包含空白或以 - 开头。'
+  }
   if (form.auth === 'key') {
     if (!form.credentialRef.trim() && !(editing && editing.credentialConfigured)) {
-      return '私钥认证必须填写受控私钥路径（例如 ~/.ssh/id_ed25519）。'
+      errors.credentialRef = '私钥认证必须填写受控私钥路径（例如 ~/.ssh/id_ed25519）。'
     }
   }
   const dir = form.dir.trim()
   if (dir && !/^(?:\/|~(?:\/|\\|$)|[A-Za-z]:[\\/])/.test(dir)) {
-    return '默认目录必须是绝对路径（/、~/ 或盘符开头）。'
+    errors.dir = '默认目录必须是绝对路径（/、~/ 或盘符开头）。'
+  } else if (dir && hasControlChars(dir)) {
+    errors.dir = '默认目录不能包含控制字符。'
   }
-  if (dir && hasControlChars(dir)) return '默认目录不能包含控制字符。'
-  return null
+  return errors
 }
 
 export default function SshSettings() {
@@ -108,14 +128,55 @@ export default function SshSettings() {
   const [editing, setEditing] = useState<SshHost | null>(null)
   const [form, setForm] = useState<HostForm>(EMPTY_FORM)
   const [formError, setFormError] = useState<string | null>(null)
+  const [fieldErrors, setFieldErrors] = useState<HostFieldErrors>({})
   const [formDirty, setFormDirty] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [recentHostId, setRecentHostId] = useState<string | null>(null)
   useSettingsDirtySource('ssh-host-editor', 'SSH 主机编辑', formDirty)
 
   const [tests, setTests] = useState<Record<string, HostTestState>>({})
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [deleteError, setDeleteError] = useState<{ hostId: string; message: string } | null>(null)
+  const deleteButtonsRef = useRef(new Map<string, HTMLButtonElement>())
+  const hostRowsRef = useRef(new Map<string, HTMLElement>())
+  const fieldRefs = useRef<Partial<Record<HostField, HTMLInputElement | null>>>({})
+  const addHostButtonRef = useRef<HTMLButtonElement>(null)
+  const formErrorRef = useRef<HTMLDivElement>(null)
+  const restoreDeleteFocus = useRef<string | null>(null)
+  const pendingFocusRef = useRef<{ hostId: string | null; waitForClosedForm: boolean } | null>(
+    null,
+  )
+  const recentHostTimerRef = useRef<number | null>(null)
   const requestSeq = useRef(0)
+
+  useEffect(() => {
+    if (confirmDeleteId || !restoreDeleteFocus.current) return
+    const hostId = restoreDeleteFocus.current
+    restoreDeleteFocus.current = null
+    deleteButtonsRef.current.get(hostId)?.focus({ preventScroll: true })
+  }, [confirmDeleteId])
+
+  useEffect(() => {
+    const pending = pendingFocusRef.current
+    if (!pending || (pending.waitForClosedForm && formMode !== 'closed')) return
+    const target = pending.hostId
+      ? hostRowsRef.current.get(pending.hostId)
+      : addHostButtonRef.current
+    if (!target) return
+    pendingFocusRef.current = null
+    target.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    target.focus({ preventScroll: true })
+  }, [formMode, hosts])
+
+  useEffect(
+    () => () => {
+      if (recentHostTimerRef.current != null) {
+        window.clearTimeout(recentHostTimerRef.current)
+      }
+    },
+    [],
+  )
 
   const loadHosts = useCallback(
     async (announce = true): Promise<void> => {
@@ -151,15 +212,44 @@ export default function SshSettings() {
     confirmLabel: '放弃更改',
   }
 
+  const markRecentHost = (hostId: string | null) => {
+    if (recentHostTimerRef.current != null) {
+      window.clearTimeout(recentHostTimerRef.current)
+      recentHostTimerRef.current = null
+    }
+    setRecentHostId(hostId)
+    if (!hostId) return
+    recentHostTimerRef.current = window.setTimeout(() => {
+      recentHostTimerRef.current = null
+      setRecentHostId((current) => (current === hostId ? null : current))
+    }, 1800)
+  }
+
   const patchForm = (patch: Partial<HostForm>) => {
     setFormDirty(true)
     setForm((prev) => ({ ...prev, ...patch }))
+    setFieldErrors((prev) => {
+      let changed = false
+      const next = { ...prev }
+      for (const key of Object.keys(patch)) {
+        if (key in next) {
+          delete next[key as HostField]
+          changed = true
+        }
+      }
+      if (patch.auth === 'agent' && next.credentialRef) {
+        delete next.credentialRef
+        changed = true
+      }
+      return changed ? next : prev
+    })
   }
 
   const openCreate = () => {
     setEditing(null)
     setForm(EMPTY_FORM)
     setFormError(null)
+    setFieldErrors({})
     setFormDirty(false)
     setFormMode((mode) => (mode === 'create' ? 'closed' : 'create'))
   }
@@ -176,6 +266,7 @@ export default function SshSettings() {
       dir: host.dir ?? '',
     })
     setFormError(null)
+    setFieldErrors({})
     setFormDirty(false)
     setFormMode('edit')
     setConfirmDeleteId(null)
@@ -185,6 +276,7 @@ export default function SshSettings() {
     setFormMode('closed')
     setEditing(null)
     setFormError(null)
+    setFieldErrors({})
     setFormDirty(false)
     setForm(EMPTY_FORM)
   }
@@ -208,10 +300,17 @@ export default function SshSettings() {
   const submitHost = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (saving) return
-    const invalid = validationMessage(form, formMode === 'edit' ? editing : null)
-    if (invalid) {
-      setFormError(invalid)
-      toast.warn('主机信息不完整', invalid)
+    const invalid = validateHostForm(form, formMode === 'edit' ? editing : null)
+    const firstInvalid = HOST_FIELD_ORDER.find((field) => invalid[field])
+    if (firstInvalid) {
+      setFieldErrors(invalid)
+      setFormError(null)
+      window.requestAnimationFrame(() => {
+        const target = fieldRefs.current[firstInvalid]
+        if (!target) return
+        target.scrollIntoView({ block: 'center', inline: 'nearest' })
+        target.focus({ preventScroll: true })
+      })
       return
     }
     const name = form.name.trim()
@@ -222,9 +321,12 @@ export default function SshSettings() {
     const credentialRef = form.credentialRef.trim()
     setSaving(true)
     setFormError(null)
+    setFieldErrors({})
     try {
+      let savedHostId = ''
       if (formMode === 'edit' && editing) {
         const hostId = sshHostId(editing)
+        savedHostId = hostId
         const body: SshHostPatchInput = {
           expectedVersion: editing.version,
           name,
@@ -254,16 +356,20 @@ export default function SshSettings() {
           ...(dir ? { dir } : {}),
         }
         const created = await sshApi.createSshHost(body)
+        savedHostId = sshHostId(created)
         setHosts((prev) => [created, ...prev.filter((host) => sshHostId(host) !== sshHostId(created))])
         setLoaded(true)
         setError(null)
         toast.success('已添加 SSH 主机', `${created.name} · ${created.user}@${created.address}:${created.port}`)
       }
+      pendingFocusRef.current = { hostId: savedHostId, waitForClosedForm: true }
+      markRecentHost(savedHostId)
       closeForm()
     } catch (err) {
       const message = sshErrorText(err)
       setFormError(message)
       toast.error(formMode === 'edit' ? '保存 SSH 主机失败' : '添加 SSH 主机失败', message)
+      window.requestAnimationFrame(() => formErrorRef.current?.focus({ preventScroll: true }))
     } finally {
       setSaving(false)
     }
@@ -300,15 +406,27 @@ export default function SshSettings() {
     }
   }
 
+  const cancelDelete = (hostId: string) => {
+    if (deletingId === hostId) return
+    restoreDeleteFocus.current = hostId
+    setConfirmDeleteId(null)
+    setDeleteError(null)
+  }
+
+  const requestDelete = (host: SshHost) => {
+    const hostId = sshHostId(host)
+    setDeleteError(null)
+    setConfirmDeleteId(hostId)
+  }
+
   const deleteHost = async (host: SshHost) => {
     const hostId = sshHostId(host)
     if (deletingId) return
-    if (confirmDeleteId !== hostId) {
-      setConfirmDeleteId(hostId)
-      return
-    }
-    setConfirmDeleteId(null)
+    const hostIndex = hosts.findIndex((entry) => sshHostId(entry) === hostId)
+    const neighbor = hostIndex >= 0 ? hosts[hostIndex + 1] ?? hosts[hostIndex - 1] ?? null : null
+    const neighborId = neighbor ? sshHostId(neighbor) : null
     setDeletingId(hostId)
+    setDeleteError(null)
     try {
       await sshApi.deleteSshHost(hostId, host.version)
       setHosts((prev) => prev.filter((entry) => sshHostId(entry) !== hostId))
@@ -317,10 +435,15 @@ export default function SshSettings() {
         delete next[hostId]
         return next
       })
+      setConfirmDeleteId(null)
       if (editing && sshHostId(editing) === hostId) closeForm()
+      pendingFocusRef.current = { hostId: neighborId, waitForClosedForm: false }
+      markRecentHost(neighborId)
       toast.success('已删除 SSH 主机', host.name)
     } catch (err) {
-      toast.error('删除 SSH 主机失败', sshErrorText(err))
+      const message = sshErrorText(err)
+      setDeleteError({ hostId, message })
+      toast.error('删除 SSH 主机失败', message)
     } finally {
       setDeletingId(null)
     }
@@ -351,6 +474,7 @@ export default function SshSettings() {
             <RefreshCw size={14} className={loading ? 'mt-spin' : undefined} aria-hidden="true" /> 刷新
           </button>
           <button
+            ref={addHostButtonRef}
             type="button"
             className="mt-btn mt-primary"
             onClick={toggleCreateForm}
@@ -432,59 +556,99 @@ export default function SshSettings() {
             </button>
           </div>
           <div className="mt-form">
-            <label className="mt-field">
+            <label className="mt-field" data-invalid={fieldErrors.name ? 'true' : undefined}>
               <small>名称 *</small>
               <input
+                ref={(node) => {
+                  fieldRefs.current.name = node
+                }}
                 className="mt-input"
                 value={form.name}
                 onChange={(event) => patchForm({ name: event.target.value })}
                 placeholder="例如 prod"
                 maxLength={100}
                 aria-label="主机名称"
+                aria-invalid={fieldErrors.name ? true : undefined}
+                aria-describedby={fieldErrors.name ? 'ssh-field-name-error' : undefined}
                 disabled={saving}
                 autoComplete="off"
               />
+              {fieldErrors.name ? (
+                <small className="ssh-field-error" id="ssh-field-name-error" role="alert">
+                  {fieldErrors.name}
+                </small>
+              ) : null}
             </label>
-            <label className="mt-field">
+            <label className="mt-field" data-invalid={fieldErrors.address ? 'true' : undefined}>
               <small>地址 *</small>
               <input
+                ref={(node) => {
+                  fieldRefs.current.address = node
+                }}
                 className="mt-input"
                 value={form.address}
                 onChange={(event) => patchForm({ address: event.target.value })}
                 placeholder="例如 10.0.0.10 或 host.example.com"
                 maxLength={255}
                 aria-label="主机地址"
+                aria-invalid={fieldErrors.address ? true : undefined}
+                aria-describedby={fieldErrors.address ? 'ssh-field-address-error' : undefined}
                 disabled={saving}
                 autoComplete="off"
                 spellCheck={false}
               />
+              {fieldErrors.address ? (
+                <small className="ssh-field-error" id="ssh-field-address-error" role="alert">
+                  {fieldErrors.address}
+                </small>
+              ) : null}
             </label>
-            <label className="mt-field">
+            <label className="mt-field" data-invalid={fieldErrors.port ? 'true' : undefined}>
               <small>端口</small>
               <input
+                ref={(node) => {
+                  fieldRefs.current.port = node
+                }}
                 className="mt-input"
                 value={form.port}
                 onChange={(event) => patchForm({ port: event.target.value })}
                 placeholder="22"
                 inputMode="numeric"
                 aria-label="端口"
+                aria-invalid={fieldErrors.port ? true : undefined}
+                aria-describedby={fieldErrors.port ? 'ssh-field-port-error' : undefined}
                 disabled={saving}
                 autoComplete="off"
               />
+              {fieldErrors.port ? (
+                <small className="ssh-field-error" id="ssh-field-port-error" role="alert">
+                  {fieldErrors.port}
+                </small>
+              ) : null}
             </label>
-            <label className="mt-field">
+            <label className="mt-field" data-invalid={fieldErrors.user ? 'true' : undefined}>
               <small>用户 *</small>
               <input
+                ref={(node) => {
+                  fieldRefs.current.user = node
+                }}
                 className="mt-input"
                 value={form.user}
                 onChange={(event) => patchForm({ user: event.target.value })}
                 placeholder="例如 deploy"
                 maxLength={128}
                 aria-label="登录用户"
+                aria-invalid={fieldErrors.user ? true : undefined}
+                aria-describedby={fieldErrors.user ? 'ssh-field-user-error' : undefined}
                 disabled={saving}
                 autoComplete="off"
                 spellCheck={false}
               />
+              {fieldErrors.user ? (
+                <small className="ssh-field-error" id="ssh-field-user-error" role="alert">
+                  {fieldErrors.user}
+                </small>
+              ) : null}
             </label>
             <label className="mt-field">
               <small>认证方式</small>
@@ -504,27 +668,45 @@ export default function SshSettings() {
                 <option value="key">受控私钥路径</option>
               </select>
             </label>
-            <label className="mt-field">
+            <label className="mt-field" data-invalid={fieldErrors.dir ? 'true' : undefined}>
               <small>默认目录（可选）</small>
               <input
+                ref={(node) => {
+                  fieldRefs.current.dir = node
+                }}
                 className="mt-input"
                 value={form.dir}
                 onChange={(event) => patchForm({ dir: event.target.value })}
                 placeholder="例如 /srv/app 或 ~/app"
                 maxLength={500}
                 aria-label="默认目录"
+                aria-invalid={fieldErrors.dir ? true : undefined}
+                aria-describedby={
+                  fieldErrors.dir ? 'ssh-field-dir-error ssh-field-dir-hint' : 'ssh-field-dir-hint'
+                }
                 disabled={saving}
                 autoComplete="off"
                 spellCheck={false}
               />
-              <small className="ssh-field-hint">
+              {fieldErrors.dir ? (
+                <small className="ssh-field-error" id="ssh-field-dir-error" role="alert">
+                  {fieldErrors.dir}
+                </small>
+              ) : null}
+              <small className="ssh-field-hint" id="ssh-field-dir-hint">
                 远程文件与工作树操作的受控根目录；必须是绝对路径（/、~/ 或盘符开头）。留空时调用远程文件 API 必须显式传入项目根目录。
               </small>
             </label>
             {form.auth === 'key' ? (
-              <label className="mt-field mt-field--wide">
+              <label
+                className="mt-field mt-field--wide"
+                data-invalid={fieldErrors.credentialRef ? 'true' : undefined}
+              >
                 <small>受控私钥路径 *{formMode === 'edit' ? '（留空保持当前路径）' : ''}</small>
                 <input
+                  ref={(node) => {
+                    fieldRefs.current.credentialRef = node
+                  }}
                   className="mt-input"
                   value={form.credentialRef}
                   onChange={(event) => patchForm({ credentialRef: event.target.value })}
@@ -535,11 +717,26 @@ export default function SshSettings() {
                   }
                   maxLength={512}
                   aria-label="受控私钥路径"
+                  aria-invalid={fieldErrors.credentialRef ? true : undefined}
+                  aria-describedby={
+                    fieldErrors.credentialRef
+                      ? 'ssh-field-credential-error ssh-field-credential-hint'
+                      : 'ssh-field-credential-hint'
+                  }
                   disabled={saving}
                   autoComplete="off"
                   spellCheck={false}
                 />
-                <small className="ssh-field-hint">
+                {fieldErrors.credentialRef ? (
+                  <small
+                    className="ssh-field-error"
+                    id="ssh-field-credential-error"
+                    role="alert"
+                  >
+                    {fieldErrors.credentialRef}
+                  </small>
+                ) : null}
+                <small className="ssh-field-hint" id="ssh-field-credential-hint">
                   仅允许 ~/.ssh 或 STUDIO_SSH_KEY_DIRS 配置目录内的文件（同目录受控校验，拒绝软链接逃逸）；后端只校验文件，不回显路径或私钥内容。
                 </small>
               </label>
@@ -551,7 +748,16 @@ export default function SshSettings() {
               不支持密码认证：请使用系统 ssh-agent（例如 <code>ssh-add</code> 加载密钥）或受控私钥路径。密码字段不会保存或被接受。
             </span>
           </div>
-          {formError ? <Notice tone="error">{formError}</Notice> : null}
+          {formError ? (
+            <div
+              ref={formErrorRef}
+              className="ssh-form-error-focus"
+              tabIndex={-1}
+              aria-label="保存 SSH 主机失败"
+            >
+              <Notice tone="error">{formError}</Notice>
+            </div>
+          ) : null}
           <div className="mt-form__actions">
             <button
               type="button"
@@ -563,6 +769,7 @@ export default function SshSettings() {
                   setFormDirty(false)
                 }
                 setFormError(null)
+                setFieldErrors({})
               }}
               disabled={saving}
             >
@@ -619,7 +826,25 @@ export default function SshSettings() {
             const confirming = confirmDeleteId === hostId
             const result = test?.result
             return (
-              <article key={hostId} className="mt-host ssh-host" data-ssh-state={result?.state ?? 'untested'}>
+              <article
+                key={hostId}
+                className="mt-host ssh-host"
+                ref={(node) => {
+                  if (node) hostRowsRef.current.set(hostId, node)
+                  else hostRowsRef.current.delete(hostId)
+                }}
+                tabIndex={-1}
+                data-ssh-state={result?.state ?? 'untested'}
+                data-recent={recentHostId === hostId ? 'true' : undefined}
+                aria-busy={deleting || undefined}
+                aria-label={`SSH 主机 ${host.name}，${host.user}@${host.address}:${host.port}`}
+                onKeyDown={(event) => {
+                  if (!confirming || event.key !== 'Escape') return
+                  event.preventDefault()
+                  event.stopPropagation()
+                  cancelDelete(hostId)
+                }}
+              >
                 <div className="mt-host__head">
                   <span className="mt-host__badge">
                     <Server size={15} aria-hidden="true" />
@@ -658,27 +883,77 @@ export default function SshSettings() {
                   </button>
                   <button
                     type="button"
-                    className={`mt-btn${confirming ? ' mt-btn-danger' : ''}`}
-                    disabled={saving || deleting}
-                    onClick={() => void deleteHost(host)}
-                    onBlur={() => {
-                      if (confirmDeleteId === hostId) setConfirmDeleteId(null)
+                    ref={(node) => {
+                      if (node) deleteButtonsRef.current.set(hostId, node)
+                      else deleteButtonsRef.current.delete(hostId)
                     }}
-                    aria-label={confirming ? `确认删除 SSH 主机 ${host.name}` : `删除 SSH 主机 ${host.name}`}
+                    className={`mt-btn${confirming ? '' : ' mt-btn-danger'}`}
+                    disabled={saving || deleting}
+                    onClick={() => (confirming ? cancelDelete(hostId) : requestDelete(host))}
+                    aria-label={confirming ? `取消删除 SSH 主机 ${host.name}` : `删除 SSH 主机 ${host.name}`}
+                    aria-expanded={confirming}
+                    aria-controls={`ssh-delete-confirm-${hostId}`}
                     title={
                       confirming
-                        ? '再次点击确认删除（活动会话/端口转发会阻止删除）'
+                        ? '取消移除，返回原主机操作'
                         : '删除主机（有活动会话/端口转发时会被阻止）'
                     }
                   >
-                    {deleting ? (
-                      <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
+                    {confirming ? (
+                      <X size={14} aria-hidden="true" />
                     ) : (
                       <Trash2 size={14} aria-hidden="true" />
                     )}
-                    {deleting ? '删除中…' : confirming ? '确认删除' : '删除'}
+                    {confirming ? '取消' : '删除'}
                   </button>
                 </div>
+                {confirming ? (
+                  <div
+                    id={`ssh-delete-confirm-${hostId}`}
+                    className="ssh-delete-confirm"
+                    role="group"
+                    aria-label={`确认移除 SSH 主机 ${host.name}`}
+                  >
+                    <div className="ssh-delete-confirm__copy">
+                      <CircleAlert size={14} aria-hidden="true" />
+                      <span>
+                        <strong>移除 {host.name} 的本地配置？</strong>
+                        <small>
+                          仅删除本地保存的主机配置，不会改动远端主机、SSH 密钥或 known_hosts；有活动会话或端口转发时服务端会阻止删除。
+                        </small>
+                      </span>
+                    </div>
+                    {deleteError?.hostId === hostId ? (
+                      <p className="ssh-delete-confirm__error" role="alert">
+                        删除失败，主机配置仍保留：{deleteError.message}
+                      </p>
+                    ) : null}
+                    <div className="ssh-delete-confirm__actions">
+                      <button
+                        type="button"
+                        className="mt-btn mt-btn-danger"
+                        onClick={() => void deleteHost(host)}
+                        disabled={Boolean(deleting)}
+                        aria-label={
+                          deleteError?.hostId === hostId
+                            ? `重试删除 SSH 主机 ${host.name}`
+                            : `确认移除 SSH 主机 ${host.name}`
+                        }
+                      >
+                        {deleting ? (
+                          <LoaderCircle className="mt-spin" size={14} aria-hidden="true" />
+                        ) : (
+                          <Trash2 size={14} aria-hidden="true" />
+                        )}
+                        {deleting
+                          ? '删除中…'
+                          : deleteError?.hostId === hostId
+                            ? '重试移除'
+                            : '确认移除'}
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
                 <div className="mt-host__facts">
                   <span className="mt-fact">
                     <ShieldCheck size={13} aria-hidden="true" />

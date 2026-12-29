@@ -316,6 +316,16 @@ export function RemoveMemberDialog({
   const [force, setForce] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const memberWorktrees = workspace.worktrees.filter(
+    (worktree) => worktree.projectId === member.projectId && !worktree.removedAt,
+  )
+  const submitLabel = busy
+    ? '移除中…'
+    : worktreeAction === 'remove'
+      ? memberWorktrees.length > 0
+        ? `${force ? '强制移除成员并删除' : '移除成员并删除'} ${memberWorktrees.length} 个工作树`
+        : '移除成员'
+      : '移除成员并保留工作树'
 
   const submit = async () => {
     if (busy) return
@@ -344,7 +354,7 @@ export function RemoveMemberDialog({
       busy={busy}
       footer={
         <>
-          <button type="button" className="btn" onClick={onClose} disabled={busy}>
+          <button type="button" className="btn" onClick={onClose} disabled={busy} data-initial-focus>
             取消
           </button>
           <button
@@ -352,13 +362,14 @@ export function RemoveMemberDialog({
             className="btn cf-btn-danger"
             onClick={() => void submit()}
             disabled={busy}
+            aria-label={submitLabel}
           >
             {busy ? (
               <Loader2 size={14} className="page-spin" aria-hidden="true" />
             ) : (
               <Trash2 size={14} aria-hidden="true" />
             )}
-            {busy ? '移除中…' : '移除成员'}
+            {submitLabel}
           </button>
         </>
       }
@@ -371,25 +382,49 @@ export function RemoveMemberDialog({
           <select
             className="cf-select"
             value={worktreeAction}
-            onChange={(event) =>
+            onChange={(event) => {
               setWorktreeAction(event.target.value === 'remove' ? 'remove' : 'keep')
-            }
+              // Force only applies to the exact deletion shown in this form.
+              setForce(false)
+            }}
             disabled={busy}
           >
-            <option value="keep">保留工作树（仅移除成员，keep）</option>
-            <option value="remove">同时删除受控工作树（remove，复用安全删除规则）</option>
+            <option value="keep">保留工作树，仅移除成员</option>
+            <option value="remove">同时删除受控工作树</option>
           </select>
         </CfField>
         {worktreeAction === 'remove' ? (
-          <label className="cf-check">
-            <input
-              type="checkbox"
-              checked={force}
-              onChange={(event) => setForce(event.target.checked)}
-              disabled={busy}
-            />
-            强制删除（忽略 dirty / 活动会话检查）
-          </label>
+          <>
+            {memberWorktrees.length > 0 ? (
+              <ul className="cf-cleanup-confirm-list" aria-label="将删除的受控工作树">
+                {memberWorktrees.map((worktree) => (
+                  <li className="cf-cleanup-confirm-item" key={worktree.id}>
+                    <b>{worktree.displayName || worktree.branch || worktree.id}</b>
+                    <code>{worktree.path}</code>
+                    <small>
+                      分支 {worktree.branch || 'HEAD'} · 工作树 {worktree.id}
+                    </small>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="cf-muted">当前成员没有可删除的受控工作树，将仅移除仓库成员。</p>
+            )}
+            <label className="cf-check">
+              <input
+                type="checkbox"
+                checked={force}
+                onChange={(event) => setForce(event.target.checked)}
+                disabled={busy}
+              />
+              强制删除（忽略未提交改动与活动会话检查）
+            </label>
+            {force ? (
+              <p className="cf-notice cf-notice--warn" role="status">
+                本次提交将强制移除成员并删除上述 {memberWorktrees.length} 个工作树；未保存改动和活动会话不会再阻止操作。
+              </p>
+            ) : null}
+          </>
         ) : null}
         <CfError message={error} />
       </div>
@@ -428,14 +463,14 @@ export function DeleteWorktreeDialog({
 
   return (
     <ModalDialog
-      title="删除工作树"
-      subtitle={worktree.branch || worktree.id}
+      title={`删除工作树「${worktree.displayName || worktree.branch || worktree.id}」`}
+      subtitle={`${workspace.name} · ${worktree.projectId}`}
       size="narrow"
       onClose={onClose}
       busy={busy}
       footer={
         <>
-          <button type="button" className="btn" onClick={onClose} disabled={busy}>
+          <button type="button" className="btn" onClick={onClose} disabled={busy} data-initial-focus>
             取消
           </button>
           <button
@@ -443,20 +478,28 @@ export function DeleteWorktreeDialog({
             className="btn cf-btn-danger"
             onClick={() => void submit()}
             disabled={busy}
+            aria-label={force ? '强制删除工作树' : '删除工作树'}
           >
             {busy ? (
               <Loader2 size={14} className="page-spin" aria-hidden="true" />
             ) : (
               <Trash2 size={14} aria-hidden="true" />
             )}
-            {busy ? '删除中…' : '删除工作树'}
+            {busy ? '删除中…' : force ? '强制删除工作树' : '删除工作树'}
           </button>
         </>
       }
     >
       <div className="cf-form">
+        <div className="cf-cleanup-confirm-item">
+          <b>{worktree.displayName || worktree.branch || worktree.id}</b>
+          <code>{worktree.path}</code>
+          <small>
+            仓库 {worktree.projectId} · 分支 {worktree.branch || 'HEAD'} · 工作树 {worktree.id}
+          </small>
+        </div>
         <p>
-          将删除工作树 <code>{worktree.path}</code>（分支 <code>{worktree.branch || 'HEAD'}</code>）。
+          将删除上述受控工作树。若该分支不同于项目分支，删除时还会尝试移除对应本地分支。
           默认会在存在未提交改动或活动会话时拒绝删除。
         </p>
         <label className="cf-check">
@@ -466,8 +509,13 @@ export function DeleteWorktreeDialog({
             onChange={(event) => setForce(event.target.checked)}
             disabled={busy}
           />
-          强制删除（force=true，忽略 dirty / 活动会话检查）
+          强制删除（忽略未提交改动与活动会话检查）
         </label>
+        {force ? (
+          <p className="cf-notice cf-notice--warn" role="status">
+            将强制删除目录并尝试移除对应本地分支；未保存改动和活动会话不会再阻止操作。
+          </p>
+        ) : null}
         <CfError message={error} />
       </div>
     </ModalDialog>
@@ -476,10 +524,12 @@ export function DeleteWorktreeDialog({
 
 export function ArchiveWorkspaceDialog({
   workspace,
+  nameConflict = false,
   onClose,
   onDone,
 }: {
   workspace: WorkspaceDetail
+  nameConflict?: boolean
   onClose: () => void
   onDone: (workspace: WorkspaceDetail) => void
 }) {
@@ -503,12 +553,13 @@ export function ArchiveWorkspaceDialog({
   return (
     <ModalDialog
       title="归档工作区"
+      subtitle={`${workspace.name} · ${workspace.id} · ${workspace.repos.length} 个仓库 · ${workspace.worktrees.filter((worktree) => !worktree.removedAt).length} 个工作树`}
       size="narrow"
       onClose={onClose}
       busy={busy}
       footer={
         <>
-          <button type="button" className="btn" onClick={onClose} disabled={busy}>
+          <button type="button" className="btn" onClick={onClose} disabled={busy} data-initial-focus>
             取消
           </button>
           <button
@@ -518,14 +569,23 @@ export function ArchiveWorkspaceDialog({
             disabled={busy}
           >
             {busy ? <Loader2 size={14} className="page-spin" aria-hidden="true" /> : null}
-            {busy ? '归档中…' : '确认归档'}
+            {busy ? '归档中…' : '归档工作区'}
           </button>
         </>
       }
     >
       <div className="cf-form">
+        {nameConflict ? (
+          <div className="cf-notice cf-notice--warn cf-archive-identity" role="status">
+            <strong>存在多个同名工作区</strong>
+            <p>
+              本次归档目标为 <code>{workspace.id}</code>，交换目录{' '}
+              <code className="cf-break">{workspace.exchangeDir || '—'}</code>。
+            </p>
+          </div>
+        ) : null}
         <p>
-          归档工作区“{workspace.name}”不会自动删除任何工作树或会话；归档后默认从工作区列表中隐藏，可勾选“包含已归档”重新查看。
+          归档工作区“{workspace.name}”（<code>{workspace.id}</code>）不会自动删除任何工作树或会话；归档后默认从工作区列表中隐藏，可勾选“包含已归档”重新查看。
         </p>
         <CfError message={error} />
       </div>
@@ -556,6 +616,8 @@ export function NewBrowserDialog({
   useEffect(() => {
     let cancelled = false
     setProfilesLoading(true)
+    setProfilesError(null)
+    setProfiles([])
     setProfileChoice('')
     workspaceBrowserApi
       .listProfiles({ workspaceId: workspace.id, ...(projectId ? { projectId } : {}) })
@@ -566,6 +628,7 @@ export function NewBrowserDialog({
       })
       .catch((caught) => {
         if (cancelled) return
+        setProfiles([])
         setProfilesError(studioErrorText(caught))
       })
       .finally(() => {
@@ -672,9 +735,11 @@ export function NewBrowserDialog({
             className="cf-select"
             value={profileChoice}
             onChange={(event) => setProfileChoice(event.target.value)}
-            disabled={busy}
+              disabled={busy || profilesLoading}
           >
-            <option value="">临时 Profile（关闭即清理）</option>
+              <option value="">
+                {profilesLoading ? '正在读取 Profile…' : '临时 Profile（关闭即清理）'}
+              </option>
             <option value="__workspace_persistent__">工作区持久 Profile（复用工作区目录）</option>
             {profiles.map((profile) => (
               <option key={profile.id} value={profile.id}>

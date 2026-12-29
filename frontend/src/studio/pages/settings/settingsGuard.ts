@@ -63,9 +63,9 @@ export function useSettingsDirtySource(id: string, label: string, dirty: boolean
   }, [id, label, dirty])
   useEffect(
     () => () => {
-      setSettingsDirtySource(id, label, false)
+      setSettingsDirtySource(id, '', false)
     },
-    [id, label],
+    [id],
   )
 }
 

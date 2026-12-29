@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
@@ -43,6 +44,8 @@ import {
   type BrowserRecord,
   type BrowserView,
 } from './browserApi'
+import { ConfirmDialog } from '../components/ui'
+import { useStudio } from '../store'
 import './browserWorkbench.css'
 
 const STORAGE_PREFIX = 'relay.studio.browser.'
@@ -195,6 +198,10 @@ interface ErrorNotice {
 }
 
 type StreamState = 'idle' | 'connecting' | 'live' | 'snapshot' | 'paused' | 'error'
+type DevtoolsTab = 'console' | 'network' | 'element' | 'tools'
+
+const DEVTOOLS_TABS: readonly DevtoolsTab[] = ['console', 'network', 'element', 'tools']
+const MAX_PAGE_TEXT_LENGTH = 4_000
 
 export default function BrowserWorkbench({ conversationId }: { conversationId: string | null }) {
   if (!conversationId) {
@@ -217,6 +224,11 @@ export default function BrowserWorkbench({ conversationId }: { conversationId: s
 
 function BrowserWorkbenchSession({ conversationId }: { conversationId: string }) {
   const [session, setSession] = useState<BrowserView | null>(null)
+  const projects = useStudio((state) => state.projects)
+  const [pendingRemoval, setPendingRemoval] = useState<{
+    action: 'clear' | 'close'
+    target: BrowserView
+  } | null>(null)
   const [restoring, setRestoring] = useState<boolean>(true)
   const [starting, setStarting] = useState(false)
   const [busyAction, setBusyAction] = useState<string | null>(null)
@@ -227,7 +239,7 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
   const [shortcut, setShortcut] = useState('')
   const [records, setRecords] = useState<BrowserRecord[]>([])
   const [dropped, setDropped] = useState(0)
-  const [tab, setTab] = useState<'console' | 'network' | 'element' | 'tools'>('console')
+  const [tab, setTab] = useState<DevtoolsTab>('console')
   const [devtoolsOpen, setDevtoolsOpen] = useState(false)
   const [shotUrl, setShotUrl] = useState<string | null>(null)
   const [shotLoading, setShotLoading] = useState(false)
@@ -241,6 +253,7 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
   const [profileProjectId, setProfileProjectId] = useState('')
   const [keepOnClose, setKeepOnClose] = useState(true)
   const [confirmedPreviewOrigin, setConfirmedPreviewOrigin] = useState<string | null>(null)
+  const textOverBy = Math.max(0, textInput.length - MAX_PAGE_TEXT_LENGTH)
 
   const mountedRef = useRef(true)
   const sessionRef = useRef<BrowserView | null>(null)
@@ -275,6 +288,7 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
   const wheelTimerRef = useRef<number | null>(null)
   const wheelAccumRef = useRef({ dx: 0, dy: 0, x: 0, y: 0, has: false })
   const copyTimerRef = useRef<number | null>(null)
+  const wrenchButtonRef = useRef<HTMLButtonElement>(null)
 
   const setError = useCallback((text: string, unavailable = false) => {
     if (mountedRef.current) setNotice({ text, unavailable })
@@ -645,7 +659,9 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
         if (!mountedRef.current) {
           // The panel went away while launching: close the new browser so no
           // orphan process or profile is left behind.
-          void browserApi.close(conversationId, view.browserId).catch(() => undefined)
+          void browserApi.close(conversationId, view.browserId, {
+            keepProfile: view.profile.persistent,
+          }).catch(() => undefined)
           return
         }
         storeId(conversationId, view.browserId)
@@ -691,7 +707,7 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
     ],
   )
 
-  const closeBrowser = useCallback(async () => {
+  const closeBrowser = useCallback(async (removedScope?: string) => {
     const current = sessionRef.current
     if (!current || current.state !== 'open' || busyRef.current) return
     busyRef.current = true
@@ -719,6 +735,7 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
       updateStreamState('idle')
       setShotLoading(false)
       if (view.error) setError(view.error)
+      else if (removedScope && !view.profile.retained) setInfo(`已关闭浏览器并清除${removedScope}。`)
       void loadRecords()
     } catch (error) {
       if (mountedRef.current) setError(browserErrorText(error))
@@ -737,7 +754,7 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
     updateStreamState,
   ])
 
-  const clearProfileData = useCallback(async () => {
+  const clearProfileData = useCallback(async (scope: string) => {
     const current = sessionRef.current
     if (!current || busyRef.current) return
     busyRef.current = true
@@ -760,7 +777,8 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
       resetLiveStreamRefs()
       updateStreamState('idle')
       setShotLoading(false)
-      setInfo('已清除该会话的浏览器 Cookies、localStorage 等 profile 数据。')
+      if (view.error) setError(view.error)
+      else setInfo(`已清除${scope}。`)
       void loadRecords()
     } catch (error) {
       if (mountedRef.current) setError(browserErrorText(error))
@@ -1217,9 +1235,13 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
 
   const handleTypeSubmit = async (event: FormEvent) => {
     event.preventDefault()
-    if (!textInput) return
+    if (!textInput || textOverBy > 0) return
+    const submittedLength = textInput.length
     const ok = await runAction('type', { action: 'type', text: textInput })
-    if (ok && mountedRef.current) setTextInput('')
+    if (ok && mountedRef.current) {
+      setTextInput('')
+      setInfo(`已向页面输入 ${submittedLength.toLocaleString('zh-CN')} 个字符。`)
+    }
   }
 
   const handleShortcutSubmit = async (event: FormEvent) => {
@@ -1228,6 +1250,49 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
     if (!value) return
     const ok = await runAction('key', { action: 'key', key: value })
     if (ok && mountedRef.current) setShortcut('')
+  }
+
+  const closeDevtoolsAndFocusToggle = () => {
+    setDevtoolsOpen(false)
+    setPickMode(false)
+    window.requestAnimationFrame(() => wrenchButtonRef.current?.focus({ preventScroll: true }))
+  }
+
+  const handleDevtoolsTabKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      closeDevtoolsAndFocusToggle()
+      return
+    }
+    if (
+      event.key !== 'ArrowLeft' &&
+      event.key !== 'ArrowRight' &&
+      event.key !== 'Home' &&
+      event.key !== 'End'
+    ) {
+      return
+    }
+    const buttons = Array.from(
+      event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    )
+    if (buttons.length !== DEVTOOLS_TABS.length) return
+    const focusedTab =
+      event.target instanceof Element
+        ? event.target.closest<HTMLButtonElement>('[role="tab"]')
+        : null
+    const focusedIndex = focusedTab ? buttons.indexOf(focusedTab) : -1
+    const currentIndex =
+      focusedIndex >= 0 ? focusedIndex : Math.max(0, DEVTOOLS_TABS.indexOf(tab))
+    event.preventDefault()
+    let nextIndex = currentIndex
+    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % DEVTOOLS_TABS.length
+    else if (event.key === 'ArrowLeft') {
+      nextIndex = (currentIndex - 1 + DEVTOOLS_TABS.length) % DEVTOOLS_TABS.length
+    } else if (event.key === 'Home') nextIndex = 0
+    else nextIndex = DEVTOOLS_TABS.length - 1
+    setTab(DEVTOOLS_TABS[nextIndex]!)
+    buttons[nextIndex]?.focus()
   }
 
   // ----- live canvas mouse / pointer / drag handlers ------------------------
@@ -1535,9 +1600,49 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
   }
 
   const titleText = session.title || (session.url === 'about:blank' ? '新标签页（about:blank）' : '（无标题）')
+  const shared = session.profile.persistent && session.profile.scope === 'project'
+  const projectId = session.profile.key
+  const projectName = shared ? projects.find((project) => project.id === projectId)?.name : null
+  const projectLabel = projectName ? `${projectName}（${projectId}）` : projectId
+  const scope = shared
+    ? `项目${projectLabel ? `「${projectLabel}」` : ''}共享的浏览数据`
+    : session.profile.persistent ? '本会话的浏览数据' : '本次浏览的临时数据'
+  const clearLabel = shared ? '清除项目共享的浏览数据' : `清除${scope}`
+  const removingOnClose = session.profile.persistent && !keepOnClose
+
+  const confirmRemoval = () => {
+    if (!pendingRemoval || busyRef.current) return
+    setPendingRemoval(null)
+    const { action, target } = pendingRemoval
+    const current = sessionRef.current
+    if (
+      !current || current.browserId !== target.browserId || current.state !== target.state ||
+      current.profile.key !== target.profile.key || current.profile.scope !== target.profile.scope ||
+      current.profile.persistent !== target.profile.persistent || current.tabs.length !== target.tabs.length
+    ) {
+      setError('浏览器或标签页已变化，请重新核对清除范围。')
+      return
+    }
+    if (action === 'close') void closeBrowser(scope)
+    else void clearProfileData(scope)
+  }
 
   return (
     <div className="mt bw bw--session" aria-label="浏览器工作台">
+      {pendingRemoval && (
+        <ConfirmDialog
+          title={`${clearLabel}？`}
+          tone="danger"
+          message={`将清除${scope}，包括所有站点的 Cookie、登录状态和本地存储。`}
+          confirmLabel={shared ? '确认清除项目共享数据' : '确认清除'}
+          busy={busy}
+          onClose={() => setPendingRemoval(null)}
+          onConfirm={confirmRemoval}
+        >
+          {shared && <p>使用此项目共享配置的其他会话也会失去这些数据。</p>}
+          <p>{open ? `当前浏览器的 ${session.tabs.length} 个标签页将一并关闭。` : ''}清除后无法撤销。</p>
+        </ConfirmDialog>
+      )}
       <div className="bw-browser-bar">
         {session.tabs.length > 0 && (
           <div className="bw-pagetabs" role="tablist" aria-label="浏览器标签页">
@@ -1669,6 +1774,7 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
           <div className="bw-toolbar-actions">
             <button
               type="button"
+              ref={wrenchButtonRef}
               className={`bw-icon-btn${devtoolsOpen ? ' is-active' : ''}`}
               onClick={() =>
                 setDevtoolsOpen((value) => {
@@ -1678,6 +1784,8 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
               }
               disabled={!session}
               aria-pressed={devtoolsOpen}
+              aria-expanded={devtoolsOpen}
+              aria-controls="bw-devtools"
               aria-label="开发者工具"
               title="开发者工具（Console / Network / 元素 / 工具）"
             >
@@ -1686,14 +1794,17 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
             <button
               type="button"
               className="bw-icon-btn bw-icon-btn--danger"
-              onClick={() => void closeBrowser()}
+              onClick={() => {
+                if (removingOnClose) setPendingRemoval({ action: 'close', target: session })
+                else void closeBrowser()
+              }}
               disabled={!open || busy}
               aria-label="关闭浏览器"
               title={
                 session.profile.persistent
                   ? keepOnClose
                     ? '关闭浏览器并保留该持久 profile 的 Cookies/localStorage'
-                    : '关闭浏览器并删除该持久 profile 数据'
+                    : `关闭浏览器并清除${scope}`
                   : '关闭浏览器并清理进程与临时 profile'
               }
             >
@@ -1888,51 +1999,88 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
         </div>
 
         {devtoolsOpen && (
-          <aside className="bw-side" aria-label="开发者工具">
-          <div className="bw-tabs" role="tablist" aria-label="侧栏类型">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'console'}
-              className={`bw-tab${tab === 'console' ? ' is-active' : ''}`}
-              onClick={() => setTab('console')}
+          <aside
+            id="bw-devtools"
+            className="bw-side"
+            aria-label="开发者工具"
+            onKeyDown={(event) => {
+              if (
+                event.key !== 'Escape' ||
+                event.defaultPrevented ||
+                event.target instanceof HTMLInputElement ||
+                event.target instanceof HTMLTextAreaElement ||
+                event.target instanceof HTMLSelectElement
+              ) {
+                return
+              }
+              event.preventDefault()
+              closeDevtoolsAndFocusToggle()
+            }}
+          >
+          <div className="bw-tabs-shell">
+            <div
+              className="bw-tabs"
+              role="tablist"
+              aria-label="侧栏类型"
+              aria-orientation="horizontal"
+              onKeyDown={handleDevtoolsTabKeyDown}
             >
-              <Terminal size={13} aria-hidden="true" />
-              Console
-              <span className="bw-count">{consoleRecords.length}</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'network'}
-              className={`bw-tab${tab === 'network' ? ' is-active' : ''}`}
-              onClick={() => setTab('network')}
-            >
-              <Network size={13} aria-hidden="true" />
-              Network
-              <span className="bw-count">{networkRecords.length}</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'element'}
-              className={`bw-tab${tab === 'element' ? ' is-active' : ''}`}
-              onClick={() => setTab('element')}
-            >
-              <MousePointer2 size={13} aria-hidden="true" />
-              元素
-              {selectedElement && <span className="bw-count">1</span>}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'tools'}
-              className={`bw-tab${tab === 'tools' ? ' is-active' : ''}`}
-              onClick={() => setTab('tools')}
-            >
-              <Wrench size={13} aria-hidden="true" />
-              工具
-            </button>
+              <button
+                id="bw-tab-console"
+                type="button"
+                role="tab"
+                aria-selected={tab === 'console'}
+                aria-controls="bw-tabpanel"
+                tabIndex={tab === 'console' ? 0 : -1}
+                className={`bw-tab${tab === 'console' ? ' is-active' : ''}`}
+                onClick={() => setTab('console')}
+              >
+                <Terminal size={13} aria-hidden="true" />
+                Console
+                <span className="bw-count">{consoleRecords.length}</span>
+              </button>
+              <button
+                id="bw-tab-network"
+                type="button"
+                role="tab"
+                aria-selected={tab === 'network'}
+                aria-controls="bw-tabpanel"
+                tabIndex={tab === 'network' ? 0 : -1}
+                className={`bw-tab${tab === 'network' ? ' is-active' : ''}`}
+                onClick={() => setTab('network')}
+              >
+                <Network size={13} aria-hidden="true" />
+                Network
+                <span className="bw-count">{networkRecords.length}</span>
+              </button>
+              <button
+                id="bw-tab-element"
+                type="button"
+                role="tab"
+                aria-selected={tab === 'element'}
+                aria-controls="bw-tabpanel"
+                tabIndex={tab === 'element' ? 0 : -1}
+                className={`bw-tab${tab === 'element' ? ' is-active' : ''}`}
+                onClick={() => setTab('element')}
+              >
+                <MousePointer2 size={13} aria-hidden="true" />
+                元素
+                {selectedElement && <span className="bw-count">1</span>}
+              </button>
+              <button
+                id="bw-tab-tools"
+                type="button"
+                role="tab"
+                aria-selected={tab === 'tools'}
+                aria-controls="bw-tabpanel"
+                tabIndex={tab === 'tools' ? 0 : -1}
+                className={`bw-tab${tab === 'tools' ? ' is-active' : ''}`}
+                onClick={() => setTab('tools')}
+              >
+                <Wrench size={13} aria-hidden="true" />
+                工具
+              </button>
+            </div>
             <button
               type="button"
               className="bw-tab-action"
@@ -1948,8 +2096,11 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
             <div className="bw-dropped">记录数量超过上限，较早的 {dropped} 条记录已丢弃。</div>
           )}
           <div
+            id="bw-tabpanel"
             className="bw-records"
             role="tabpanel"
+            aria-labelledby={`bw-tab-${tab}`}
+            tabIndex={0}
             aria-label={
               tab === 'console'
                 ? 'Console 记录'
@@ -2051,7 +2202,7 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
               </span>
               <span className="bw-profile-badge">
                 {session.profile.persistent
-                  ? `持久 · ${session.profile.scope === 'project' ? '项目' : '会话'}`
+                  ? `持久 · ${shared ? '项目共享' : '本会话'}`
                   : '临时隔离'}
               </span>
               <label className="bw-check">
@@ -2066,18 +2217,28 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
               <button
                 type="button"
                 className="bw-btn bw-btn-danger"
-                onClick={() => void clearProfileData()}
-                disabled={busy}
-                title="清除该会话的 Cookies、localStorage 等浏览器 profile 数据"
+                onClick={() => setPendingRemoval({ action: 'clear', target: session })}
+                disabled={busy || (!open && !session.profile.retained)}
+                title={`清除${scope}，包括 Cookie 和本地存储`}
               >
                 <Trash size={13} aria-hidden="true" />
-                清除会话数据
+                {clearLabel}
               </button>
             </div>
             <form className="bw-control-row bw-inline-form" onSubmit={handleTypeSubmit}>
               <span className="bw-control-label">
                 <Keyboard size={13} aria-hidden="true" />
                 输入文字
+                <span
+                  id="bw-type-limit"
+                  className={`bw-char-count${textOverBy > 0 ? ' is-over' : ''}`}
+                  aria-live="polite"
+                  role={textOverBy > 0 ? 'alert' : undefined}
+                >
+                  {textOverBy > 0
+                    ? `已超出 ${textOverBy.toLocaleString('zh-CN')} 字，请分段输入`
+                    : `${textInput.length.toLocaleString('zh-CN')}/4,000`}
+                </span>
               </span>
               <input
                 className="bw-input bw-input-sm"
@@ -2085,12 +2246,17 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
                 onChange={(event) => setTextInput(event.target.value)}
                 placeholder="先点击页面输入框，再输入文字"
                 aria-label="输入到页面的文字"
-                maxLength={4000}
+                aria-invalid={textOverBy > 0}
+                aria-describedby="bw-type-limit"
                 disabled={!open || busy}
                 spellCheck={false}
                 autoComplete="off"
               />
-              <button type="submit" className="bw-btn" disabled={!open || busy || textInput.length === 0}>
+              <button
+                type="submit"
+                className="bw-btn"
+                disabled={!open || busy || textInput.length === 0 || textOverBy > 0}
+              >
                 发送输入
               </button>
             </form>

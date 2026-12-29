@@ -12,6 +12,7 @@ import {
 import type { ConversationProjection, StudioGenerationState } from '../../types'
 import { deleteConversationInput } from '../../api'
 import { useStudioActions } from '../store'
+import { messageSender } from './conversationPresentation'
 import { useActionRunner } from '../views/useActionRunner'
 import {
   ACTION_LABEL,
@@ -209,6 +210,7 @@ export function QueueStrip({ projection }: QueueStripProps) {
         </div>
       ) : null}
       {shown.map((input, index) => {
+        const sender = messageSender(input.author)
         const stateLabel = INPUT_STATE_LABEL[input.state] ?? input.state
         const meta = [
           input.queuePosition != null ? `#${input.queuePosition}` : '',
@@ -226,7 +228,8 @@ export function QueueStrip({ projection }: QueueStripProps) {
             <span className="conv-queue-seq" aria-hidden="true">
               {index + 1}
             </span>
-            <span className="conv-queue-body" title={input.body}>
+            <span className="conv-queue-body" title={`${sender} · ${input.body}`}>
+              {sender !== '我' ? <strong>{sender} · </strong> : null}
               {input.body || '（空输入）'}
             </span>
             {meta ? (

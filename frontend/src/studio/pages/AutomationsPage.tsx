@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   ArrowLeft,
+  CircleAlert,
   ChevronDown,
   Clock,
+  Copy,
   History,
   Loader2,
   MessageSquare,
@@ -13,11 +15,13 @@ import {
   RotateCcw,
   Search,
   Settings,
+  ShieldCheck,
   Trash2,
   Workflow,
   X,
 } from 'lucide-react'
 import {
+  cancelStudioAutomationRetry,
   createStudioAutomation,
   listLegacySpaces,
   listStudioAutomationRuns,
@@ -41,6 +45,7 @@ import {
   PageDialog,
   Pill,
   PrefSwitch,
+  type PillTone,
   formatDateTime,
   pageWrite,
   useIdempotencyKey,
@@ -50,6 +55,7 @@ import {
   automationFormalRunBlockReason,
   isAutomationRunActive,
 } from './automationUi'
+import { automationScheduleSummary } from './automationSchedule'
 import './automation-precheck.css'
 
 const SCHEDULE_OPTIONS: Array<{ value: P1AutomationSchedule; label: string }> = [
@@ -77,7 +83,34 @@ interface StudioAutomationRuntime {
   advanceIntervalMs: number
   schedulerRunning: boolean
   advanceTimerRunning: boolean
+  pendingRetryTasks: number
+  pendingRetryRuns: number
   note: string
+}
+
+type AutomationFormField =
+  | 'name'
+  | 'owner'
+  | 'projects'
+  | 'schedule'
+  | 'timezone'
+  | 'instruction'
+  | 'timeout'
+  | 'retryMax'
+  | 'retryBackoff'
+
+interface AutomationFormError {
+  kind: 'validation' | 'save'
+  message: string
+  field?: AutomationFormField
+}
+
+interface AutomationSearchHit {
+  field: string
+  value: string
+  before: string
+  match: string
+  after: string
 }
 
 /** Extended precheck result fields returned by the backend (p1Api keeps the legacy subset). */
@@ -135,21 +168,25 @@ function scheduleText(
   at: string,
   weekday?: number | null,
   rrule?: string | null,
+  timeZone?: string | null,
 ): string {
-  if (schedule === 'manual') return '仅手动'
-  if (schedule === 'custom') {
-    const rule = (rrule ?? '').trim()
-    return rule ? `RRULE ${rule.length > 84 ? `${rule.slice(0, 81)}...` : rule}` : '自定义 RRULE'
+  return automationScheduleSummary(schedule, at, weekday, rrule, timeZone)
+}
+
+function makeSearchHit(field: string, value: string, term: string): AutomationSearchHit | null {
+  const normalizedValue = value.trim()
+  if (!normalizedValue) return null
+  const index = normalizedValue.toLowerCase().indexOf(term)
+  if (index < 0) return null
+  const start = Math.max(0, index - 22)
+  const end = Math.min(normalizedValue.length, index + term.length + 30)
+  return {
+    field,
+    value: normalizedValue,
+    before: `${start > 0 ? '…' : ''}${normalizedValue.slice(start, index)}`,
+    match: normalizedValue.slice(index, index + term.length),
+    after: `${normalizedValue.slice(index + term.length, end)}${end < normalizedValue.length ? '…' : ''}`,
   }
-  if (schedule === 'hourly') {
-    const minute = Number.parseInt(at.slice(3, 5), 10)
-    return `每小时第 ${Number.isFinite(minute) ? minute : 0} 分`
-  }
-  if (schedule === 'weekly') {
-    return `每${WEEKDAY_OPTIONS[weekday ?? 1] ?? '周一'} ${at}`
-  }
-  const label = SCHEDULE_OPTIONS.find((option) => option.value === schedule)?.label ?? schedule
-  return `${label} ${at}`
 }
 
 function automationRunLabel(state: string): string {
@@ -202,7 +239,10 @@ export default function AutomationsPage() {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<'all' | 'active' | 'paused' | 'manual' | 'never'>('all')
   const [legacySpaces, setLegacySpaces] = useState<P1LegacySpace[]>([])
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(() => {
+    const params = new URLSearchParams(window.location.hash.split('?')[1])
+    return params.get('selected')
+  })
 
   const [runs, setRuns] = useState<P1AutomationRun[]>([])
   const [runsLoading, setRunsLoading] = useState(false)
@@ -212,7 +252,7 @@ export default function AutomationsPage() {
   const [showForm, setShowForm] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [createBusy, setCreateBusy] = useState(false)
-  const [formError, setFormError] = useState('')
+  const [formError, setFormError] = useState<AutomationFormError | null>(null)
   const [fName, setFName] = useState('')
   const [fInstruction, setFInstruction] = useState('')
   const [fOwnerKey, setFOwnerKey] = useState('')
@@ -235,6 +275,10 @@ export default function AutomationsPage() {
   const [runBusy, setRunBusy] = useState('')
   const [runError, setRunError] = useState('')
   const runKeys = useIdempotencyKey('p1-automation-run')
+  const [retryCancelBusy, setRetryCancelBusy] = useState('')
+  const [retryActionError, setRetryActionError] = useState('')
+  const [retryActionNotice, setRetryActionNotice] = useState('')
+  const retryCancelKeys = useIdempotencyKey('p1-automation-cancel-retry')
 
   const [itemBusy, setItemBusy] = useState('')
   const [itemError, setItemError] = useState('')
@@ -244,6 +288,14 @@ export default function AutomationsPage() {
   const [runtimeBusy, setRuntimeBusy] = useState(false)
   const automationEventSeq = useStudio((s) => s.automationEventSeq)
   const automationEventSeqRef = useRef(automationEventSeq)
+  const formFieldRefs = useRef<Partial<Record<AutomationFormField, HTMLElement | null>>>({})
+  const createButtonRef = useRef<HTMLButtonElement>(null)
+  const editButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map())
+  const editReturnIdRef = useRef<string | null>(null)
+  const selectedListRowRef = useRef<HTMLDivElement>(null)
+  const workFeedRef = useRef<HTMLDivElement>(null)
+  const deleteButtonRef = useRef<HTMLButtonElement>(null)
+  const cancelRemoveRef = useRef<HTMLButtonElement>(null)
 
   const load = useCallback(
     async (quiet = false) => {
@@ -377,8 +429,58 @@ export default function AutomationsPage() {
     () => visible.find((item) => item.id === selectedId) ?? visible[0] ?? null,
     [visible, selectedId],
   )
+  const searchHits = useMemo(() => {
+    const term = query.trim().toLowerCase()
+    const hits = new Map<string, AutomationSearchHit>()
+    if (!term) return hits
+    for (const item of visible) {
+      const space = spaceOptions.find((option) => option.id === item.spaceId)?.name ?? item.spaceId ?? ''
+      const projectNames = item.projectIds
+        .map((id) => projects.find((project) => project.id === id)?.name ?? id)
+        .join('、')
+      const candidates: Array<[string, string]> = [
+        ['名称', item.name],
+        ['项目', projectNames],
+        ['指令', item.instruction],
+        ['执行对象', targetName(item.owner)],
+        ['空间', space],
+        ['周期', scheduleText(item.schedule, item.at, item.weekday, item.rrule, item.timeZone)],
+      ]
+      for (const [field, value] of candidates) {
+        const hit = makeSearchHit(field, value, term)
+        if (hit) {
+          hits.set(item.id, hit)
+          break
+        }
+      }
+    }
+    return hits
+  }, [items, projects, query, spaceOptions, targetName, visible])
 
   const selectedIdResolved = selected?.id ?? null
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => {
+      selectedListRowRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      workFeedRef.current
+        ?.querySelector<HTMLElement>('[aria-current="true"]')
+        ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [selectedIdResolved, visible.length])
+
+  useEffect(() => {
+    if (!removeConfirm) return
+    const frame = window.requestAnimationFrame(() => {
+      cancelRemoveRef.current?.focus({ preventScroll: true })
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [removeConfirm, selectedIdResolved])
+
+  useEffect(() => {
+    setRetryActionError('')
+    setRetryActionNotice('')
+  }, [selectedIdResolved])
+
   useEffect(() => {
     let cancelled = false
     if (!selectedIdResolved) {
@@ -408,6 +510,18 @@ export default function AutomationsPage() {
   }, [selectedIdResolved, runsTick])
 
   const scheduleAutoEnabled = runtime?.scheduleEnabled === true
+  const itemStatusOf = (item: P1AutomationItem): { label: string; tone: PillTone } => {
+    if (!item.enabled) return { label: '已停用', tone: 'muted' }
+    if (item.schedule === 'manual') return { label: '仅手动', tone: 'info' }
+    if (runtime && !scheduleAutoEnabled) {
+      return { label: '调度已关 · 暂不触发', tone: 'warn' }
+    }
+    return { label: '已启用', tone: 'ok' }
+  }
+  const runStateLabelForDisplay = (state: string): string =>
+    state === 'retry_scheduled' && !scheduleAutoEnabled
+      ? '重试已暂停'
+      : automationRunLabel(state)
   const nextRunText = (iso?: string | null): string =>
     !iso
       ? '—'
@@ -446,6 +560,35 @@ export default function AutomationsPage() {
         : null
   const selectedRetryMax = retryMaxOf(selected)
   const selectedRetryBackoff = retryBackoffOf(selected)
+  const selectedPermission = selected?.sessionPermission
+    ? sessionPermissionMeta(selected.sessionPermission)
+    : null
+  const selectedPermissionLabel = selected?.sessionPermission
+    ? selectedPermission?.label ?? '询问批准'
+    : '跟随全局默认'
+  const selectedPermissionDetail = selected?.sessionPermission
+    ? selectedPermission?.warning
+      ? '工具自动执行'
+      : selectedPermission?.description ?? '修改与执行前询问'
+    : '新会话创建时生效'
+  const selectedStatus = selected ? itemStatusOf(selected) : null
+  const selectedNextRuns = selected?.nextRunTimes?.length
+    ? selected.nextRunTimes.slice(0, 3)
+    : selected?.nextRunAt
+      ? [selected.nextRunAt]
+      : []
+
+  async function copySelectedRrule() {
+    const rule = selected?.rrule?.trim()
+    if (!rule) return
+    try {
+      await navigator.clipboard.writeText(`RRULE:${rule}`)
+      actions.showToast('已复制 RRULE', `RRULE:${rule}`, 'ok')
+    } catch {
+      actions.showToast('复制失败', '请选中表达式后手动复制。', 'error')
+    }
+  }
+
   useEffect(() => {
     if (hasActiveRuns) {
       const timer = window.setInterval(() => {
@@ -472,18 +615,30 @@ export default function AutomationsPage() {
     }
     return projects.map((project) => ({ id: project.id, name: project.name, code: project.code }))
   }, [formSpace, projects])
+  const editingItem = editingId ? items.find((item) => item.id === editingId) ?? null : null
+
+  const restoreEditReturnFocus = (itemId: string | null) => {
+    window.requestAnimationFrame(() => {
+      const target =
+        (itemId ? editButtonRefs.current.get(itemId) : null) ?? createButtonRef.current
+      if (target?.isConnected && !target.disabled) target.focus({ preventScroll: true })
+    })
+  }
 
   const closeForm = () => {
     if (createBusy) return
+    const returnId = editingId ?? editReturnIdRef.current
     setShowForm(false)
     setEditingId(null)
-    setFormError('')
+    setFormError(null)
+    restoreEditReturnFocus(returnId)
   }
 
   const openCreate = () => {
+    editReturnIdRef.current = null
     setShowForm(true)
     setEditingId(null)
-    setFormError('')
+    setFormError(null)
     setFName('')
     setFInstruction('')
     setFOwnerKey(defaultOwnerKey)
@@ -505,9 +660,10 @@ export default function AutomationsPage() {
   }
 
   const openEdit = (item: P1AutomationItem) => {
+    editReturnIdRef.current = item.id
     setShowForm(true)
     setEditingId(item.id)
-    setFormError('')
+    setFormError(null)
     setFName(item.name)
     setFInstruction(item.instruction)
     setFOwnerKey(targetKeyOf(item.owner))
@@ -529,6 +685,14 @@ export default function AutomationsPage() {
     setRemoveConfirm(false)
     setItemError('')
   }
+
+  useEffect(() => {
+    if (!showForm) return
+    const frame = window.requestAnimationFrame(() => {
+      formFieldRefs.current.name?.focus({ preventScroll: true })
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [showForm, editingId])
 
   async function toggleAutomation(item: P1AutomationItem, next: boolean) {
     if (itemBusy) return
@@ -594,61 +758,81 @@ export default function AutomationsPage() {
   async function submitCreate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (createBusy) return
+    const failValidation = (field: AutomationFormField, message: string) => {
+      setFormError({ kind: 'validation', field, message })
+      window.requestAnimationFrame(() => {
+        const target = formFieldRefs.current[field]
+        target?.focus({ preventScroll: true })
+        target?.scrollIntoView({ block: 'center', inline: 'nearest' })
+      })
+    }
     if (!automationsEnabled) {
-      setFormError('当前后端未开启自动化能力。')
+      setFormError({ kind: 'validation', message: '当前后端未开启自动化能力。' })
       return
     }
     const nameValue = fName.trim()
     const instructionValue = fInstruction.trim()
     if (!nameValue || nameValue.length > 120) {
-      setFormError('请填写 1 到 120 个字符的任务名称。')
+      failValidation('name', '请填写 1 到 120 个字符的任务名称。')
       return
     }
     if (!instructionValue || instructionValue.length > 4000) {
-      setFormError('请填写 1 到 4000 个字符的执行指令。')
+      failValidation('instruction', '请填写 1 到 4000 个字符的执行指令。')
       return
     }
     const ownerTarget = targets.find((target) => targetKeyOf(target) === fOwnerKey)
     if (!ownerTarget) {
-      setFormError('请选择执行对象。')
+      failValidation('owner', '请选择执行对象。')
       return
     }
     const atValue = fAt.trim()
     const rruleValue = fRrule.trim()
     if (fSchedule === 'custom') {
       if (!rruleValue) {
-        setFormError('自定义 RRULE 调度必须填写 rrule，例如 FREQ=WEEKLY;BYDAY=MO,WE,FR;BYHOUR=9;BYMINUTE=0。')
+        failValidation(
+          'schedule',
+          '自定义 RRULE 调度必须填写 rrule，例如 FREQ=WEEKLY;BYDAY=MO,WE,FR;BYHOUR=9;BYMINUTE=0。',
+        )
         return
       }
-    } else if (!AT_PATTERN.test(atValue)) {
-      setFormError('执行时间必须为 HH:MM（24 小时制）。')
+    } else if (fSchedule !== 'manual' && !AT_PATTERN.test(atValue)) {
+      failValidation('schedule', '执行时间必须为 HH:MM（24 小时制）。')
       return
     }
     const zoneValue = fTimeZone.trim()
-    if (!zoneValue) {
-      setFormError('请填写 IANA 时区，例如 Asia/Shanghai。')
+    let validZone = false
+    if (zoneValue) {
+      try {
+        new Intl.DateTimeFormat('zh-CN', { timeZone: zoneValue }).format(new Date())
+        validZone = true
+      } catch {
+        validZone = false
+      }
+    }
+    if (!validZone) {
+      failValidation('timezone', '请填写有效的 IANA 时区，例如 Asia/Shanghai。')
       return
     }
     const timeoutValue = Number.parseInt(fTimeout, 10)
     if (!Number.isFinite(timeoutValue) || timeoutValue < 1 || timeoutValue > 3600) {
-      setFormError('超时时间必须在 1–3600 秒之间。')
+      failValidation('timeout', '超时时间必须在 1–3600 秒之间。')
       return
     }
     const retryMaxValue = Number.parseInt(fRetryMax, 10)
     if (!Number.isFinite(retryMaxValue) || retryMaxValue < 0 || retryMaxValue > 5) {
-      setFormError('失败自动重试次数必须在 0–5 次之间。')
+      failValidation('retryMax', '失败自动重试次数必须在 0–5 次之间。')
       return
     }
     const retryBackoffValue = Number.parseInt(fRetryBackoff, 10)
     if (!Number.isFinite(retryBackoffValue) || retryBackoffValue < 1 || retryBackoffValue > 3600) {
-      setFormError('重试间隔必须在 1–3600 秒之间。')
+      failValidation('retryBackoff', '重试间隔必须在 1–3600 秒之间。')
       return
     }
     let weekdayValue: number | undefined
     if (fSchedule === 'weekly') {
       const parsed = Number.parseInt(fWeekday, 10)
       if (!Number.isFinite(parsed) || parsed < 0 || parsed > 7) {
-        setFormError('每周执行必须选择 0–7 之间的星期（0 为周日）。')
+        failValidation('schedule', '每周执行必须选择 0–7 之间的星期（0 为周日）。')
         return
       }
       weekdayValue = parsed
@@ -657,7 +841,7 @@ export default function AutomationsPage() {
       formSpace &&
       fProjectIds.some((id) => !(formSpace.projectIds ?? []).includes(id))
     ) {
-      setFormError('所选项目必须属于已选的协作空间。')
+      failValidation('projects', '所选项目必须属于已选的协作空间。')
       return
     }
     const precheckValue = fPrecheck.trim()
@@ -682,14 +866,13 @@ export default function AutomationsPage() {
       projectIds: fProjectIds,
       precheck: precheckValue ? { command: precheckValue } : null,
     }
-    const editingItem = editingId ? items.find((item) => item.id === editingId) : null
     const payload: P1CreateAutomationBody = {
       ...fieldsPayload,
       ...(precheckValue ? { precheck: { command: precheckValue } } : {}),
     }
     if (!formSpace) delete payload.spaceId
     setCreateBusy(true)
-    setFormError('')
+    setFormError(null)
     try {
       if (editingItem) {
         const result = await pageWrite<{ item: P1AutomationItem }>(
@@ -708,6 +891,7 @@ export default function AutomationsPage() {
         setEditingId(null)
         setSelectedId(item.id)
         setRunsTick((tick) => tick + 1)
+        restoreEditReturnFocus(item.id)
         return
       }
       const result = await createStudioAutomation(
@@ -730,7 +914,7 @@ export default function AutomationsPage() {
       setRunsTick((tick) => tick + 1)
     } catch (caught) {
       const message = errorText(caught)
-      setFormError(message)
+      setFormError({ kind: 'save', message })
       actions.showToast(editingItem ? '更新失败' : '创建失败', message, 'error')
       if ((caught as { status?: number }).status === 409) void load(true)
     } finally {
@@ -738,8 +922,23 @@ export default function AutomationsPage() {
     }
   }
 
+  async function refreshRuntimeStatus() {
+    try {
+      const result = await request<{ runtime: StudioAutomationRuntime }>(
+        '/studio/automations/runtime',
+      )
+      setRuntime(result.runtime)
+      setRuntimeError('')
+    } catch {
+      // Keep the last known scheduler state; run history still carries the
+      // authoritative result of an already completed cancellation.
+    }
+  }
+
   async function toggleScheduler(next: boolean) {
     if (runtimeBusy || !runtime) return
+    const pausedTasks = Math.max(0, Number(runtime.pendingRetryTasks) || 0)
+    const pausedRuns = Math.max(0, Number(runtime.pendingRetryRuns) || 0)
     setRuntimeBusy(true)
     setRuntimeError('')
     try {
@@ -752,8 +951,12 @@ export default function AutomationsPage() {
       actions.showToast(
         next ? '定时自动调度已开启' : '定时自动调度已关闭',
         next
-          ? `运行期间每 ${result.runtime.scheduleIntervalMs ?? 5000} ms 检查一次到期任务；停止应用后停止。`
-          : '定时规则不会自动触发，手动提交的运行仍由应用内推进循环同步。',
+          ? pausedRuns > 0
+            ? `将恢复 ${pausedTasks} 个任务的 ${pausedRuns} 条待执行重试；运行期间每 ${result.runtime.scheduleIntervalMs ?? 5000} ms 检查一次到期任务。`
+            : `运行期间每 ${result.runtime.scheduleIntervalMs ?? 5000} ms 检查一次到期任务；停止应用后停止。`
+          : pausedRuns > 0
+            ? `将暂停 ${pausedTasks} 个任务的 ${pausedRuns} 条待执行重试；重试记录会保留，可逐条取消或重新开启。`
+            : '定时规则不会自动触发，手动提交的运行仍由应用内推进循环同步。',
         next ? 'ok' : 'info',
       )
     } catch (caught) {
@@ -762,6 +965,48 @@ export default function AutomationsPage() {
       actions.showToast('切换定时自动调度失败', message, 'error')
     } finally {
       setRuntimeBusy(false)
+    }
+  }
+
+  async function cancelAutomationRetry(run: P1AutomationRun) {
+    if (!selected || retryCancelBusy || run.state !== 'retry_scheduled') return
+    const automationId = selected.id
+    const fingerprint = JSON.stringify([automationId, run.runId])
+    setRetryCancelBusy(run.runId)
+    setRetryActionError('')
+    setRetryActionNotice('')
+    try {
+      const result = await cancelStudioAutomationRetry(
+        automationId,
+        run.runId,
+        retryCancelKeys.keyFor(fingerprint),
+      )
+      retryCancelKeys.reset()
+      setRuns((current) =>
+        current.map((entry) =>
+          entry.runId === run.runId ? { ...entry, ...result.run } : entry,
+        ),
+      )
+      setRunsTick((tick) => tick + 1)
+      setRetryActionNotice(
+        `已取消运行 #${run.runId} 的自动重试。原失败记录和其他运行不受影响。`,
+      )
+      actions.showToast(
+        '已取消自动重试',
+        `运行 #${run.runId} 不会在计划时刻触发。`,
+        'ok',
+      )
+      await refreshRuntimeStatus()
+    } catch (caught) {
+      const message = errorText(caught)
+      setRetryActionError(message)
+      actions.showToast('取消自动重试失败', message, 'error')
+      if ((caught as { status?: number }).status === 409) {
+        setRunsTick((tick) => tick + 1)
+        void refreshRuntimeStatus()
+      }
+    } finally {
+      setRetryCancelBusy('')
     }
   }
 
@@ -788,7 +1033,7 @@ export default function AutomationsPage() {
         runKeys.keyFor(JSON.stringify([item.id, body])),
       )
       runKeys.reset()
-      const label = automationRunLabel(result.state)
+      const label = runStateLabelForDisplay(result.state)
       const resultView = result as AutomationRunView
       const failedFormal =
         !dryRun && (result.state === 'failed' || result.state === 'precheck_failed')
@@ -839,6 +1084,12 @@ export default function AutomationsPage() {
   }
 
   const enabledCount = items.filter((item) => item.enabled).length
+  const armedCount = items.filter(
+    (item) => item.enabled && item.schedule !== 'manual' && scheduleAutoEnabled,
+  ).length
+  const validationErrorFor = (field: AutomationFormField) =>
+    formError?.kind === 'validation' && formError.field === field ? formError.message : ''
+  const searchHitFields = [...new Set([...searchHits.values()].map((hit) => hit.field))]
 
   return (
     <PageDialog className="preferences work-area" title="自动化">
@@ -871,7 +1122,7 @@ export default function AutomationsPage() {
                 onClick={() => {
                   setShowForm(false)
                   setEditingId(null)
-                  setFormError('')
+                  setFormError(null)
                   setRemoveConfirm(false)
                 }}
               >
@@ -879,32 +1130,47 @@ export default function AutomationsPage() {
                 <span>自动化</span>
               </button>
             </div>
-            <div className="work-feed">
+            <div className="work-feed" ref={workFeedRef}>
               <h3>定时任务</h3>
-              {items.map((item) => (
-                <button
-                  type="button"
-                  key={item.id}
-                  title={item.name}
-                  aria-current={selected?.id === item.id ? 'true' : undefined}
-                  onClick={() => {
-                    setSelectedId(item.id)
-                    setShowForm(false)
-                    setEditingId(null)
-                    setFormError('')
-                    setRemoveConfirm(false)
-                  }}
-                >
-                  <Clock size={15} />
-                  <span className="flex stack">
-                    <b className="ellipsis">{item.name}</b>
-                    <small className="ellipsis">
-                      {item.enabled ? scheduleText(item.schedule, item.at, item.weekday, item.rrule) : '已停用'} ·{' '}
-                      {targetName(item.owner)}
-                    </small>
-                  </span>
-                </button>
-              ))}
+              {items.map((item) => {
+                const itemStatus = itemStatusOf(item)
+                const summary = scheduleText(
+                  item.schedule,
+                  item.at,
+                  item.weekday,
+                  item.rrule,
+                  item.timeZone,
+                )
+                return (
+                  <button
+                    type="button"
+                    key={item.id}
+                    title={`${item.name} · ${summary} · ${targetName(item.owner)}`}
+                    aria-current={selected?.id === item.id ? 'true' : undefined}
+                    onClick={() => {
+                      setSelectedId(item.id)
+                      setShowForm(false)
+                      setEditingId(null)
+                      setFormError(null)
+                      setRemoveConfirm(false)
+                    }}
+                  >
+                    <Clock size={15} />
+                    <span className="work-feed-copy">
+                      <b>{item.name}</b>
+                      <span className="work-feed-meta">
+                        <span>{item.enabled ? summary : '已停用'}</span>
+                        <code>v{item.version}</code>
+                        <span
+                          className={`work-feed-state${itemStatus.tone === 'warn' ? ' is-warn' : ''}`}
+                        >
+                          {itemStatus.label}
+                        </span>
+                      </span>
+                    </span>
+                  </button>
+                )
+              })}
               {items.length === 0 ? <h3>暂无任务</h3> : null}
             </div>
             <button type="button" title="打开设置" onClick={() => actions.openSettings('look')}>
@@ -951,6 +1217,7 @@ export default function AutomationsPage() {
                     <RefreshCw size={15} className={loading ? 'page-spin' : undefined} />
                   </button>
                   <button
+                    ref={createButtonRef}
                     type="button"
                     className="btn primary"
                     onClick={openCreate}
@@ -964,13 +1231,17 @@ export default function AutomationsPage() {
                   className="ow-caption"
                   title="试运行只产生预演记录；正式运行由受控调度器执行，不会自动放权。"
                 >
-                  {enabledCount} / {items.length} 已启用 · {browserTimeZone()} · 试运行仅预演，不执行指令
+                  {runtime
+                    ? `${armedCount} 个将自动触发 · ${enabledCount} 个规则已启用`
+                    : `${enabledCount} 个规则已启用`}{' '}
+                  · {browserTimeZone()} · 试运行仅预演，不执行指令
                 </small>
 
                 {runtime ? (
                   <div
-                    className={`page-notice ${runtime.scheduleEnabled ? '' : 'page-notice--warn'} between`}
+                    className={`page-notice ow-scheduler-notice ${runtime.scheduleEnabled ? '' : 'page-notice--warn'} between`}
                     role="status"
+                    data-pending-retry-runs={runtime.pendingRetryRuns ?? 0}
                     title={
                       runtime.scheduleEnabled
                         ? `每 ${runtime.scheduleIntervalMs} ms 检查一次，仅在应用运行时触发。`
@@ -979,13 +1250,22 @@ export default function AutomationsPage() {
                           : '定时规则仅保存定义，不会自动执行；手动运行仍由应用内推进循环同步。'
                     }
                   >
-                    <span>
-                      {runtime.scheduleEnabled
-                        ? `定时自动调度已开启 · ${runtime.scheduleIntervalMs} ms`
-                        : runtime.invalidValue
-                          ? `定时自动调度未开启：${runtime.envVar} 配置无效`
-                          : `定时自动调度未开启 · 当前只保存规则定义`}
-                    </span>
+                    <div className="dt-stack dt-grow ow-scheduler-copy">
+                      <span>
+                        {runtime.scheduleEnabled
+                          ? `定时自动调度已开启 · ${runtime.scheduleIntervalMs} ms`
+                          : runtime.invalidValue
+                            ? `定时自动调度未开启：${runtime.envVar} 配置无效`
+                            : `定时自动调度未开启 · 当前只保存规则定义`}
+                      </span>
+                      {(runtime.pendingRetryRuns ?? 0) > 0 ? (
+                        <small>
+                          {runtime.scheduleEnabled
+                            ? `关闭后将暂停 ${runtime.pendingRetryTasks} 个任务的 ${runtime.pendingRetryRuns} 条待执行重试，记录会保留。`
+                            : `开启后将恢复 ${runtime.pendingRetryTasks} 个任务的 ${runtime.pendingRetryRuns} 条待执行重试。`}
+                        </small>
+                      ) : null}
+                    </div>
                     {runtime.settingControllable ? (
                       <label className="cat-check ow-scheduler-toggle">
                         <input
@@ -1015,9 +1295,17 @@ export default function AutomationsPage() {
                     className="cat-form page-form-card page-auto-form page-reveal"
                     onSubmit={submitCreate}
                     autoComplete="off"
+                    noValidate
                   >
                     <div className="between">
-                      <h3>{editingId ? '编辑定时任务' : '新建定时任务'}</h3>
+                      <div className="row auto-form-title">
+                        <h3>{editingId ? '编辑定时任务' : '新建定时任务'}</h3>
+                        {editingItem && formError?.kind === 'save' ? (
+                          <span className="auto-saved-version">
+                            已保存版本 v{editingItem.version}
+                          </span>
+                        ) : null}
+                      </div>
                       <button
                         type="button"
                         className="icon"
@@ -1029,29 +1317,43 @@ export default function AutomationsPage() {
                         <X size={16} />
                       </button>
                     </div>
-                    {formError ? (
-                      <p className="cat-notice warn" role="alert">
-                        {formError}
-                      </p>
-                    ) : null}
                     <div className="cat-pair">
                       <label className="cat-field">
                         <span>名称</span>
                         <input
+                          ref={(node) => {
+                            formFieldRefs.current.name = node
+                          }}
                           value={fName}
                           onChange={(event) => setFName(event.target.value)}
                           maxLength={120}
                           required
                           placeholder="例如 每日构建检查"
                           disabled={createBusy}
+                          aria-invalid={Boolean(validationErrorFor('name'))}
+                          aria-describedby={
+                            validationErrorFor('name') ? 'auto-form-error-name' : undefined
+                          }
                         />
+                        {validationErrorFor('name') ? (
+                          <small id="auto-form-error-name" className="cat-field-error" role="alert">
+                            {validationErrorFor('name')}
+                          </small>
+                        ) : null}
                       </label>
                       <label className="cat-field">
                         <span>执行对象</span>
                         <select
+                          ref={(node) => {
+                            formFieldRefs.current.owner = node
+                          }}
                           value={fOwnerKey}
                           onChange={(event) => setFOwnerKey(event.target.value)}
                           disabled={createBusy}
+                          aria-invalid={Boolean(validationErrorFor('owner'))}
+                          aria-describedby={
+                            validationErrorFor('owner') ? 'auto-form-error-owner' : undefined
+                          }
                         >
                           {targets.length === 0 ? (
                             <option value="">没有可用目标</option>
@@ -1062,6 +1364,11 @@ export default function AutomationsPage() {
                             </option>
                           ))}
                         </select>
+                        {validationErrorFor('owner') ? (
+                          <small id="auto-form-error-owner" className="cat-field-error" role="alert">
+                            {validationErrorFor('owner')}
+                          </small>
+                        ) : null}
                       </label>
                     </div>
                     <div className="cat-pair">
@@ -1082,7 +1389,19 @@ export default function AutomationsPage() {
                       </label>
                       <div className="cat-field">
                         <span>执行范围（项目）</span>
-                        <div className="page-inline-checks" role="group" aria-label="执行范围（项目）">
+                        <div
+                          ref={(node) => {
+                            formFieldRefs.current.projects = node
+                          }}
+                          className="page-inline-checks"
+                          role="group"
+                          aria-label="执行范围（项目）"
+                          tabIndex={-1}
+                          aria-invalid={Boolean(validationErrorFor('projects'))}
+                          aria-describedby={
+                            validationErrorFor('projects') ? 'auto-form-error-projects' : undefined
+                          }
+                        >
                           {formProjectOptions.length === 0 ? (
                             <small>没有可选项目</small>
                           ) : (
@@ -1107,6 +1426,15 @@ export default function AutomationsPage() {
                             ))
                           )}
                         </div>
+                        {validationErrorFor('projects') ? (
+                          <small
+                            id="auto-form-error-projects"
+                            className="cat-field-error"
+                            role="alert"
+                          >
+                            {validationErrorFor('projects')}
+                          </small>
+                        ) : null}
                       </div>
                     </div>
                     <div className="cat-triple">
@@ -1146,25 +1474,57 @@ export default function AutomationsPage() {
                         <label className="cat-field">
                           <span>时区（IANA）</span>
                           <input
+                            ref={(node) => {
+                              formFieldRefs.current.timezone = node
+                            }}
                             value={fTimeZone}
                             onChange={(event) => setFTimeZone(event.target.value)}
                             placeholder="Asia/Shanghai"
                             maxLength={64}
                             required
                             disabled={createBusy}
+                            aria-invalid={Boolean(validationErrorFor('timezone'))}
+                            aria-describedby={
+                              validationErrorFor('timezone') ? 'auto-form-error-timezone' : undefined
+                            }
                           />
+                          {validationErrorFor('timezone') ? (
+                            <small
+                              id="auto-form-error-timezone"
+                              className="cat-field-error"
+                              role="alert"
+                            >
+                              {validationErrorFor('timezone')}
+                            </small>
+                          ) : null}
                         </label>
                       )}
                       {fSchedule === 'custom' ? null : (
                         <label className="cat-field">
                           <span>{fSchedule === 'hourly' ? '每小时第几分（HH:MM）' : '执行时间（HH:MM）'}</span>
                           <input
+                            ref={(node) => {
+                              formFieldRefs.current.schedule = node
+                            }}
                             type="time"
                             value={fAt}
                             onChange={(event) => setFAt(event.target.value)}
                             required
                             disabled={createBusy || fSchedule === 'manual'}
+                            aria-invalid={Boolean(validationErrorFor('schedule'))}
+                            aria-describedby={
+                              validationErrorFor('schedule') ? 'auto-form-error-schedule' : undefined
+                            }
                           />
+                          {validationErrorFor('schedule') ? (
+                            <small
+                              id="auto-form-error-schedule"
+                              className="cat-field-error"
+                              role="alert"
+                            >
+                              {validationErrorFor('schedule')}
+                            </small>
+                          ) : null}
                         </label>
                       )}
                     </div>
@@ -1172,33 +1532,73 @@ export default function AutomationsPage() {
                       <label className="cat-field">
                         <span>时区（IANA）</span>
                         <input
+                          ref={(node) => {
+                            formFieldRefs.current.timezone = node
+                          }}
                           value={fTimeZone}
                           onChange={(event) => setFTimeZone(event.target.value)}
                           placeholder="Asia/Shanghai"
                           maxLength={64}
                           required
                           disabled={createBusy}
+                          aria-invalid={Boolean(validationErrorFor('timezone'))}
+                          aria-describedby={
+                            validationErrorFor('timezone') ? 'auto-form-error-timezone' : undefined
+                          }
                         />
+                        {validationErrorFor('timezone') ? (
+                          <small
+                            id="auto-form-error-timezone"
+                            className="cat-field-error"
+                            role="alert"
+                          >
+                            {validationErrorFor('timezone')}
+                          </small>
+                        ) : null}
                       </label>
                     ) : null}
                     {fSchedule === 'custom' ? (
                       <label className="cat-field">
                         <span>自定义 RRULE（RFC 5545）</span>
                         <input
+                          ref={(node) => {
+                            formFieldRefs.current.schedule = node
+                          }}
                           value={fRrule}
                           onChange={(event) => setFRrule(event.target.value)}
                           placeholder="FREQ=WEEKLY;BYDAY=MO,WE,FR;BYHOUR=9;BYMINUTE=0"
                           maxLength={2048}
                           required
                           disabled={createBusy}
+                          aria-invalid={Boolean(validationErrorFor('schedule'))}
+                          aria-describedby={
+                            validationErrorFor('schedule') ? 'auto-form-error-schedule' : undefined
+                          }
                         />
+                        {validationErrorFor('schedule') ? (
+                          <small
+                            id="auto-form-error-schedule"
+                            className="cat-field-error"
+                            role="alert"
+                          >
+                            {validationErrorFor('schedule')}
+                          </small>
+                        ) : null}
                         <small>
                           支持 FREQ=YEARLY/MONTHLY/WEEKLY/DAILY/HOURLY、INTERVAL、BYDAY（含多日）、BYMONTHDAY、BYMONTH、BYHOUR、BYMINUTE、BYSETPOS、WKST、COUNT、UNTIL；时区使用上方 IANA 时区，显示时间由规则推导。
                         </small>
                       </label>
                     ) : null}
                     <small className="page-inline-note">
-                      当前周期：{scheduleText(fSchedule, fAt, Number.parseInt(fWeekday, 10), fRrule)} · 时区{' '}
+                      当前周期：
+                      {scheduleText(
+                        fSchedule,
+                        fAt,
+                        Number.parseInt(fWeekday, 10),
+                        fRrule,
+                        fTimeZone,
+                      )}{' '}
+                      · 时区{' '}
                       {fTimeZone || '—'} ·{' '}
                       {runtime?.scheduleEnabled
                         ? `保存后由运行时定时调度在应用运行期间触发（每 ${runtime.scheduleIntervalMs} ms 检查）`
@@ -1210,6 +1610,9 @@ export default function AutomationsPage() {
                     <label className="cat-field">
                       <span>执行指令</span>
                       <textarea
+                        ref={(node) => {
+                          formFieldRefs.current.instruction = node
+                        }}
                         rows={3}
                         maxLength={4000}
                         required
@@ -1217,7 +1620,22 @@ export default function AutomationsPage() {
                         onChange={(event) => setFInstruction(event.target.value)}
                         placeholder="描述执行步骤和期望的输出"
                         disabled={createBusy}
+                        aria-invalid={Boolean(validationErrorFor('instruction'))}
+                        aria-describedby={
+                          validationErrorFor('instruction')
+                            ? 'auto-form-error-instruction'
+                            : undefined
+                        }
                       />
+                      {validationErrorFor('instruction') ? (
+                        <small
+                          id="auto-form-error-instruction"
+                          className="cat-field-error"
+                          role="alert"
+                        >
+                          {validationErrorFor('instruction')}
+                        </small>
+                      ) : null}
                     </label>
                     <label className="cat-field">
                       <span>定时任务会话权限</span>
@@ -1256,6 +1674,9 @@ export default function AutomationsPage() {
                       <label className="cat-field">
                         <span>超时（秒，1–3600）</span>
                         <input
+                          ref={(node) => {
+                            formFieldRefs.current.timeout = node
+                          }}
                           type="number"
                           min={1}
                           max={3600}
@@ -1264,13 +1685,29 @@ export default function AutomationsPage() {
                           onChange={(event) => setFTimeout(event.target.value)}
                           required
                           disabled={createBusy}
+                          aria-invalid={Boolean(validationErrorFor('timeout'))}
+                          aria-describedby={
+                            validationErrorFor('timeout') ? 'auto-form-error-timeout' : undefined
+                          }
                         />
+                        {validationErrorFor('timeout') ? (
+                          <small
+                            id="auto-form-error-timeout"
+                            className="cat-field-error"
+                            role="alert"
+                          >
+                            {validationErrorFor('timeout')}
+                          </small>
+                        ) : null}
                       </label>
                     </div>
                     <div className="cat-pair">
                       <label className="cat-field">
                         <span>失败自动重试次数（0–5）</span>
                         <input
+                          ref={(node) => {
+                            formFieldRefs.current.retryMax = node
+                          }}
                           type="number"
                           min={0}
                           max={5}
@@ -1279,11 +1716,27 @@ export default function AutomationsPage() {
                           onChange={(event) => setFRetryMax(event.target.value)}
                           required
                           disabled={createBusy}
+                          aria-invalid={Boolean(validationErrorFor('retryMax'))}
+                          aria-describedby={
+                            validationErrorFor('retryMax') ? 'auto-form-error-retry-max' : undefined
+                          }
                         />
+                        {validationErrorFor('retryMax') ? (
+                          <small
+                            id="auto-form-error-retry-max"
+                            className="cat-field-error"
+                            role="alert"
+                          >
+                            {validationErrorFor('retryMax')}
+                          </small>
+                        ) : null}
                       </label>
                       <label className="cat-field">
                         <span>重试间隔（秒，1–3600）</span>
                         <input
+                          ref={(node) => {
+                            formFieldRefs.current.retryBackoff = node
+                          }}
                           type="number"
                           min={1}
                           max={3600}
@@ -1292,7 +1745,22 @@ export default function AutomationsPage() {
                           onChange={(event) => setFRetryBackoff(event.target.value)}
                           required
                           disabled={createBusy}
+                          aria-invalid={Boolean(validationErrorFor('retryBackoff'))}
+                          aria-describedby={
+                            validationErrorFor('retryBackoff')
+                              ? 'auto-form-error-retry-backoff'
+                              : undefined
+                          }
                         />
+                        {validationErrorFor('retryBackoff') ? (
+                          <small
+                            id="auto-form-error-retry-backoff"
+                            className="cat-field-error"
+                            role="alert"
+                          >
+                            {validationErrorFor('retryBackoff')}
+                          </small>
+                        ) : null}
                       </label>
                     </div>
                     <div className="page-inline-checks">
@@ -1321,29 +1789,55 @@ export default function AutomationsPage() {
                     >
                       预检命令在首个关联项目根目录执行；失败时本次运行记为「预检失败」，不会创建会话。试运行只产生预演记录，不执行预检或指令。失败自动重试仅针对正式运行或预检失败，达到上限后停止。
                     </small>
-                    <div className="cat-footer">
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={closeForm}
-                        disabled={createBusy}
-                      >
-                        取消
-                      </button>
-                      <button
-                        type="submit"
-                        className="btn primary"
-                        disabled={createBusy || targets.length === 0}
-                      >
-                        {createBusy ? <Loader2 className="page-spin" size={14} /> : null}
-                        {createBusy
-                          ? editingId
-                            ? '保存中…'
-                            : '创建中…'
-                          : editingId
-                            ? '保存更改'
-                            : '创建任务'}
-                      </button>
+                    <div className="cat-footer auto-form-footer">
+                      {formError ? (
+                        <div
+                          className={`auto-form-error-summary${
+                            formError.kind === 'save' ? ' is-save-error' : ''
+                          }`}
+                          role="alert"
+                          data-auto-form-error={formError.kind}
+                        >
+                          <CircleAlert size={15} aria-hidden="true" />
+                          <span className="stack">
+                            <b>
+                              {formError.kind === 'save'
+                                ? '保存失败，当前修改已保留'
+                                : '请修正表单中标记的内容'}
+                            </b>
+                            <small>{formError.message}</small>
+                          </span>
+                          {formError.kind === 'save' ? (
+                            <button type="submit" className="btn" data-retry-save>
+                              重试保存
+                            </button>
+                          ) : null}
+                        </div>
+                      ) : null}
+                      <div className="auto-form-footer-actions">
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={closeForm}
+                          disabled={createBusy}
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="submit"
+                          className="btn primary"
+                          disabled={createBusy || targets.length === 0}
+                        >
+                          {createBusy ? <Loader2 className="page-spin" size={14} /> : null}
+                          {createBusy
+                            ? editingId
+                              ? '保存中…'
+                              : '创建中…'
+                            : editingId
+                              ? '保存更改'
+                              : '创建任务'}
+                        </button>
+                      </div>
                     </div>
                   </form>
                 ) : null}
@@ -1358,6 +1852,20 @@ export default function AutomationsPage() {
                 ) : null}
 
                 {loading && items.length === 0 ? <LoadingLine label="加载定时任务…" /> : null}
+
+                {query.trim() && !loading ? (
+                  <div className="auto-search-summary" role="status" data-auto-search-summary>
+                    <Search size={13} aria-hidden="true" />
+                    <span>
+                      找到 <b>{visible.length}</b> 个任务
+                      {visible.length > 0 && searchHitFields.length > 0
+                        ? ` · 命中${searchHitFields.join('、')}`
+                        : visible.length === 0
+                          ? ' · 可清空搜索或调整筛选'
+                          : ''}
+                    </span>
+                  </div>
+                ) : null}
 
                 {!loading && visible.length === 0 ? (
                   <div className="dt-blank">
@@ -1391,10 +1899,14 @@ export default function AutomationsPage() {
                   <div className="dt-table ow-task-list page-auto-list">
                     {visible.map((item) => {
                       const current = selected?.id === item.id
+                      const itemStatus = itemStatusOf(item)
+                      const searchHit = searchHits.get(item.id)
                       return (
                         <div
+                          ref={current ? selectedListRowRef : undefined}
                           className={`dt-item ow-task ${current ? 'dt-selected' : ''}`}
                           key={item.id}
+                          data-automation-id={item.id}
                         >
                           <button
                             type="button"
@@ -1404,7 +1916,7 @@ export default function AutomationsPage() {
                               setSelectedId(item.id)
                               setShowForm(false)
                               setEditingId(null)
-                              setFormError('')
+                              setFormError(null)
                               setRemoveConfirm(false)
                               setItemError('')
                             }}
@@ -1423,9 +1935,27 @@ export default function AutomationsPage() {
                                   ? ` · ${sessionPermissionMeta(item.sessionPermission).label}`
                                   : ''}
                               </small>
+                              {searchHit ? (
+                                <small
+                                  className="auto-search-hit"
+                                  title={`命中${searchHit.field}：${searchHit.value}`}
+                                >
+                                  命中{searchHit.field}：{searchHit.before}
+                                  <mark>{searchHit.match}</mark>
+                                  {searchHit.after}
+                                </small>
+                              ) : null}
                             </span>
                             <span className="dt-stack dt-trigger">
-                              <span>{scheduleText(item.schedule, item.at, item.weekday, item.rrule)}</span>
+                              <span>
+                                {scheduleText(
+                                  item.schedule,
+                                  item.at,
+                                  item.weekday,
+                                  item.rrule,
+                                  item.timeZone,
+                                )}
+                              </span>
                               <small>
                                 {item.schedule === 'manual'
                                   ? '仅手动触发'
@@ -1433,8 +1963,8 @@ export default function AutomationsPage() {
                               </small>
                             </span>
                             <span className="dt-stack ow-outcome">
-                              <span data-dt-state={item.enabled ? '已启用' : '已暂停'}>
-                                {item.enabled ? '已启用' : '已停用'}
+                              <span data-dt-state={itemStatus.label}>
+                                {itemStatus.label}
                               </span>
                               <small>
                                 {item.lastRunAt
@@ -1459,6 +1989,10 @@ export default function AutomationsPage() {
                               {runBusy === `${item.id}:dry` ? '试运行中…' : '试运行'}
                             </button>
                             <button
+                              ref={(node) => {
+                                if (node) editButtonRefs.current.set(item.id, node)
+                                else editButtonRefs.current.delete(item.id)
+                              }}
                               type="button"
                               className="btn"
                               onClick={() => openEdit(item)}
@@ -1489,11 +2023,17 @@ export default function AutomationsPage() {
                     <div className="dt-heading dt-wrap">
                       <Clock size={16} />
                       <b className="dt-grow">{selected.name}</b>
-                      <Pill tone={selected.enabled ? 'ok' : 'muted'}>
-                        {selected.enabled ? '已启用' : '已停用'}
+                      <Pill tone={selectedStatus?.tone ?? 'muted'}>
+                        {selectedStatus?.label ?? '已停用'}
                       </Pill>
                       <Pill tone={selected.schedule === 'manual' ? 'muted' : 'info'}>
-                        {scheduleText(selected.schedule, selected.at, selected.weekday, selected.rrule)}
+                        {scheduleText(
+                          selected.schedule,
+                          selected.at,
+                          selected.weekday,
+                          selected.rrule,
+                          selected.timeZone,
+                        )}
                       </Pill>
                       <button
                         type="button"
@@ -1505,6 +2045,7 @@ export default function AutomationsPage() {
                         编辑任务
                       </button>
                       <button
+                        ref={deleteButtonRef}
                         type="button"
                         className="btn page-danger"
                         onClick={() => setRemoveConfirm(true)}
@@ -1518,13 +2059,23 @@ export default function AutomationsPage() {
                     {removeConfirm ? (
                       <div className="dt-wrap ow-remove">
                         <span className="dt-grow">
-                          删除「{selected.name}」及其运行记录？该操作不可撤销。
+                          <b>删除此任务和 {runs.length} 条运行记录？</b>
+                          <small>
+                            {selected.name} · 定义 v{selected.version} · 该操作不可撤销
+                          </small>
                         </span>
                         <button
+                          ref={cancelRemoveRef}
                           type="button"
                           className="btn"
-                          onClick={() => setRemoveConfirm(false)}
+                          onClick={() => {
+                            setRemoveConfirm(false)
+                            window.requestAnimationFrame(() => {
+                              deleteButtonRef.current?.focus({ preventScroll: true })
+                            })
+                          }}
                           disabled={!!itemBusy}
+                          data-initial-focus
                         >
                           取消
                         </button>
@@ -1539,7 +2090,9 @@ export default function AutomationsPage() {
                           ) : (
                             <Trash2 size={14} />
                           )}
-                          {itemBusy === `delete:${selected.id}` ? '删除中…' : '确认删除'}
+                          {itemBusy === `delete:${selected.id}`
+                            ? '删除中…'
+                            : '删除任务和运行记录'}
                         </button>
                       </div>
                     ) : null}
@@ -1555,14 +2108,51 @@ export default function AutomationsPage() {
                         <small>{selected.reuse ? '复用上次会话' : '每次新会话'}</small>
                       </div>
                       <div className="dt-prose">{selected.instruction}</div>
+                      <div className="ow-schedule-detail">
+                        <div className="ow-schedule-summary">
+                          <span>周期</span>
+                          <b>
+                            {scheduleText(
+                              selected.schedule,
+                              selected.at,
+                              selected.weekday,
+                              selected.rrule,
+                              selected.timeZone,
+                            )}
+                          </b>
+                          <small>时区：{selected.timeZone}</small>
+                        </div>
+                        {selectedNextRuns.length > 0 ? (
+                          <div className="ow-next-runs" data-next-runs>
+                            <span>接下来三次</span>
+                            <ol>
+                              {selectedNextRuns.map((iso) => (
+                                <li key={iso}>{formatDateTime(iso)}</li>
+                              ))}
+                            </ol>
+                            {!scheduleAutoEnabled ? (
+                              <small>当前自动调度未开启，以上为规则计划时刻。</small>
+                            ) : null}
+                          </div>
+                        ) : null}
+                        {selected.schedule === 'custom' && selected.rrule ? (
+                          <details className="ow-raw-rrule">
+                            <summary>高级：查看 RRULE 表达式</summary>
+                            <div className="ow-raw-rrule__body">
+                              <code>RRULE:{selected.rrule}</code>
+                              <button
+                                type="button"
+                                className="btn"
+                                onClick={() => void copySelectedRrule()}
+                              >
+                                <Copy size={13} aria-hidden="true" />
+                                复制表达式
+                              </button>
+                            </div>
+                          </details>
+                        ) : null}
+                      </div>
                       <div className="page-auto-dates">
-                        <span>周期：{scheduleText(selected.schedule, selected.at, selected.weekday, selected.rrule)}</span>
-                        <span>时区：{selected.timeZone}</span>
-                        <span>
-                          {scheduleAutoEnabled
-                            ? `下次运行：${formatDateTime(selected.nextRunAt)}`
-                            : `计划时刻（当前未开启运行时自动触发）：${formatDateTime(selected.nextRunAt)}`}
-                        </span>
                         <span>上次运行：{formatDateTime(selected.lastRunAt)}</span>
                         <span>
                           失败自动重试：{selectedRetryMax} 次 · 间隔 {selectedRetryBackoff} 秒
@@ -1579,10 +2169,49 @@ export default function AutomationsPage() {
                         </p>
                       ) : null}
                       {hasPendingRetries ? (
-                        <p className="page-notice page-notice--warn" role="status">
-                          有 {pendingRetryRuns.length} 条运行等待自动重试：由定时调度器在计划时刻触发（当前定时自动调度
-                          {scheduleAutoEnabled ? '已开启' : '未开启'}）；停用任务会取消待执行重试，完成或取消前无法删除任务。
-                        </p>
+                        <div
+                          className="page-notice page-notice--warn between auto-retry-summary"
+                          role="status"
+                          data-pending-retry
+                        >
+                          <span className="dt-grow">
+                            {scheduleAutoEnabled
+                              ? `有 ${pendingRetryRuns.length} 条运行等待自动重试，由定时调度器在计划时刻触发。`
+                              : `有 ${pendingRetryRuns.length} 条重试已暂停：定时自动调度当前关闭，不会在计划时刻触发。`}
+                            停用任务会取消待执行重试，完成或取消前无法删除任务。
+                          </span>
+                          <div className="auto-retry-actions">
+                            {!scheduleAutoEnabled && runtime?.settingControllable ? (
+                              <button
+                                type="button"
+                                className="btn"
+                                onClick={() => void toggleScheduler(true)}
+                                disabled={runtimeBusy}
+                              >
+                                {runtimeBusy ? '开启中…' : '开启定时调度'}
+                              </button>
+                            ) : null}
+                            {latestRetryRun ? (
+                              <button
+                                type="button"
+                                className="btn"
+                                onClick={() => void cancelAutomationRetry(latestRetryRun)}
+                                disabled={!!retryCancelBusy}
+                                data-cancel-retry={latestRetryRun.runId}
+                                title={`取消运行 #${latestRetryRun.runId} 的自动重试`}
+                              >
+                                {retryCancelBusy === latestRetryRun.runId ? (
+                                  <Loader2 className="page-spin" size={14} />
+                                ) : (
+                                  <X size={14} />
+                                )}
+                                {retryCancelBusy === latestRetryRun.runId
+                                  ? '取消中…'
+                                  : '取消重试'}
+                              </button>
+                            ) : null}
+                          </div>
+                        </div>
                       ) : null}
                       {latestFailedRun || latestRetryRun ? (
                         <div
@@ -1592,7 +2221,7 @@ export default function AutomationsPage() {
                           {latestFailedRun ? (
                             <>
                               <b>
-                                最近一次正式运行未成功：{automationRunLabel(latestFailedRun.state)} · #
+                                最近一次正式运行未成功：{runStateLabelForDisplay(latestFailedRun.state)} · #
                                 {latestFailedRun.runId}
                               </b>
                               {latestFailedRun.error ? (
@@ -1601,14 +2230,48 @@ export default function AutomationsPage() {
                             </>
                           ) : null}
                           {latestRetryRun ? (
-                            <span>
-                              已计划自动重试 #{latestRetryRun.runId}（第{' '}
-                              {(latestRetryRun as AutomationRunView).retryAttempt ?? 1} 次）· 计划时刻{' '}
-                              {latestRetryRun.scheduledAt
-                                ? formatDateTime(latestRetryRun.scheduledAt)
-                                : '—'}{' '}
-                              · 等待定时调度器触发；停用任务会取消该重试。
-                            </span>
+                            <>
+                              <span>
+                                {scheduleAutoEnabled ? '已计划自动重试' : '重试已暂停'} #
+                                {latestRetryRun.runId}（第{' '}
+                                {(latestRetryRun as AutomationRunView).retryAttempt ?? 1} 次）· 计划时刻{' '}
+                                {latestRetryRun.scheduledAt
+                                  ? formatDateTime(latestRetryRun.scheduledAt)
+                                  : '—'}{' '}
+                                ·{' '}
+                                {scheduleAutoEnabled
+                                  ? '等待定时调度器触发；停用任务会取消该重试。'
+                                  : '定时自动调度未开启，开启后才会触发。'}
+                              </span>
+                              <div className="auto-retry-actions">
+                                {!scheduleAutoEnabled && runtime?.settingControllable ? (
+                                  <button
+                                    type="button"
+                                    className="btn"
+                                    onClick={() => void toggleScheduler(true)}
+                                    disabled={runtimeBusy}
+                                  >
+                                    {runtimeBusy ? '开启中…' : '开启定时调度'}
+                                  </button>
+                                ) : null}
+                                <button
+                                  type="button"
+                                  className="btn"
+                                  onClick={() => void cancelAutomationRetry(latestRetryRun)}
+                                  disabled={!!retryCancelBusy}
+                                  data-cancel-retry={latestRetryRun.runId}
+                                >
+                                  {retryCancelBusy === latestRetryRun.runId ? (
+                                    <Loader2 className="page-spin" size={14} />
+                                  ) : (
+                                    <X size={14} />
+                                  )}
+                                  {retryCancelBusy === latestRetryRun.runId
+                                    ? '取消中…'
+                                    : '取消重试'}
+                                </button>
+                              </div>
+                            </>
                           ) : latestFailedRun ? (
                             <span>
                               {!selected.enabled
@@ -1623,8 +2286,69 @@ export default function AutomationsPage() {
                           ) : null}
                         </div>
                       ) : null}
+                      {retryActionNotice ? (
+                        <p
+                          className="page-notice auto-retry-feedback"
+                          role="status"
+                          data-retry-feedback="success"
+                        >
+                          {retryActionNotice}
+                        </p>
+                      ) : null}
+                      {retryActionError ? (
+                        <p
+                          className="page-notice page-notice--error auto-retry-feedback"
+                          role="alert"
+                          data-retry-feedback="error"
+                        >
+                          取消自动重试失败：{retryActionError}
+                        </p>
+                      ) : null}
                       <div className="dt-wrap ow-simulate">
                         <div className="dt-stack dt-grow">
+                          <details
+                            className={`ow-run-scope${selectedPermission?.warning ? ' is-warning' : ''}`}
+                          >
+                            <summary
+                              data-permission-summary
+                              title="展开项目范围并修改权限"
+                            >
+                              <ShieldCheck size={13} aria-hidden="true" />
+                              <b>{selected.projectIds.length} 个项目</b>
+                              <span>{selectedPermissionLabel}</span>
+                              <span>{selectedPermissionDetail}</span>
+                              <ChevronDown
+                                className="ow-scope-chevron"
+                                size={13}
+                                aria-hidden="true"
+                              />
+                            </summary>
+                            <div className="ow-scope-details">
+                              {selected.projectIds.length > 0 ? (
+                                <div className="ow-scope-projects">
+                                  {selected.projectIds.map((id) => (
+                                    <span className="ow-scope-project" key={id}>
+                                      <b>{projectName(id)}</b>
+                                      <code>{projectCode(id)}</code>
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : (
+                                <small>未限定项目范围。</small>
+                              )}
+                              <div className="ow-scope-actions">
+                                <button
+                                  type="button"
+                                  className="btn"
+                                  onClick={() => openEdit(selected)}
+                                  disabled={!!itemBusy || !automationsEnabled}
+                                >
+                                  <Pencil size={13} />
+                                  修改权限
+                                </button>
+                              </div>
+                            </div>
+                          </details>
                           <small>
                             {selected.precheck?.command
                               ? `预检 · ${selected.precheck.command} · ${selected.precheck.timeout ?? selected.timeout} 秒超时 · 在首个项目根目录执行，失败会阻止正式运行`
@@ -1726,7 +2450,7 @@ export default function AutomationsPage() {
                             <summary>
                               <ChevronDown size={13} />
                               <span data-dt-state={automationRunDataState(run.state)}>
-                                {automationRunLabel(run.state)}
+                                {runStateLabelForDisplay(run.state)}
                               </span>
                               {(run as AutomationRunView).retryAttempt &&
                               ((run as AutomationRunView).retryAttempt ?? 0) > 0 ? (
@@ -1764,8 +2488,10 @@ export default function AutomationsPage() {
                               </div>
                               {run.state === 'retry_scheduled' ? (
                                 <small className="muted">
-                                  等待自动重试：定时调度器会在计划时刻触发本次重试（当前定时自动调度
-                                  {scheduleAutoEnabled ? '已开启' : '未开启'}）；停用任务会取消该重试。
+                                  {scheduleAutoEnabled
+                                    ? '等待自动重试：定时调度器会在计划时刻触发本次重试。'
+                                    : '重试已暂停：定时自动调度当前关闭，开启后才会触发本次重试。'}
+                                  停用任务会取消该重试。
                                 </small>
                               ) : null}
                               {precheck ? (
@@ -1841,16 +2567,33 @@ export default function AutomationsPage() {
                               ) : run.state === 'failed' && !run.conversationId ? (
                                 <small className="muted">本次正式运行未执行，也未创建会话。</small>
                               ) : null}
-                              <div className="dt-wrap">
+                              <div className="dt-wrap auto-run-actions">
                                 <button
                                   type="button"
                                   className="btn"
                                   onClick={() => void runAutomation(selected, true)}
                                   disabled={!!runBusy || !automationsEnabled}
+                                  title="仅生成一条预演记录，不执行指令，也不会取消现有自动重试"
                                 >
-                                  <RotateCcw size={14} />
-                                  再次试运行
+                                  <Play size={14} />
+                                  仅生成预演
                                 </button>
+                                {run.state === 'retry_scheduled' ? (
+                                  <button
+                                    type="button"
+                                    className="btn"
+                                    onClick={() => void cancelAutomationRetry(run)}
+                                    disabled={!!retryCancelBusy}
+                                    data-cancel-retry={run.runId}
+                                  >
+                                    {retryCancelBusy === run.runId ? (
+                                      <Loader2 className="page-spin" size={14} />
+                                    ) : (
+                                      <X size={14} />
+                                    )}
+                                    {retryCancelBusy === run.runId ? '取消中…' : '取消重试'}
+                                  </button>
+                                ) : null}
                                 {run.conversationId ? (
                                   <button
                                     type="button"

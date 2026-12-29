@@ -24,10 +24,8 @@ body {
   overflow: hidden;
   background: var(--base);
   color: var(--fg);
-  font: 14px/1.55 'Instrument Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
-    'Microsoft YaHei UI', sans-serif;
-  letter-spacing: 0.01em;
-  -webkit-font-smoothing: antialiased;
+  font: 14px/1.5 var(--studio-font);
+  letter-spacing: normal;
   isolation: isolate;
 }
 
@@ -48,93 +46,6 @@ body {
   min-width: 0;
 }
 
-.studio-boot {
-  display: grid;
-  place-items: center;
-  height: 100dvh;
-  background: var(--base, #101214);
-  color: var(--fg, #eef0f2);
-  font: 14px/1.55 -apple-system, BlinkMacSystemFont, Inter, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI',
-    sans-serif;
-}
-
-.studio-boot__card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  align-items: center;
-  max-width: 440px;
-  padding: 28px 34px;
-  border: 1px solid var(--line, #292d31);
-  border-radius: 14px;
-  background: var(--panel, #15181b);
-  color: var(--fg, #eef0f2);
-  text-align: center;
-  box-shadow: 0 18px 60px #0008;
-  animation: studio-boot-in 0.24s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.studio-boot__mark {
-  display: inline-grid;
-  place-items: center;
-  width: 48px;
-  height: 48px;
-  border-radius: 13px;
-  background: var(--accent, #c0f868);
-  color: var(--action-fg, #18200e);
-}
-
-.studio-boot__card strong {
-  font-size: 16px;
-}
-
-.studio-boot__card > span:not(.studio-boot__mark):not(.studio-boot__spinner) {
-  color: var(--muted, #a5aeb9);
-}
-
-.studio-boot__spinner {
-  width: 15px !important;
-  height: 15px;
-  border-radius: 50%;
-  border: 1.5px solid #52633d;
-  border-top-color: var(--accent, #c0f868);
-  border-right-color: var(--accent, #c0f868);
-  animation: studio-boot-spin 0.9s linear infinite;
-}
-
-.studio-boot__card button {
-  padding: 7px 14px;
-  border-radius: 7px;
-  background: var(--action-bg, #c0f868);
-  color: var(--action-fg, #18200e);
-  font-weight: 600;
-}
-
-@keyframes studio-boot-in {
-  from {
-    opacity: 0;
-    transform: translateY(8px) scale(0.985);
-  }
-}
-
-@keyframes studio-boot-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-html[data-reduce-motion] .studio-boot__card,
-html[data-reduce-motion] .studio-boot__spinner {
-  animation: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .studio-boot__card,
-  .studio-boot__spinner {
-    animation: none;
-  }
-}
-
 .studio-scroll {
   min-height: 0;
   overflow: auto;
@@ -152,7 +63,6 @@ html[data-reduce-motion] .studio-boot__spinner {
 @keyframes studio-tab-in {
   from {
     opacity: 0;
-    transform: translateY(-3px) scale(0.98);
   }
 }
 
@@ -166,7 +76,7 @@ html[data-reduce-motion] .studio-boot__spinner {
 @keyframes studio-menu-in {
   from {
     opacity: 0;
-    transform: translateY(-4px) scale(0.985);
+    transform: translateY(-2px);
   }
 }
 
@@ -179,14 +89,14 @@ html[data-reduce-motion] .studio-boot__spinner {
 @keyframes studio-sheet-left-in {
   from {
     opacity: 0;
-    transform: translateX(-24px);
+    transform: translateX(-6px);
   }
 }
 
 @keyframes studio-toast-in {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(4px);
   }
 }
 
@@ -211,7 +121,7 @@ html[data-reduce-motion] .studio-boot__spinner {
 
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-reduce-motion]) .title-tab {
-    animation: studio-tab-in 0.22s var(--ease) both;
+    animation: studio-tab-in 0.14s var(--ease) both;
   }
 
   :root:not([data-reduce-motion]) .title-tab.current .tab-name > .dot {
@@ -228,7 +138,7 @@ html[data-reduce-motion] .studio-boot__spinner {
   }
 
   :root:not([data-reduce-motion]) #panel.side-sheet.from-left[open] {
-    animation: studio-sheet-left-in 0.21s var(--ease) both;
+    animation: studio-sheet-left-in 0.18s var(--ease) both;
   }
 
   :root:not([data-reduce-motion]) dialog.studio-close-confirm[open] {
@@ -236,6 +146,6 @@ html[data-reduce-motion] .studio-boot__spinner {
   }
 
   :root:not([data-reduce-motion]) #toast.studio-toast {
-    animation: studio-toast-in 0.36s var(--ease) both;
+    animation: studio-toast-in 0.18s var(--ease) both;
   }
 }

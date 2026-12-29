@@ -72,6 +72,8 @@ function alignStyle(align: TableAlign | undefined): CSSProperties | undefined {
   return align ? { textAlign: align } : undefined
 }
 
+const CODE_PREVIEW_LINES = 5
+
 function CodeBlockView({
   block,
   trailing,
@@ -82,13 +84,15 @@ function CodeBlockView({
   const [expanded, setExpanded] = useState(false)
   const codeId = useId()
   const languageLabel = block.lang || '代码'
-  const collapsed = block.collapsible && !expanded
+  const lineCount = useMemo(() => block.collapsible ? block.code.split('\n').length : 0, [block])
+  const remaining = lineCount - CODE_PREVIEW_LINES
+  const collapsed = remaining > 0 && !expanded
 
   return (
     <div
       className="conv-code-wrap"
       data-code-lang={block.lang || undefined}
-      data-collapsible={block.collapsible ? 'true' : undefined}
+      data-collapsible={remaining > 0 ? 'true' : undefined}
       data-collapsed={collapsed ? 'true' : undefined}
     >
       <div className="conv-code-head">
@@ -114,13 +118,12 @@ function CodeBlockView({
           id={codeId}
           className="conv-code-block"
           tabIndex={0}
-          aria-label={`${languageLabel}代码块`}
+          aria-label={block.lang ? `${languageLabel} 代码块` : '代码块'}
         >
-          <code>{block.code}</code>
+          <code style={collapsed ? { maxHeight: `${CODE_PREVIEW_LINES}lh` } : undefined}>{block.code}</code>
         </pre>
-        {collapsed ? <div className="conv-code-fade" aria-hidden="true" /> : null}
       </div>
-      {block.collapsible ? (
+      {remaining > 0 ? (
         <button
           type="button"
           className="conv-code-toggle"
@@ -130,7 +133,7 @@ function CodeBlockView({
           title={expanded ? '收起代码块' : '展开全部代码'}
           onClick={() => setExpanded((value) => !value)}
         >
-          {expanded ? '收起代码' : '展开代码'}
+          {expanded ? '收起代码' : `展开其余 ${remaining} 行代码`}
         </button>
       ) : null}
       {trailing ? <span className="conv-rt-tail">{trailing}</span> : null}

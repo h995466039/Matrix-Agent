@@ -27,6 +27,7 @@ export interface StudioDraftAttachment {
   uploadConversationId?: string
   uploadKind?: AttachmentKind
   error?: string
+  needsReselection?: boolean
 }
 
 export interface AttachmentValidationIssue {
@@ -133,10 +134,11 @@ export function isImageAttachment(
 }
 
 export function attachmentStateLabel(attachment: StudioDraftAttachment): string {
+  if (attachment.needsReselection) return '需重新选择'
   if (attachment.state === 'uploading') return '上传中'
   if (attachment.state === 'uploaded' || attachment.state === 'ready') return '已上传'
   if (attachment.state === 'error') return '上传失败'
-  return '待上传'
+  return '发送时上传'
 }
 
 export function attachmentCloudNotice(
@@ -145,12 +147,12 @@ export function attachmentCloudNotice(
   hasImages = false,
 ): string {
   if (textOnly) {
-    return `文本/代码附件将在发送时上传到本地 Relay，并作为用户提供的数据随消息发送到云端模型${targetName ? `（${targetName}）` : ''}；请勿放入密钥、令牌等敏感信息。`
+    return `文本和代码附件随消息发送到云端模型${targetName ? `（${targetName}）` : ''}，请勿包含密钥或令牌。`
   }
   if (hasImages) {
-    return `图片与附件将上传到本地 Relay，仅随本条消息发送给支持图片输入的当前目标${targetName ? `（${targetName}）` : ''}。`
+    return `图片和附件随本条消息发送给${targetName || '当前目标'}。`
   }
-  return '附件将在发送时上传到本地 Relay；仅当前目标支持的附件类型会随消息提交。'
+  return '本地 Relay 仅随本条消息提交附件。'
 }
 
 function makeIdempotencyKey(): string {
@@ -184,6 +186,12 @@ export function restoreDraftAttachment(value: unknown): StudioDraftAttachment | 
     attachment.uploadKind = record.mime.startsWith('image/') ? 'image' : 'text'
   }
   if (typeof record.error === 'string' && record.error) attachment.error = record.error
+  if (!attachment.serverId) {
+    // Local File objects are in memory only and cannot survive a page reload.
+    attachment.state = 'error'
+    attachment.needsReselection = true
+    attachment.error = '文件已失效，请移除后重新选择。'
+  }
   return attachment
 }
 
@@ -411,7 +419,17 @@ export function validateAttachmentSend(input: {
       hasContent: false,
       hasImages: false,
       hasTextAttachments: textAttachments.length > 0,
-      reason: '',
+      reason: textAttachments.length ? '请补充对附件的处理要求。' : '',
+    }
+  }
+  const blocked = input.attachments.find((item) => item.needsReselection || item.state === 'uploading')
+  if (blocked) {
+    return {
+      ok: false,
+      hasContent,
+      hasImages,
+      hasTextAttachments: textAttachments.length > 0,
+      reason: blocked.error || `附件 ${blocked.name} 正在上传，请稍候再发送。`,
     }
   }
   if (hasImages) {
@@ -433,15 +451,6 @@ export function validateAttachmentSend(input: {
           hasImages,
           hasTextAttachments: textAttachments.length > 0,
           reason: `当前模型不支持 ${image.mime || '该类型'} 图片附件。`,
-        }
-      }
-      if (image.state === 'uploading') {
-        return {
-          ok: false,
-          hasContent,
-          hasImages,
-          hasTextAttachments: textAttachments.length > 0,
-          reason: `图片附件 ${image.name} 正在上传，请稍候再发送。`,
         }
       }
       if ((image.size ?? 0) > input.imageSupport.maxBytes) {

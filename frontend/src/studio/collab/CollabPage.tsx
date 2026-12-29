@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   Plus,
@@ -12,16 +12,15 @@ import { formatRelativeTime } from '../types'
 import { studioEventSource } from '../events'
 import {
   CfEmpty,
-  CfError,
   CfLoading,
   CfPill,
-  CfSpinner,
 } from '../components/ui'
 import { listWorkspaces } from '../fleet/fleetApi'
 import CollabBoard from './CollabBoard'
 import CreateRunDialog, { type CollabWorkspaceOption } from './CreateRunDialog'
 import { collabStore, useCollabStore } from './collabStore'
 import {
+  computeTaskStats,
   runStateLabel,
   runStateTone,
   type CollabRun,
@@ -48,8 +47,8 @@ export default function CollabPage() {
   const [stateFilter, setStateFilter] = useState('')
   const [spaceFilter, setSpaceFilter] = useState('')
   const [createOpen, setCreateOpen] = useState(false)
-  const [refreshing, setRefreshing] = useState(false)
   const initializedRef = useRef(false)
+  const filterHydratedRef = useRef(false)
   const refreshTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
@@ -73,6 +72,10 @@ export default function CollabPage() {
 
   useEffect(() => {
     if (!initializedRef.current) return
+    if (!filterHydratedRef.current) {
+      filterHydratedRef.current = true
+      return
+    }
     const timer = window.setTimeout(() => {
       void collabStore.loadRuns({ state: stateFilter, spaceId: spaceFilter }).catch(() => undefined)
     }, 200)
@@ -105,14 +108,28 @@ export default function CollabPage() {
   }, [scheduleRunsRefresh])
 
   const refreshRuns = () => {
-    setRefreshing(true)
     void collabStore
       .loadRuns({ state: stateFilter, spaceId: spaceFilter })
-      .finally(() => setRefreshing(false))
+      .catch(() => undefined)
   }
 
   const hasFilters = Boolean(stateFilter || spaceFilter)
   const runs = store.runs
+  const overview = useMemo(
+    () => ({
+      open: runs.filter((run) => run.state === 'open').length,
+      active: runs.filter((run) => run.state === 'active').length,
+      paused: runs.filter((run) => run.state === 'paused').length,
+      completed: runs.filter((run) => run.state === 'completed').length,
+      canceled: runs.filter((run) => run.state === 'canceled').length,
+    }),
+    [runs],
+  )
+  const attentionCount = overview.open + overview.active + overview.paused
+  const selectedRunSpaceId = runs.find((run) => run.id === collabRunId)?.spaceId
+  const selectedWorkspaceName = workspaceOptions.find(
+    (workspace) => workspace.id === selectedRunSpaceId,
+  )?.name
 
   return (
     <>
@@ -132,23 +149,23 @@ export default function CollabPage() {
               <div className="cf-topbar-title">
                 <h2>Collab 协作</h2>
                 <span className="cf-muted">
-                  多 Agent 协作 Run · 任务板 · 消息 · Workers / 派发 · 决策门
+                  在同一工作区中组织任务、消息、Worker 与需要人工确认的决策门
                 </span>
               </div>
               <div className="cf-topbar-actions">
-                {refreshing || store.runsLoading ? <CfSpinner label="加载中" /> : null}
                 <button
                   type="button"
                   className="btn"
                   onClick={refreshRuns}
-                  disabled={refreshing}
+                  disabled={store.runsLoading}
+                  aria-label={store.runsLoading ? '正在刷新协作 Run 列表' : '刷新协作 Run 列表'}
                 >
                   <RefreshCw
                     size={14}
-                    className={refreshing ? 'page-spin' : undefined}
+                    className={store.runsLoading ? 'page-spin' : undefined}
                     aria-hidden="true"
                   />
-                  刷新
+                  {store.runsLoading ? '刷新中…' : '刷新'}
                 </button>
                 <button
                   type="button"
@@ -161,30 +178,49 @@ export default function CollabPage() {
                 </button>
               </div>
             </header>
+            {store.runsError ? (
+              <div className="cf-inline-alert cf-inline-alert--error cf-list-alert" role="alert">
+                <span>
+                  协作 Run 列表刷新失败：{store.runsError}。
+                  {store.runsSyncedAt
+                    ? `当前保留 ${formatRelativeTime(store.runsSyncedAt)} 成功加载的内容。`
+                    : '当前没有可用的列表缓存。'}
+                </span>
+                <button
+                  type="button"
+                  className="btn cf-btn-sm"
+                  onClick={refreshRuns}
+                  disabled={store.runsLoading}
+                >
+                  <RefreshCw size={12} aria-hidden="true" />
+                  重试
+                </button>
+              </div>
+            ) : null}
 
-            <div className={`cf-collab-layout ${collabRunId ? 'has-run' : ''}`}>
+            <div
+              className={`cf-collab-layout ${collabRunId ? 'has-run' : ''}`}
+              aria-busy={store.runsLoading}
+            >
               <aside className="cf-collab-side" aria-label="协作 Run 列表">
                 <div className="cf-ws-side-head">
                   <div className="stack">
-                    <b>协作 Runs</b>
-                    <small className="cf-muted">
-                      {runs.length} 个{hasFilters ? '（已筛选）' : ''}
+                    <b>协作 Run</b>
+                    {store.runsLoading && !store.runsLoaded ? (
+                      <span className="cf-skeleton-line cf-skeleton-line--short" aria-hidden="true" />
+                    ) : (
+                      <small className="cf-muted">
+                        {runs.length} 个{hasFilters ? '（已筛选）' : ''}
+                      </small>
+                    )}
+                    <small className="cf-list-freshness">
+                      {store.runsSyncedAt
+                        ? `列表同步于 ${formatRelativeTime(store.runsSyncedAt)}`
+                        : store.runsLoading
+                          ? '正在首次同步…'
+                          : '尚无成功同步记录'}
                     </small>
                   </div>
-                  <button
-                    type="button"
-                    className="icon"
-                    aria-label="刷新 Run 列表"
-                    title="刷新 Run 列表"
-                    onClick={refreshRuns}
-                    disabled={store.runsLoading}
-                  >
-                    <RefreshCw
-                      size={14}
-                      className={store.runsLoading ? 'page-spin' : undefined}
-                      aria-hidden="true"
-                    />
-                  </button>
                 </div>
                 <div className="cf-collab-side-filters">
                   <label className="cf-filter">
@@ -232,11 +268,25 @@ export default function CollabPage() {
                     </button>
                   ) : null}
                 </div>
-                {store.runsError ? <CfError message={store.runsError} /> : null}
-                {store.runsLoading && runs.length === 0 ? <CfLoading label="加载 Run…" /> : null}
                 <div className="cf-runs-list">
+                  {store.runsLoading && runs.length === 0
+                    ? [0, 1, 2].map((item) => (
+                        <div key={item} className="cf-run-skeleton" aria-hidden="true">
+                          <span className="cf-skeleton-line" />
+                          <span className="cf-skeleton-line cf-skeleton-line--short" />
+                          <span className="cf-skeleton-line cf-skeleton-line--tiny" />
+                        </div>
+                      ))
+                    : null}
                   {runs.map((run) => {
-                    const openTasks = openTaskCountOfRun(run)
+                    const liveStats =
+                      collabRunId === run.id && store.detail?.run.id === run.id
+                        ? computeTaskStats(store.tasks)
+                        : null
+                    const openTasks = liveStats ? liveStats.open : openTaskCountOfRun(run)
+                    const canceledTasks = liveStats
+                      ? liveStats.canceled
+                      : run.taskStats.canceled ?? run.taskStats.cancelled ?? 0
                     return (
                       <button
                         key={run.id}
@@ -262,47 +312,59 @@ export default function CollabPage() {
                             <Workflow size={11} aria-hidden="true" /> {run.activeWorkers || 0}{' '}
                             Worker
                           </small>
-                          {openTasks != null ? <small>{openTasks} 待处理任务</small> : null}
-                          <small>{formatRelativeTime(run.updatedAt || run.createdAt)}</small>
+                          {openTasks != null ? <small>{openTasks} 未完成任务</small> : null}
+                          {canceledTasks > 0 ? <small>{canceledTasks} 已取消</small> : null}
+                          <small title={run.updatedAt || run.createdAt || undefined}>
+                            {formatRelativeTime(run.updatedAt || run.createdAt)}
+                          </small>
                         </span>
                       </button>
                     )
                   })}
-                  {!store.runsLoading && runs.length === 0 && !store.runsError ? (
-                    <p className="cf-muted cf-pad">
-                      {hasFilters ? '没有符合筛选条件的协作 Run。' : '还没有协作 Run。'}
-                    </p>
-                  ) : null}
                 </div>
               </aside>
 
               <main className={`cf-collab-main-pane ${collabRunId ? 'is-detail' : ''}`}>
                 {collabRunId ? (
-                  <CollabBoard runId={collabRunId} />
+                  <CollabBoard runId={collabRunId} workspaceName={selectedWorkspaceName} />
                 ) : (
                   <div className="cf-collab-overview cf-scroll">
                     <div className="between cf-section-head">
                       <div>
                         <h3>协作 Run 总览</h3>
                         <p className="cf-muted">
-                          选择左侧 Run 进入任务板、消息时间线、Workers/派发与决策门。
-                          协作 Run 与旧版“编排（Orchestration）/ Workflow”独立并存，互不合并。
+                          从左侧筛选并选择协作 Run，进入任务板、消息、Workers 与决策门。
                         </p>
                       </div>
+                      <small className="cf-overview-freshness">
+                        {store.runsSyncedAt
+                          ? `数据同步于 ${formatRelativeTime(store.runsSyncedAt)}`
+                          : '等待首次同步'}
+                      </small>
                     </div>
-                    {store.runsLoading && runs.length === 0 ? (
-                      <CfLoading label="加载协作 Run…" />
-                    ) : store.runsLoaded && runs.length === 0 && !store.runsError ? (
+                    {(store.runsLoading || !store.runsLoaded) &&
+                    runs.length === 0 &&
+                    !store.runsError ? (
+                      <CfLoading label="正在加载协作 Run 列表…" />
+                    ) : runs.length === 0 ? (
                       <CfEmpty
                         icon={<Workflow size={26} aria-hidden="true" />}
-                        title={hasFilters ? '没有符合筛选条件的 Run' : '还没有协作 Run'}
+                        title={
+                          store.runsError
+                            ? '暂时无法加载协作 Run'
+                            : hasFilters
+                              ? '没有符合筛选条件的 Run'
+                              : '还没有协作 Run'
+                        }
                         description={
-                          hasFilters
-                            ? '清除状态或工作区筛选，或新建一个协作 Run。'
-                            : '创建一个协作 Run，可选启动 Coordinator Agent；然后创建任务、派发 Worker、在消息时间线中直接参与协作，并用决策门处理需要裁决的节点。'
+                          store.runsError
+                            ? '请使用上方错误提示中的“重试”。已加载过的内容会继续保留。'
+                            : hasFilters
+                              ? '调整左侧状态或工作区筛选，或一次清除全部筛选。'
+                              : '点击右上角“新建 Run”开始。创建后可安排任务、派发 Worker，并用决策门处理需要人工确认的节点。'
                         }
                         action={
-                          hasFilters ? (
+                          hasFilters && !store.runsError ? (
                             <button
                               type="button"
                               className="btn"
@@ -313,60 +375,72 @@ export default function CollabPage() {
                             >
                               清除筛选
                             </button>
-                          ) : (
-                            <button
-                              type="button"
-                              className="btn primary"
-                              onClick={() => setCreateOpen(true)}
-                            >
-                              <Plus size={14} aria-hidden="true" />
-                              新建 Run
-                            </button>
-                          )
+                          ) : undefined
                         }
                       />
                     ) : (
-                      <div className="cf-run-grid">
-                        {runs.map((run) => {
-                          const openTasks = openTaskCountOfRun(run)
-                          return (
-                            <article key={run.id} className="cf-run-card">
-                              <header className="between">
-                                <div className="cf-row-wrap">
-                                  <b>{run.title}</b>
-                                  <CfPill tone={runStateTone(run.state)}>
-                                    {runStateLabel(run.state)}
-                                  </CfPill>
-                                </div>
-                                <small className="cf-mono cf-muted">{run.id}</small>
-                              </header>
-                              {run.goal ? <p className="cf-run-goal">{run.goal}</p> : null}
-                              <div className="cf-row-wrap">
-                                <CfPill tone="muted">{run.participantCount || 0} 参与者</CfPill>
-                                <CfPill tone="muted">{run.activeWorkers || 0} 活动 Worker</CfPill>
-                                {openTasks != null ? (
-                                  <CfPill tone="info">{openTasks} 待处理任务</CfPill>
-                                ) : null}
-                                <small className="cf-muted">
-                                  更新于 {formatRelativeTime(run.updatedAt || run.createdAt)}
-                                </small>
-                              </div>
-                              <div className="between">
-                                <small className="cf-muted">
-                                  工作区 <span className="cf-mono">{run.spaceId}</span>
-                                </small>
-                                <button
-                                  type="button"
-                                  className="btn cf-btn-sm primary"
-                                  onClick={() => actions.openCollabRun(run.id)}
-                                >
-                                  打开 Run
-                                </button>
-                              </div>
-                            </article>
-                          )
-                        })}
-                      </div>
+                      <>
+                        <div className="cf-overview-grid">
+                          <article className="cf-overview-card">
+                            <small>当前结果</small>
+                            <b>{runs.length}</b>
+                            <span>个协作 Run</span>
+                          </article>
+                          <article className="cf-overview-card">
+                            <small>正在推进</small>
+                            <b>{overview.active}</b>
+                            <span>个进行中</span>
+                          </article>
+                          <article className="cf-overview-card">
+                            <small>等待处理</small>
+                            <b>{overview.open + overview.paused}</b>
+                            <span>
+                              {overview.open} 待开始 · {overview.paused} 已暂停
+                            </span>
+                          </article>
+                          <article className="cf-overview-card">
+                            <small>历史归档</small>
+                            <b>{overview.completed + overview.canceled}</b>
+                            <span>
+                              {overview.completed} 已完成 · {overview.canceled} 已取消
+                            </span>
+                          </article>
+                        </div>
+                        <section className="cf-overview-attention" aria-label="待处理摘要">
+                          <div className="between">
+                            <div>
+                              <h4>待处理摘要</h4>
+                              <p className="cf-muted">
+                                {hasFilters
+                                  ? '以下统计仅包含当前筛选结果。'
+                                  : '快速判断哪些协作 Run 还需要继续推进或归档。'}
+                              </p>
+                            </div>
+                            <CfPill tone={attentionCount > 0 ? 'warn' : 'ok'}>
+                              {attentionCount} 个待处理
+                            </CfPill>
+                          </div>
+                          <div className="cf-overview-breakdown">
+                            <div>
+                              <b>{overview.open}</b>
+                              <span>待开始</span>
+                            </div>
+                            <div>
+                              <b>{overview.active}</b>
+                              <span>进行中</span>
+                            </div>
+                            <div>
+                              <b>{overview.paused}</b>
+                              <span>已暂停</span>
+                            </div>
+                          </div>
+                          <p className="cf-overview-guidance">
+                            {attentionCount > 0
+                              ? '从左侧列表选择对应 Run，继续处理任务、派发或待裁决决策门。'
+                              : '当前结果中没有需要继续处理的 Run；可从左侧查看历史记录。'}
+                          </p>
+                        </section>
+                      </>
                     )}
                   </div>
                 )}
@@ -380,16 +454,16 @@ export default function CollabPage() {
         <CreateRunDialog
           workspaceOptions={workspaceOptions}
           onClose={() => setCreateOpen(false)}
+          onOpenWorkspaces={() => actions.openWorkspace(null)}
           onCreated={(result) => {
             setCreateOpen(false)
             actions.showToast(
               '协作 Run 已创建',
               result.coordinatorSession
-                ? `Coordinator 已启动 · ${result.coordinatorSession.id}`
+                ? `协调者已启动 · ${result.coordinatorSession.id}`
                 : result.run.title,
               'ok',
             )
-            void collabStore.loadRuns().catch(() => undefined)
             actions.openCollabRun(result.run.id)
           }}
         />

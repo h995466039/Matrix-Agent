@@ -16,7 +16,7 @@
   --warn:#fbbf24;
   --danger:#f87171;
   --ease:cubic-bezier(.22,1,.36,1);
-  --mono:'IBM Plex Mono','SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;
+  --mono:var(--studio-code-font);
   --nav:clamp(208px,16vw,250px);
   --edge:clamp(22px,2.35vw,42px);
   --action-bg:#fafafa;
@@ -49,7 +49,7 @@
 }
 * {box-sizing:border-box; scrollbar-width:thin; scrollbar-color:light-dark(#c4cbd3,#3b4149) transparent}
 [hidden] {display:none !important}
-body {margin:0; height:100dvh; display:grid; grid-template-rows:42px minmax(0,1fr) 28px; background:var(--base); color:var(--fg); font:14px/1.55 'Instrument Sans',-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei UI',sans-serif; letter-spacing:.01em; -webkit-font-smoothing:antialiased}
+body {margin:0; height:100dvh; display:grid; grid-template-rows:42px minmax(0,1fr) 28px; background:var(--base); color:var(--fg); font:14px/1.5 var(--studio-font)}
 h1,h2,h3,p {margin:0}
 h1 {font-size:19px; font-weight:600;letter-spacing:-.02em}
 h2 {font-size:17px}
@@ -113,7 +113,7 @@ summary::-webkit-details-marker {display:none}
 .project .row>.flex {font-weight:550;gap:8px;padding:7px 3px 7px 9px}
 .project .row>[aria-pressed=true] {background:var(--hover);color:var(--fg)}
 .project .row>.flex small {margin-left:auto}
-.project small,.agent-status {font:11px var(--mono); letter-spacing:0}
+.project small,.agent-status {font:12px var(--studio-font);letter-spacing:0}
 .project .row>.icon {width:26px}
 .sessions {display:flex;flex-direction:column;gap:2px;margin-top:2px}
 .sessions .session {width:100%;padding:7px 11px 7px 33px;color:var(--text);gap:6px;position:relative}
@@ -121,7 +121,7 @@ summary::-webkit-details-marker {display:none}
 .local-note {display:flex;align-items:center;gap:6px;padding-inline:7px;font-size:12px}
 .session[aria-current=true] {background:light-dark(#f0f0f0,#1f1f1f); color:var(--fg)}
 .session[aria-current=true]::before {content:'';position:absolute;left:0;top:9px;bottom:9px;width:2px;border-radius:2px;background:var(--accent)}
-.session small {display:flex;align-items:center;font:11.5px 'Segoe UI','PingFang SC',sans-serif}
+.session small {display:flex;align-items:center;font:12px var(--studio-font)}
 .agents {border-top:1px solid var(--line);padding:7px 0 10px}
 .agents .rail-label {margin:0}
 .agents button:not(.icon) {padding-block:6px;gap:8px}
@@ -173,7 +173,7 @@ details[open]>summary>svg:last-child {transform:rotate(90deg)}
 .tool-path {display:inline-flex;align-items:center;gap:8px;font:13.5px/1.5 var(--mono);color:var(--fg)}
 .tool-path>code,.tool-path>span {overflow:hidden;text-overflow:ellipsis}
 .tool-path .ts,.tool-path .counts {flex:none}
-.time {margin-left:auto; color:var(--muted); font:12px/1.5 var(--mono);font-variant-numeric:tabular-nums}
+.time {margin-left:auto; color:var(--muted); font:12px/1.5 var(--studio-font);font-variant-numeric:tabular-nums}
 .activity[data-state=running] .tool-node {color:var(--fg);background:var(--hover);border-color:var(--line);box-shadow:none}
 .activity[data-state=running] .time {color:var(--accent)}
 .activity[data-state=warn] .time {color:var(--warn)}
@@ -228,7 +228,7 @@ details[open]>summary>svg:last-child {transform:rotate(90deg)}
 .command-strip span {font-size:13px;color:var(--text)}
 .approval-actions {display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-top:14px}
 .approval-actions button,.modal-actions .btn {border-radius:8px;padding:6px 13px;font-size:14px}
-.approval-actions button:first-child {color:var(--text)}
+.approval-actions button:first-child:not(.ev-btn) {color:var(--text)}
 #panel.grant-dialog {width:min(580px,calc(100% - 28px));background:light-dark(#fafbfc,#191d20)}
 .grant-dialog .modal-head,.grant-dialog .modal-body,.grant-dialog .modal-actions {padding:17px 21px}
 .grant-dialog .modal-head h2 {font-size:18px}
@@ -412,7 +412,7 @@ details[open]>summary>svg:last-child {transform:rotate(90deg)}
   #hNav .sessions .session {font-size:13.5px;padding-inline:30px 7px}
   #hBench {width:350px}
 }
-@media(max-width:1130px) {
+@media(max-width:1023px) {
   #hBench {width:min(490px,95vw);position:absolute;right:0;inset-block:0;z-index:4;box-shadow:0 0 32px #0005}
   :root {--edge:28px}
 }
@@ -835,13 +835,9 @@ details[open]>summary>svg:last-child {transform:rotate(90deg)}
 #hNav .shortcuts .icon {width:29px;padding:0}
 #hNav .shortcuts button>.ellipsis {margin-left:auto;max-width:76px}
 #hNav .shortcuts .studio-pair {gap:0}
-#hNav .studio-pair button {width:50%;gap:9px}
-#hNav .studio-pair button:last-child {position:relative;padding-left:9px}
-#hNav .studio-pair button:last-child::before {content:'';position:absolute;left:0;top:9px;bottom:9px;border-left:1px solid var(--line)}
 #hNav .rail-label {margin:9px 0 3px;min-height:27px}
 #hNav .rail-label>button:not(.icon) {padding:3px;margin-left:-3px;color:var(--muted);font-size:12px}
 #hNav [aria-expanded=false] svg {transform:rotate(-90deg)}
-#hNav .agents .rail-label {display:flex;padding-left:10px;margin:0}
 #hNav .agents {padding-block:5px}
 #repoList button {gap:6px;padding-block:6px}
 #repoList small {max-width:40%;flex-shrink:2}
@@ -1044,7 +1040,7 @@ details[open]>summary>svg:last-child {transform:rotate(90deg)}
   #hNav .agents .rail-label button {font-size:13px}
   #hNav .sessions .session {padding-block:4px}
 }
-@media (max-width:1040px) {
+@media (max-width:1023px) {
   #status .local-note {display:none}
 }
 @media (max-width:950px) {
@@ -1086,7 +1082,7 @@ details[open]>summary>svg:last-child {transform:rotate(90deg)}
 .dt-wrap {flex-wrap:wrap}
 .dt-heading {margin:24px 0 10px;font-size:14px}
 .dt-heading svg,.dt-project svg,.dt-worktree svg {color:var(--muted)}
-.dt-plus {font:19px/15px Inter,'Segoe UI',sans-serif;display:inline-block}
+.dt-plus {font:19px/15px var(--studio-font);display:inline-block}
 .dt-icon {color:var(--muted);padding:0;justify-content:center;width:27px;height:27px;flex:none}
 .dt-pref :is(input:not([type=checkbox]),textarea,select),.dt-dock :is(select,.dt-commit-form input,.dt-branch-form input) {
   font-family:inherit;font-size:13px;line-height:1.5;color:var(--fg);border:1px solid var(--hairline);border-radius:6px;
@@ -1246,7 +1242,7 @@ details[open]>summary>svg:last-child {transform:rotate(90deg)}
 .dt-logo {width:25px;height:25px;background:var(--ink);color:var(--paper);border-radius:7px}
 .dt-shop-content {max-width:570px;padding:19px;margin-inline:auto}
 .dt-total {display:flex;flex-direction:column;gap:3px;padding:6px 1px 20px;border-bottom:1px solid var(--rule);color:var(--subtle)}
-.dt-total strong {font:600 27px/1.36 Inter,'Segoe UI',sans-serif;letter-spacing:-.02em;color:var(--shop)}
+.dt-total strong {font:600 27px/1.36 var(--studio-font);letter-spacing:-.02em;color:var(--shop)}
 .dt-shop-title {font-size:13px;font-weight:600;margin:17px 0 10px}
 .dt-orders,.dt-invoice {overflow:hidden;border:1px solid var(--rule);border-radius:10px;background:var(--paper)}
 .dt-shop-row {width:100%;padding:13px 14px;gap:11px;border-radius:0;text-align:left;white-space:normal;font-variant-numeric:tabular-nums}
@@ -1463,6 +1459,15 @@ details[open]>summary>svg:last-child {transform:rotate(90deg)}
 .lib-footer {min-height:56px;border-top:1px solid var(--line);padding:12px var(--lib-pad);display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--base)}
 .lib-footer small {min-width:100px;flex:1;display:flex;align-items:center;gap:6px}
 .lib-remove {color:var(--warn)}
+.lib-action-feedback {display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;min-width:0;margin-top:12px;padding:9px 11px;border:1px solid color-mix(in srgb,var(--danger) 32%,var(--line));border-radius:9px;background:color-mix(in srgb,var(--danger) 6%,var(--panel));color:var(--text);font-size:12.5px;line-height:1.55;animation:lib-action-feedback-in 180ms var(--ease) both}
+.lib-action-feedback>svg {flex:none;color:var(--danger)}
+.lib-action-feedback>span {flex:1 1 220px;min-width:0;overflow-wrap:anywhere}
+.lib-action-feedback>button {flex:none}
+.lib-action-error {color:var(--danger)}
+.lib-footer .lib-action-error {flex:1 1 240px;min-width:0;flex-wrap:wrap;line-height:1.55;overflow-wrap:anywhere}
+.lib-footer .lib-action-error code {font-family:var(--mono);font-size:11.5px}
+.lib-index:focus-visible {outline:2px solid var(--accent);outline-offset:-2px}
+@keyframes lib-action-feedback-in {from {opacity:0} to {opacity:1}}
 .lib-server {display:flex;align-items:center;gap:10px;font:13px/1.65 var(--mono);overflow-wrap:anywhere;white-space:pre-wrap;margin:6px 0 10px}
 .lib-tool {display:flex;align-items:center;gap:16px;padding:14px 2px;border-top:1px solid var(--line)}
 .lib-tool code {color:var(--fg);font-size:13px}
@@ -1535,7 +1540,7 @@ details[open]>summary>svg:last-child {transform:rotate(90deg)}
 #panel.quick-switch .modal-head>svg,#panel.quick-switch .modal-head button {color:var(--muted)}
 #panel.quick-switch .modal-body {padding:3px 9px 9px;scroll-padding:6px}
 #panel.quick-switch .modal-actions {flex-wrap:nowrap;padding:10px 14px}
-#panel.quick-switch .modal-actions kbd {color:var(--muted);font:12px var(--mono)}
+#panel.quick-switch .modal-actions kbd {color:var(--muted);font:12px var(--studio-font)}
 #matches h3,#inboxItems h3 {font-size:12px;font-weight:550;color:var(--muted);padding:12px 10px 4px}
 #matches section+section,#inboxItems h3 {margin-top:5px;border-top:1px solid var(--line)}
 #panel #matches .modal-row,#panel #inboxItems .modal-row {height:47px;padding:5px 10px;gap:10px;white-space:nowrap}
@@ -2020,7 +2025,7 @@ details[open]>summary>svg:last-child {transform:rotate(90deg)}
 .ot-down svg {transform:rotate(90deg)}
 .ot-actions button[aria-pressed=true] svg,.ot-link {color:var(--accent)}
 .ot-form :is(input:not([type=checkbox]),textarea),.ot-find input {min-width:0;color:var(--fg);font-size:13px;line-height:1.5;min-height:32px;background:var(--base);border:1px solid var(--hairline);border-radius:6px;padding:6px 8px}
-.ot-form textarea {font:13px/1.6 Inter,'Segoe UI',sans-serif;resize:vertical}
+.ot-form textarea {font:13px/1.6 var(--studio-font);resize:vertical}
 .ot-form textarea:focus-visible {outline:2px solid var(--accent);outline-offset:-2px}
 .ot-panes,.ot-browser,.ot-git {min-height:0;min-width:0;flex:1;display:flex;overflow:auto}
 .ot-panes {background:var(--hairline);gap:1px;min-height:200px}
@@ -2034,7 +2039,7 @@ details[open]>summary>svg:last-child {transform:rotate(90deg)}
 .ot-output mark {background:var(--warn);color:#291900}
 .ot-pane .dt-stdout {padding:9px 10px}
 .ot-pane .dt-hints {gap:5px}
-.ot-pane .dt-hints .ot-quote {margin-left:auto;background:transparent;font:12px/1.5 Inter,'Segoe UI',sans-serif;color:var(--muted);gap:4px}
+.ot-pane .dt-hints .ot-quote {margin-left:auto;background:transparent;font:12px/1.5 var(--studio-font);color:var(--muted);gap:4px}
 .ot-find {flex:none;padding:6px 9px;background:var(--panel);border-bottom:1px solid var(--line)}
 .ot-shelf {padding:0 12px 8px;background:var(--panel);border-bottom:1px solid var(--line);max-height:35%;overflow:auto;flex:none}
 .ot-list-item {padding:7px 0;border-bottom:1px solid var(--line)}
@@ -2109,7 +2114,6 @@ details[open]>summary>svg:last-child {transform:rotate(90deg)}
 .dc-bot[data-glyph=inbox] {color:light-dark(#8051be,#c6a2ff)}
 .dc-bot:is([data-glyph=chat],[data-glyph=shield]) {color:var(--ok)}
 .dc-bot:is([data-glyph=trace],[data-glyph=file]) {color:var(--warn)}
-#hNav .rail-label.bot-label {gap:3px;padding-left:0}
 #hNav .bot-label .flex {font-size:13px;margin-left:0}
 #hNav .bot-arrow {width:20px;height:25px;color:var(--muted)}
 #hNav .bot-arrow svg {transition:transform .17s var(--ease)}
@@ -2124,13 +2128,10 @@ details[open]>summary>svg:last-child {transform:rotate(90deg)}
 #hNav .bot-row>.icon:hover {background:var(--elevated)}
 #hNav .bot-row .avatar {width:22px;height:22px}
 #hNav .agents {flex:none}
-#hNav .agents .rail-label {gap:1px}
-#hNav .agents .rail-label>.icon {width:26px}
 #hNav .bot-conversation {padding:5px 7px;gap:7px;width:100%;color:var(--muted);font-size:12.5px}
 #hNav .bot-conversation[aria-current=true] {color:var(--fg);background:var(--hover)}
 #hNav [data-action=expand-projects] svg {transition:transform .17s var(--ease)}
 #navRail [data-action=inbox] {position:relative}
-#navRail [data-action=inbox]:not([data-count="0"])::after {content:attr(data-count);position:absolute;right:-4px;top:-2px;padding:1px 4px;background:light-dark(#ffe4c2,#553719);color:var(--warn);border-radius:7px;font:600 10px/1.3 var(--mono)}
 #panel .inbox-entry {align-items:center;white-space:nowrap}
 #panel .inbox-entry small {overflow-wrap:anywhere;white-space:normal}
 #panel .inbox-entry+.inbox-entry {border-top:1px solid var(--line)}
@@ -2263,7 +2264,7 @@ details[open]>summary>svg:last-child {transform:rotate(90deg)}
 
 /* Desktop title bars share the pane edges and retain blank draggable space. */
 :root {--title-height:42px;--nav-ease:cubic-bezier(.16,1,.3,1);--nav-slot:242px;--tools-slot:170px}
-body {grid-template-rows:var(--title-height) minmax(0,1fr) 27px;font-family:-apple-system,BlinkMacSystemFont,Inter,'Segoe UI','PingFang SC','Microsoft YaHei UI',sans-serif}
+body {grid-template-rows:var(--title-height) minmax(0,1fr) 27px}
 #bar,.desktop-title {app-region:drag;-webkit-app-region:drag;user-select:none;display:grid;align-items:stretch;height:var(--title-height);background:var(--panel);border:0;box-shadow:inset 0 -1px var(--line);min-width:0}
 #bar {grid-template-columns:var(--nav-slot) minmax(0,1fr) var(--tools-slot)}
 :is(#bar,.desktop-title) button {app-region:no-drag;-webkit-app-region:no-drag}
@@ -2362,7 +2363,7 @@ body {grid-template-rows:var(--title-height) minmax(0,1fr) 27px;font-family:-app
 #hNav>.shortcuts button,#hNav>.settings {height:var(--nav-row);padding-block:0;gap:9px}
 #hNav>.shortcuts .icon {padding:0;width:26px}
 #hNav>.settings {margin-top:3px;flex:none}
-#hNav kbd {font:11.5px/1.3 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:var(--muted)}
+#hNav kbd {font:12px/1.3 var(--studio-font);color:var(--muted)}
 #navTree {display:flex;flex-direction:column;flex:1;min-height:0}
 #navTree>*,#hNav .agents {flex:none}
 #hNav .rail-label {display:flex;align-items:center;gap:2px;margin:0;height:var(--nav-heading);padding:5px 0 0;min-height:0;flex:none}
@@ -2426,7 +2427,6 @@ body {grid-template-rows:var(--title-height) minmax(0,1fr) 27px;font-family:-app
   #hNav>.shortcuts {display:flex;align-items:center;flex-direction:row;justify-content:space-between}
   #hNav>.shortcuts button {justify-content:center;padding:0;font-size:0;width:27px;gap:0}
   #hNav>.shortcuts :is(kbd,small,.icon) {display:none}
-  #hNav>.shortcuts .studio-pair button:last-child {padding:0}
   #shell .rail .icon {height:24px}
 }
 
@@ -2448,7 +2448,7 @@ body :is(.dt-project,.ot-branch,.project-context,.pp-tools) select:not([multiple
   padding:4px;overflow:auto;overscroll-behavior:contain;border:1px solid var(--hairline);border-radius:10px;
   background:color-mix(in srgb,var(--elevated) 95%,transparent);color:var(--fg);backdrop-filter:blur(20px) saturate(135%);
   box-shadow:0 12px 34px light-dark(#18263b26,#0006),0 2px 6px light-dark(#18263b13,#0004);
-  font:13px/1.45 -apple-system,BlinkMacSystemFont,Inter,'Segoe UI','PingFang SC',sans-serif;user-select:none;animation:flyout .1s var(--ease)
+  font:13px/1.45 var(--studio-font);user-select:none;animation:flyout .1s var(--ease)
 }
 #desktopOptions [role=option] {display:flex;align-items:center;gap:7px;min-height:28px;padding:5px 12px 5px 6px;border-radius:6px;cursor:default}
 #desktopOptions [role=option] svg {visibility:hidden;flex:none}

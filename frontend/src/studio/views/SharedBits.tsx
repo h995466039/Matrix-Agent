@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   AlertTriangle,
   Ban,
@@ -22,6 +22,7 @@ import {
   activeAttempts,
   decisionKindLabel,
   findingLabel,
+  formatDateTime,
   holdIdFor,
   isPausedConversation,
   isReadOnlyConversation,
@@ -37,6 +38,16 @@ import {
   decisionChoices,
   type ApprovalDecisionValue,
 } from './decisionActions'
+import { useRecoveryFocus } from './reviewFocus'
+import { prefersReducedMotion } from '../shell/motion'
+
+export function LocalTime({ value }: { value: string }) {
+  const date = new Date(value)
+  const title = Number.isFinite(date.getTime())
+    ? date.toLocaleString('zh-CN', { dateStyle: 'long', timeStyle: 'long' })
+    : value
+  return <time className="ev-muted" dateTime={value} title={title}>{formatDateTime(value)}</time>
+}
 
 export function ToneBadge({
   tone,
@@ -75,16 +86,18 @@ export function ProgressBar({
   label?: string
 }) {
   const width = Math.max(0, Math.min(100, value))
+  const empty = width === 0
   return (
     <div
-      className={`ev-progress ev-progress--${tone}${animated ? ' ev-progress--animated' : ''}`}
+      className={`ev-progress ev-progress--${tone}${animated ? ' ev-progress--animated' : ''}${animated && empty ? ' ev-progress--empty' : ''}`}
       role="progressbar"
       aria-label={label}
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={Math.round(width)}
     >
-      <i style={{ transform: `scaleX(${(animated ? 100 : width) / 100})` }} />
+      <i style={{ transform: `scaleX(${width / 100})` }} />
+      {animated && empty ? <span className="ev-progress__activity-dot" aria-hidden="true" /> : null}
     </div>
   )
 }
@@ -166,6 +179,20 @@ export function RunControls({
   const acting = activeAttempts(projection)
   const activeIds = acting.map((attempt) => attempt.id)
   const busy = runner.busy !== null
+  const conversationState = projection.conversation.state
+  const terminal =
+    conversationState === 'canceled' || conversationState === 'archived'
+  const phaseLabel = projection.phaseLabel || projection.phase
+  const terminalLabel = conversationState === 'canceled' ? '已取消' : '已归档'
+  const terminalHistoryLabel =
+    conversationState === 'canceled' ? '取消前阶段' : '归档前阶段'
+  const statusDotClass = terminal || replayReadOnly
+    ? ' is-idle'
+    : paused
+      ? ' is-warn'
+      : acting.length
+        ? ' is-live'
+        : ''
 
   const pauseReason = paused
     ? '调度已暂缓，需先恢复调度'
@@ -272,24 +299,49 @@ export function RunControls({
   }
 
   return (
-    <div className={`ev-run-controls${compact ? ' ev-run-controls--compact' : ''}`}>
+    <div
+      className={`ev-run-controls${compact ? ' ev-run-controls--compact' : ''}`}
+      data-run-state={
+        terminal
+          ? conversationState
+          : replayReadOnly
+            ? 'replay'
+            : paused
+              ? 'paused'
+              : 'active'
+      }
+    >
       <div className="ev-run-status">
-        <span className={`ev-status-dot${paused ? ' is-warn' : readOnly ? ' is-idle' : acting.length ? ' is-live' : ''}`} />
-        <strong>{projection.phaseLabel || projection.phase}</strong>
-        {paused ? <ToneBadge tone="warn">已暂缓</ToneBadge> : null}
-        {readOnly ? (
-          <ToneBadge tone="idle">
-            {replayReadOnly
-              ? '历史回放'
-              : projection.conversation.state === 'canceled'
-                ? '已取消'
-                : '已归档'}
-          </ToneBadge>
-        ) : null}
-        {acting.length ? (
-          <ToneBadge tone="active">{acting.length} 路在途</ToneBadge>
+        <span className={`ev-status-dot${statusDotClass}`} />
+        {terminal ? (
+          <>
+            <strong>{terminalLabel}</strong>
+            <ToneBadge tone="idle">0 项运行中</ToneBadge>
+            <span className="ev-muted ev-run-phase-history">
+              {terminalHistoryLabel} · {phaseLabel}
+            </span>
+          </>
+        ) : replayReadOnly ? (
+          <>
+            <strong>历史回放</strong>
+            <ToneBadge tone="idle">只读</ToneBadge>
+            <span className="ev-muted ev-run-phase-history">快照阶段 · {phaseLabel}</span>
+          </>
+        ) : paused ? (
+          <>
+            <strong>已暂停新任务</strong>
+            <ToneBadge tone="warn">{acting.length} 项继续执行</ToneBadge>
+            <span className="ev-muted ev-run-phase-history">当前阶段 · {phaseLabel}</span>
+          </>
         ) : (
-          <span className="ev-muted">无在途尝试</span>
+          <>
+            <strong>{phaseLabel}</strong>
+            {acting.length ? (
+              <ToneBadge tone="active">{acting.length} 路在途</ToneBadge>
+            ) : (
+              <span className="ev-muted">无在途尝试</span>
+            )}
+          </>
         )}
       </div>
       <div className="ev-run-buttons">
@@ -416,7 +468,7 @@ export function DecisionsSection({
                   </ToneBadge>
                   {decision.projectCode ? <ProjectChip code={decision.projectCode} /> : null}
                   {decision.blocking ? <span className="ev-blocking-tag">阻塞推进</span> : null}
-                  {decision.createdAt ? <time className="ev-muted">{decision.createdAt.slice(0, 16).replace('T', ' ')}</time> : null}
+                  {decision.createdAt ? <LocalTime value={decision.createdAt} /> : null}
                 </div>
                 <strong className="ev-decision-title">{decision.title || decisionKindLabel(decision.kind)}</strong>
                 {decision.body ? <p className="ev-decision-body">{decision.body}</p> : null}
@@ -515,6 +567,55 @@ export function RecoverySection({
   const recovery = projection.recovery ?? []
   const busy = runner.busy !== null
   const readOnly = isReadOnlyConversation(projection)
+  const [focusTarget, clearFocusTarget] = useRecoveryFocus(conversationId)
+  const recoveryListRef = useRef<HTMLDivElement>(null)
+  const focusFlashTimer = useRef<number | null>(null)
+
+  useEffect(() => {
+    if (!focusTarget) return
+    const list = recoveryListRef.current
+    if (!list) return
+    const escaped =
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(focusTarget.attemptId)
+        : focusTarget.attemptId.replace(/["\\]/g, '\\$&')
+    const item = list.querySelector<HTMLElement>(
+      `[data-recovery-attempt-id="${escaped}"]`,
+    )
+    if (!item) return
+
+    item.scrollIntoView({
+      block: 'center',
+      inline: 'nearest',
+      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+    })
+    const control = item.querySelector<HTMLElement>(
+      'select:not(:disabled), textarea:not(:disabled), input:not(:disabled), button:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])',
+    )
+    const focusNode = control ?? item
+    focusNode.focus({ preventScroll: true })
+
+    if (focusFlashTimer.current !== null) {
+      window.clearTimeout(focusFlashTimer.current)
+    }
+    item.classList.remove('is-focus-target')
+    void item.offsetWidth
+    item.classList.add('is-focus-target')
+    focusFlashTimer.current = window.setTimeout(() => {
+      item.classList.remove('is-focus-target')
+      focusFlashTimer.current = null
+    }, 1600)
+    clearFocusTarget()
+  }, [clearFocusTarget, focusTarget, recovery])
+
+  useEffect(
+    () => () => {
+      if (focusFlashTimer.current !== null) {
+        window.clearTimeout(focusFlashTimer.current)
+      }
+    },
+    [],
+  )
 
   if (recovery.length === 0) {
     return (
@@ -531,10 +632,18 @@ export function RecoverySection({
       extra={`${recovery.length} 项`}
     >
       {runner.error ? <div className="ev-inline-error">{runner.error}</div> : null}
-      <div className="ev-recovery-list">
+      <div className="ev-recovery-list" ref={recoveryListRef}>
         {recovery.map(({ attempt, records }) => {
           const reviewState = attempt.recoveryReviewState
           const reviewable = reviewState === 'unreviewed' || reviewState === 'cleanup_required'
+          const resolved = reviewState === 'resolved'
+          const latestRecord = records[records.length - 1]
+          const incidentLabel =
+            attempt.recoveryState === 'unknown' ? '状态未知' : '执行中断'
+          const resolvedLabel =
+            resolved && latestRecord?.result
+              ? `已核对 · ${findingLabel(latestRecord.result)}`
+              : recoveryReviewLabel(reviewState)
           const form = forms[attempt.id] ?? { finding: 'no_side_effect' as const, note: '' }
           const key = `recovery:${attempt.id}`
           const member = (projection.members ?? []).find(
@@ -542,7 +651,12 @@ export function RecoverySection({
           )
           const projectCode = member?.projectCode ?? shortId(attempt.projectId, 6)
           return (
-            <article key={attempt.id} className="ev-recovery-item">
+            <article
+              key={attempt.id}
+              className={`ev-recovery-item${resolved ? ' is-resolved' : ''}`}
+              data-recovery-attempt-id={attempt.id}
+              tabIndex={-1}
+            >
               <div className="ev-recovery-head">
                 <div className="ev-row">
                   <ProjectChip code={projectCode} />
@@ -550,24 +664,33 @@ export function RecoverySection({
                   <code className="ev-muted">{shortId(attempt.id, 12)}</code>
                 </div>
                 <div className="ev-row">
-                  <ToneBadge tone={attempt.recoveryState === 'unknown' ? 'warn' : 'error'}>
-                    {attempt.recoveryState === 'unknown' ? '状态未知' : '执行中断'}
-                  </ToneBadge>
+                  {resolved ? null : (
+                    <ToneBadge tone={attempt.recoveryState === 'unknown' ? 'warn' : 'error'}>
+                      {incidentLabel}
+                    </ToneBadge>
+                  )}
                   <ToneBadge tone={recoveryReviewTone(reviewState)}>
-                    {recoveryReviewLabel(reviewState)}
+                    {resolvedLabel}
                   </ToneBadge>
                 </div>
               </div>
               <small className="ev-muted">
+                {resolved ? `${incidentLabel}发生于恢复前 · ` : ''}
                 harness {attempt.harness || '—'} · 恢复修订 r{attempt.recoveryRevision} · 基线 {shortHash(attempt.baseCommit)} → 头 {shortHash(attempt.headCommit)}
               </small>
               {records.length > 0 ? (
                 <ul className="ev-recovery-records">
                   {records.map((record) => (
                     <li key={record.id}>
-                      <span className="ev-record-kind">{findingLabel(record.result)}</span>
+                      <span
+                        className={`ev-record-kind${
+                          resolved && record.id === latestRecord?.id ? ' is-final' : ''
+                        }`}
+                      >
+                        {findingLabel(record.result)}
+                      </span>
                       <span>{record.note || record.result}</span>
-                      <time className="ev-muted">{record.actor || 'system'} · {record.createdAt?.slice(0, 16).replace('T', ' ')}</time>
+                      <span className="ev-muted">{record.actor || '系统'} · <LocalTime value={record.createdAt} /></span>
                     </li>
                   ))}
                 </ul>

@@ -12,6 +12,7 @@ import {
   ALL_SETTINGS_ITEMS,
   SettingsNav,
   useCompactSettingsNav,
+  type SettingsNavSelectionTarget,
 } from './settings/SettingsNav'
 import {
   clearSettingsDirtySources,
@@ -37,7 +38,15 @@ export default function SettingsPage() {
   const dirtyState = useSettingsDirtyState()
   const mainRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
+  const lastField = useRef<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null>(null)
   const [pendingGuard, setPendingGuard] = useState<PendingSettingsGuard | null>(null)
+  const [shortcutFilter, setShortcutFilter] = useState('')
+  const [shortcutTarget, setShortcutTarget] = useState<{
+    query: string
+    detail?: string
+    nonce: number
+  } | null>(null)
+  const shortcutTargetSeq = useRef(0)
 
   const guard = useCallback<SettingsGuardValue['guard']>(
     (action, options?: SettingsGuardOptions) => {
@@ -65,6 +74,22 @@ export default function SettingsPage() {
     setPendingGuard(null)
     pending.action()
   }, [pendingGuard])
+  const continueEditing = () => {
+    setPendingGuard(null)
+    const field = lastField.current
+    if (!field?.isConnected || field.disabled) return
+    if (compact) setCollapsed(true)
+    const selection = field instanceof HTMLSelectElement ? null : field.selectionStart
+    const end = field instanceof HTMLSelectElement ? null : field.selectionEnd
+    // Closing the native dialog first returns focus to the navigation button.
+    window.requestAnimationFrame(() => {
+      if (!field.isConnected || field.disabled) return
+      field.focus()
+      if (!(field instanceof HTMLSelectElement) && selection !== null && end !== null) {
+        field.setSelectionRange(selection, end)
+      }
+    })
+  }
 
   // Dirty sources are scoped to the Settings page; leaving it drops any stale flags.
   useEffect(
@@ -127,7 +152,13 @@ export default function SettingsPage() {
       case 'layout':
         return <LayoutSettings />
       case 'keys':
-        return <KeysSettings />
+        return (
+          <KeysSettings
+            filter={shortcutFilter}
+            onFilterChange={setShortcutFilter}
+            target={shortcutTarget}
+          />
+        )
       case 'agents':
         return <ProfilesSettings kind="agent" />
       case 'bots':
@@ -181,11 +212,20 @@ export default function SettingsPage() {
               collapsed={collapsed}
               onCollapsedChange={setCollapsed}
               onBack={requestClose}
-              onSelect={(item) => {
+              onSelect={(item, target: SettingsNavSelectionTarget | undefined) => {
                 if (item.external) {
                   const page = item.external
                   guard(() => actions.openPage(page))
                   return
+                }
+                if (item.key === 'keys' && target?.query) {
+                  shortcutTargetSeq.current += 1
+                  setShortcutFilter(target.query)
+                  setShortcutTarget({
+                    query: target.query,
+                    detail: target.detail,
+                    nonce: shortcutTargetSeq.current,
+                  })
                 }
                 if (item.key === activeKey) {
                   if (compact) setCollapsed(true)
@@ -198,7 +238,16 @@ export default function SettingsPage() {
               }}
             />
 
-            <div className="prefs-main" ref={mainRef}>
+            <div
+              className="prefs-main"
+              ref={mainRef}
+              onFocusCapture={({ target }) => {
+                if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement ||
+                    (target instanceof HTMLInputElement && target.type !== 'search')) {
+                  lastField.current = target
+                }
+              }}
+            >
               <div
                 id="prefContent"
                 data-page={activeKey}
@@ -218,10 +267,10 @@ export default function SettingsPage() {
           title={pendingGuard.title ?? '放弃未保存的更改？'}
           size="narrow"
           className="settings-discard-dialog"
-          onClose={() => setPendingGuard(null)}
+          onClose={continueEditing}
           footer={
             <>
-              <button type="button" className="btn" onClick={() => setPendingGuard(null)}>
+              <button type="button" className="btn" data-initial-focus onClick={continueEditing}>
                 继续编辑
               </button>
               <button type="button" className="btn cf-btn-danger" onClick={confirmDiscard}>
@@ -231,7 +280,7 @@ export default function SettingsPage() {
           }
         >
           <div className="settings-discard-copy">
-            <p>以下设置包含尚未保存的更改，放弃后这些修改将丢失：</p>
+            <p>放弃后，以下更改将丢失。</p>
             <ul className="settings-discard-labels">
               {discardLabels.map((label) => (
                 <li key={label}>{label}</li>
@@ -240,9 +289,6 @@ export default function SettingsPage() {
             {pendingGuard.detail ? (
               <p className="settings-discard-detail">{pendingGuard.detail}</p>
             ) : null}
-            <p className="settings-discard-hint">
-              选择“继续编辑”可返回当前设置；选择“放弃更改”将继续执行刚才的操作。
-            </p>
           </div>
         </ModalDialog>
       ) : null}

@@ -302,7 +302,23 @@ export default function WorkspacesPage() {
     })
   }
 
+  const duplicateNames = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const item of workspaces) {
+      const key = item.name.trim()
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
+    const duplicates = new Set<string>()
+    for (const [name, count] of counts) {
+      if (count > 1) duplicates.add(name)
+    }
+    return duplicates
+  }, [workspaces])
+
   const selectedSummary = workspaces.find((item) => item.id === selectedId) ?? null
+  const selectedName = detail?.name ?? selectedSummary?.name ?? ''
+  const selectedDuplicate = selectedName ? duplicateNames.has(selectedName.trim()) : false
+  const selectedExchangeDir = detail?.exchangeDir ?? selectedSummary?.exchangeDir ?? ''
 
   const removeMemberForProject = (projectId: string): WorkspaceMember => {
     const existing = detail?.members.find((member) => member.projectId === projectId)
@@ -411,25 +427,36 @@ export default function WorkspacesPage() {
                   <CfLoading label="加载工作区…" />
                 ) : null}
                 <div className="cf-ws-side-list">
-                  {workspaces.map((workspace) => (
-                    <button
-                      key={workspace.id}
-                      type="button"
-                      className={`cf-ws-list-item ${selectedId === workspace.id ? 'is-active' : ''}`}
-                      aria-current={selectedId === workspace.id}
-                      onClick={() => actions.openWorkspace(workspace.id)}
-                    >
-                      <span className="cf-ws-list-item-name">
-                        <b className="cf-ellipsis">{workspace.name}</b>
-                        {workspace.archivedAt ? <CfPill tone="muted">已归档</CfPill> : null}
-                      </span>
-                      <small className="cf-mono cf-muted">{workspace.id}</small>
-                      <small className="cf-muted">
-                        {workspace.memberCount} 仓库 · {workspace.worktreeCount} 工作树 ·{' '}
-                        {workspace.activeSessionCount} 会话
-                      </small>
-                    </button>
-                  ))}
+                  {workspaces.map((workspace) => {
+                    const duplicate = duplicateNames.has(workspace.name.trim())
+                    return (
+                      <button
+                        key={workspace.id}
+                        type="button"
+                        className={`cf-ws-list-item ${selectedId === workspace.id ? 'is-active' : ''} ${duplicate ? 'is-duplicate' : ''}`}
+                        aria-current={selectedId === workspace.id}
+                        onClick={() => actions.openWorkspace(workspace.id)}
+                      >
+                        <span className="cf-ws-list-item-name">
+                          <b className="cf-ellipsis">{workspace.name}</b>
+                          {workspace.archivedAt ? <CfPill tone="muted">已归档</CfPill> : null}
+                        </span>
+                        <small className="cf-mono cf-muted">{workspace.id}</small>
+                        {duplicate ? (
+                          <small
+                            className="cf-mono cf-muted cf-ws-list-item-dir"
+                            title={workspace.exchangeDir}
+                          >
+                            目录 {workspace.exchangeDir || workspace.id}
+                          </small>
+                        ) : null}
+                        <small className="cf-muted">
+                          {workspace.memberCount} 仓库 · {workspace.worktreeCount} 工作树 ·{' '}
+                          {workspace.activeSessionCount} 会话
+                        </small>
+                      </button>
+                    )
+                  })}
                   {!listLoading && workspaces.length === 0 && !listError ? (
                     <p className="cf-muted cf-pad">暂无工作区</p>
                   ) : null}
@@ -484,6 +511,14 @@ export default function WorkspacesPage() {
                               )}
                             </div>
                             <small className="cf-mono cf-muted">{workspace.id}</small>
+                            {duplicateNames.has(workspace.name.trim()) ? (
+                              <small
+                                className="cf-mono cf-muted cf-ws-overview-dir"
+                                title={workspace.exchangeDir}
+                              >
+                                目录 {workspace.exchangeDir || workspace.id}
+                              </small>
+                            ) : null}
                             <div className="cf-stats cf-stats--compact">
                               <CfStat label="仓库" value={workspace.memberCount} />
                               <CfStat label="工作树" value={workspace.worktreeCount} />
@@ -531,6 +566,14 @@ export default function WorkspacesPage() {
                         </div>
                         <small className="cf-muted">
                           <span className="cf-mono">{selectedId}</span>
+                          {selectedDuplicate && selectedExchangeDir ? (
+                            <>
+                              {' · 目录 '}
+                              <span className="cf-mono cf-ws-detail-dir" title={selectedExchangeDir}>
+                                {selectedExchangeDir}
+                              </span>
+                            </>
+                          ) : null}
                           {detail?.updatedAt
                             ? ` · 更新于 ${formatRelativeTime(detail.updatedAt)}`
                             : ''}
@@ -964,6 +1007,11 @@ export default function WorkspacesPage() {
 
       {createOpen ? (
         <CreateWorkspaceDialog
+          existing={workspaces}
+          onOpenExisting={(workspaceId) => {
+            setCreateOpen(false)
+            actions.openWorkspace(workspaceId)
+          }}
           onClose={() => setCreateOpen(false)}
           onCreated={(workspace) => {
             setCreateOpen(false)
@@ -1021,12 +1069,13 @@ export default function WorkspacesPage() {
       {archiveOpen && detail ? (
         <ArchiveWorkspaceDialog
           workspace={detail}
+          nameConflict={selectedDuplicate}
           onClose={() => setArchiveOpen(false)}
           onDone={(workspace) => {
             setArchiveOpen(false)
             handleDetailUpdated(workspace)
             void loadList(true)
-            actions.showToast('工作区已归档', workspace.name, 'ok')
+            actions.showToast('工作区已归档', `${workspace.name} · ${workspace.id}`, 'ok')
           }}
         />
       ) : null}

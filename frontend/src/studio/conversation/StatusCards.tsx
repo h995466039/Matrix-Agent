@@ -8,6 +8,7 @@ import {
   LocateFixed,
   PackageCheck,
   PauseCircle,
+  Plus,
   RefreshCw,
   RotateCw,
   ShieldAlert,
@@ -90,14 +91,11 @@ export default function StatusCards({ projection, tabKey }: StatusCardsProps) {
   const conversation = projection.conversation
   const caps = projection.capabilities
   const replay = projection.replay
+  const replaying = isReplayProjection(projection)
   const blockers = projection.deliveryGate?.blockers ?? []
 
-  if (isReplayProjection(projection)) {
-    const parts = [
-      replay?.asOf ? `时点 ${formatDateTime(replay.asOf)}` : '',
-      replay?.cursor != null ? `游标 ${replay.cursor}` : '',
-      replay?.coverage === 'complete' ? '覆盖完整' : '覆盖不完整',
-    ].filter(Boolean)
+  if (replaying) {
+    const coverageLabel = replay?.coverage === 'complete' ? '完整' : '不完整'
     cards.push({
       key: 'replay',
       tone: 'info',
@@ -105,9 +103,25 @@ export default function StatusCards({ projection, tabKey }: StatusCardsProps) {
       title: '历史回放 · 只读',
       detail: (
         <>
-          <p>{parts.join(' · ') || '当前显示历史快照。'}</p>
+          <p>
+            {replay?.asOf
+              ? `快照时间 · ${formatDateTime(replay.asOf)}`
+              : '当前显示历史快照。'}
+          </p>
           {replay?.unavailableReason ? <p className="warn">{replay.unavailableReason}</p> : null}
-          <p>回放期间关闭输入、项目操作与批准入口；返回实时后再继续编辑草稿。</p>
+          <details className="conv-card-tech">
+            <summary>回放详情</summary>
+            <dl>
+              <div>
+                <dt>回放游标</dt>
+                <dd>{replay?.cursor != null ? replay.cursor : '—'}</dd>
+              </div>
+              <div>
+                <dt>覆盖范围</dt>
+                <dd>{coverageLabel}</dd>
+              </div>
+            </dl>
+          </details>
         </>
       ),
       actions: (
@@ -151,11 +165,19 @@ export default function StatusCards({ projection, tabKey }: StatusCardsProps) {
                 ? '会话已取消，保留历史记录，不能再发送新消息。'
                 : '会话已归档，保留历史记录，不能再发送新消息。')}
           </p>
-          <p>仍可查看时间线、计划与交付记录，或新建会话继续讨论。</p>
+          <p>
+            {state === 'archived'
+              ? '归档记录会保留。新会话从空白草稿开始，不会自动带入当前内容。'
+              : '取消前的记录会保留。新会话从空白草稿开始，不会自动带入当前内容。'}
+          </p>
         </>
       ),
       actions: (
         <>
+          <button type="button" className="btn primary" onClick={() => actions.newDraft()}>
+            <Plus size={13} aria-hidden="true" />
+            新建会话继续
+          </button>
           <button type="button" className="btn" onClick={goReview}>
             <ShieldCheck size={13} aria-hidden="true" />
             查看交付评审
@@ -213,7 +235,7 @@ export default function StatusCards({ projection, tabKey }: StatusCardsProps) {
       actions: (
         <>
           <button type="button" className="btn primary" onClick={goPlan}>
-            查看计划
+            {replaying ? '查看当时的计划' : '查看计划'}
           </button>
           {refreshBtn()}
         </>
@@ -242,7 +264,7 @@ export default function StatusCards({ projection, tabKey }: StatusCardsProps) {
       actions: (
         <>
           <button type="button" className="btn primary" onClick={goReview}>
-            前往评审处理
+            {replaying ? '查看当时的决定' : '前往评审处理'}
           </button>
           {refreshBtn()}
         </>
@@ -272,7 +294,7 @@ export default function StatusCards({ projection, tabKey }: StatusCardsProps) {
       actions: (
         <>
           <button type="button" className="btn primary" onClick={goReview}>
-            前往评审核对
+            {replaying ? '查看当时的核对记录' : '前往评审核对'}
           </button>
           {refreshBtn()}
         </>
@@ -297,7 +319,7 @@ export default function StatusCards({ projection, tabKey }: StatusCardsProps) {
       actions: (
         <>
           <button type="button" className="btn primary" onClick={goReview}>
-            查看交付评审
+            {replaying ? '查看当时的交付评审' : '查看交付评审'}
           </button>
           {refreshBtn()}
         </>
@@ -322,7 +344,7 @@ export default function StatusCards({ projection, tabKey }: StatusCardsProps) {
       actions: (
         <>
           <button type="button" className="btn primary" onClick={goReview}>
-            查看交付
+            {replaying ? '查看当时的交付' : '查看交付'}
           </button>
           {refreshBtn()}
         </>
@@ -351,7 +373,7 @@ export default function StatusCards({ projection, tabKey }: StatusCardsProps) {
       actions: (
         <>
           <button type="button" className="btn" onClick={goReview}>
-            查看任务
+            {replaying ? '查看当时的任务记录' : '查看任务'}
           </button>
           {refreshBtn()}
         </>

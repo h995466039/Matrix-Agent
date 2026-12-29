@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   Bot,
@@ -71,6 +71,65 @@ const FLEET_REFRESH_EVENTS = [
   'studio.workspace.updated',
 ]
 
+const FLEET_VIEW_STORAGE_KEY = 'matrix.studio.fleet.view.v1'
+
+interface FleetViewSnapshot {
+  filters: FleetFilters
+  scrollTop: number
+  anchorId: string | null
+}
+
+function readFleetViewSnapshot(): FleetViewSnapshot {
+  const fallback: FleetViewSnapshot = {
+    filters: { ...DEFAULT_FLEET_FILTERS },
+    scrollTop: 0,
+    anchorId: null,
+  }
+  if (typeof window === 'undefined') return fallback
+  try {
+    const raw = window.sessionStorage.getItem(FLEET_VIEW_STORAGE_KEY)
+    if (!raw) return fallback
+    const parsed = JSON.parse(raw) as Partial<FleetViewSnapshot>
+    const stored = parsed.filters
+    const since =
+      typeof stored?.since === 'string' &&
+      FLEET_SINCE_OPTIONS.some((option) => option.value === stored.since)
+        ? stored.since
+        : DEFAULT_FLEET_FILTERS.since
+    const state =
+      typeof stored?.state === 'string' &&
+      FLEET_AGENT_STATES.includes(stored.state as (typeof FLEET_AGENT_STATES)[number])
+        ? stored.state
+        : DEFAULT_FLEET_FILTERS.state
+    return {
+      filters: {
+        since,
+        projectId: typeof stored?.projectId === 'string' ? stored.projectId : '',
+        agentId: typeof stored?.agentId === 'string' ? stored.agentId : '',
+        state,
+        needsAttention:
+          typeof stored?.needsAttention === 'boolean'
+            ? stored.needsAttention
+            : DEFAULT_FLEET_FILTERS.needsAttention,
+        includeArchived:
+          typeof stored?.includeArchived === 'boolean'
+            ? stored.includeArchived
+            : DEFAULT_FLEET_FILTERS.includeArchived,
+      },
+      scrollTop:
+        typeof parsed.scrollTop === 'number' && Number.isFinite(parsed.scrollTop)
+          ? Math.max(0, parsed.scrollTop)
+          : 0,
+      anchorId:
+        typeof parsed.anchorId === 'string' && parsed.anchorId.trim()
+          ? parsed.anchorId
+          : null,
+    }
+  } catch {
+    return fallback
+  }
+}
+
 function stateTone(state: string): CfTone {
   if (state === 'running') return 'ok'
   if (state === 'starting' || state === 'stopping') return 'info'
@@ -89,7 +148,8 @@ export default function FleetPage() {
   const actions = useStudioActions()
   const capabilities = useStudio((state) => state.capabilities)
   const workspacesEnabled = capabilities?.features?.workspaces === true
-  const [filters, setFilters] = useState<FleetFilters>({ ...DEFAULT_FLEET_FILTERS })
+  const [initialView] = useState(readFleetViewSnapshot)
+  const [filters, setFilters] = useState<FleetFilters>(() => ({ ...initialView.filters }))
   const [data, setData] = useState<FleetResponse>(() => emptyFleet())
   const [loaded, setLoaded] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -97,12 +157,58 @@ export default function FleetPage() {
   const [error, setError] = useState<string | null>(null)
   const [optionProjects, setOptionProjects] = useState<Array<{ projectId: string; code: string }>>([])
   const [optionAgents, setOptionAgents] = useState<Array<{ agentId: string; name: string }>>([])
-  const [stopBusy, setStopBusy] = useState<string | null>(null)
+  const [stopBusyIds, setStopBusyIds] = useState<Record<string, boolean>>({})
+  const [stopErrors, setStopErrors] = useState<Record<string, string>>({})
   const [quickTarget, setQuickTarget] = useState<QuickMessageTarget | null>(null)
   const [cleanupTarget, setCleanupTarget] = useState<{ id: string; name: string } | null>(null)
   const [createOpen, setCreateOpen] = useState(false)
   const [browserTarget, setBrowserTarget] = useState<FleetBrowserTarget | null>(null)
+  const [filtersStuck, setFiltersStuck] = useState(false)
+  const [restoredWorkspaceId, setRestoredWorkspaceId] = useState<string | null>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const filtersRef = useRef(filters)
+  const persistFrameRef = useRef<number | null>(null)
+  const restoreTimerRef = useRef<number | null>(null)
+  const restorePendingRef = useRef(true)
   const requestSeq = useRef(0)
+  const stopBusyRef = useRef<Set<string>>(new Set())
+  filtersRef.current = filters
+
+  const persistFleetView = useCallback(() => {
+    if (typeof window === 'undefined') return
+    const scroller = scrollRef.current
+    if (!scroller) return
+    const scrollerRect = scroller.getBoundingClientRect()
+    const anchor = Array.from(
+      scroller.querySelectorAll<HTMLElement>('[data-fleet-workspace]'),
+    ).find((node) => {
+      const rect = node.getBoundingClientRect()
+      return rect.bottom > scrollerRect.top + 64 && rect.top < scrollerRect.bottom
+    })
+    const snapshot: FleetViewSnapshot = {
+      filters: { ...filtersRef.current },
+      scrollTop: Math.max(0, scroller.scrollTop),
+      anchorId: anchor?.dataset.fleetWorkspace ?? null,
+    }
+    try {
+      window.sessionStorage.setItem(FLEET_VIEW_STORAGE_KEY, JSON.stringify(snapshot))
+    } catch {
+      // Session storage is an enhancement; in-memory navigation still works.
+    }
+  }, [])
+
+  useEffect(
+    () => () => {
+      if (persistFrameRef.current != null) {
+        window.cancelAnimationFrame(persistFrameRef.current)
+      }
+      if (restoreTimerRef.current != null) {
+        window.clearTimeout(restoreTimerRef.current)
+      }
+      if (!restorePendingRef.current) persistFleetView()
+    },
+    [persistFleetView],
+  )
 
   const loadFleet = useCallback(
     async (quiet = false) => {
@@ -183,17 +289,75 @@ export default function FleetPage() {
       filters.includeArchived,
   )
 
+  useLayoutEffect(() => {
+    if (!restorePendingRef.current || !loaded || loading) return
+    const scroller = scrollRef.current
+    if (!scroller) return
+    restorePendingRef.current = false
+    const anchor = initialView.anchorId
+      ? Array.from(
+          scroller.querySelectorAll<HTMLElement>('[data-fleet-workspace]'),
+        ).find((node) => node.dataset.fleetWorkspace === initialView.anchorId)
+      : null
+    if (anchor) {
+      const scrollerRect = scroller.getBoundingClientRect()
+      const anchorRect = anchor.getBoundingClientRect()
+      const toolbarHeight =
+        scroller.querySelector<HTMLElement>('.cf-filters')?.getBoundingClientRect().height ?? 0
+      scroller.scrollTop = Math.max(
+        0,
+        scroller.scrollTop + anchorRect.top - scrollerRect.top - toolbarHeight - 12,
+      )
+      setRestoredWorkspaceId(initialView.anchorId)
+      restoreTimerRef.current = window.setTimeout(() => {
+        restoreTimerRef.current = null
+        setRestoredWorkspaceId(null)
+      }, 1800)
+    } else {
+      scroller.scrollTop = initialView.scrollTop
+    }
+    setFiltersStuck(scroller.scrollTop > 8)
+  }, [filtered.workspaces.length, initialView, loaded, loading])
+
   const patchFilters = (patch: Partial<FleetFilters>) => {
+    restorePendingRef.current = false
+    setRestoredWorkspaceId(null)
+    if (scrollRef.current) scrollRef.current.scrollTop = 0
     setFilters((current) => ({ ...current, ...patch }))
   }
 
   const resetFilters = () => {
+    restorePendingRef.current = false
+    setRestoredWorkspaceId(null)
+    if (scrollRef.current) scrollRef.current.scrollTop = 0
     setFilters({ ...DEFAULT_FLEET_FILTERS })
   }
 
+  useEffect(() => {
+    if (!restorePendingRef.current) persistFleetView()
+  }, [filters, persistFleetView])
+
+  const handleFleetScroll = () => {
+    const scroller = scrollRef.current
+    if (!scroller) return
+    const stuck = scroller.scrollTop > 8
+    setFiltersStuck((current) => (current === stuck ? current : stuck))
+    if (restorePendingRef.current || persistFrameRef.current != null) return
+    persistFrameRef.current = window.requestAnimationFrame(() => {
+      persistFrameRef.current = null
+      persistFleetView()
+    })
+  }
+
   const stopAgent = async (agent: FleetAgent) => {
-    if (stopBusy) return
-    setStopBusy(agent.sessionId)
+    if (stopBusyRef.current.has(agent.sessionId)) return
+    stopBusyRef.current.add(agent.sessionId)
+    setStopBusyIds((current) => ({ ...current, [agent.sessionId]: true }))
+    setStopErrors((current) => {
+      const next = { ...current }
+      delete next[agent.sessionId]
+      return next
+    })
     try {
       await agentSessionAction(agent.sessionId, { action: 'stop' })
       actions.showToast(
@@ -203,9 +367,17 @@ export default function FleetPage() {
       )
       void loadFleet(true)
     } catch (caught) {
-      actions.showToast('停止 Agent 失败', studioErrorText(caught), 'error')
+      setStopErrors((current) => ({
+        ...current,
+        [agent.sessionId]: studioErrorText(caught),
+      }))
     } finally {
-      setStopBusy(null)
+      stopBusyRef.current.delete(agent.sessionId)
+      setStopBusyIds((current) => {
+        const next = { ...current }
+        delete next[agent.sessionId]
+        return next
+      })
     }
   }
 
@@ -304,10 +476,13 @@ export default function FleetPage() {
             type="button"
             className="btn cf-btn-sm"
             onClick={() => void stopAgent(agent)}
-            disabled={!stoppable || stopBusy === agent.sessionId}
+            disabled={!stoppable || Boolean(stopBusyIds[agent.sessionId])}
             title={stoppable ? '停止 Agent 进程' : '当前状态不可停止'}
+            aria-describedby={
+              stopErrors[agent.sessionId] ? `fleet-stop-error-${agent.sessionId}` : undefined
+            }
           >
-            {stopBusy === agent.sessionId ? (
+            {stopBusyIds[agent.sessionId] ? (
               <Loader2 size={13} className="page-spin" aria-hidden="true" />
             ) : (
               <CircleStop size={13} aria-hidden="true" />
@@ -326,6 +501,25 @@ export default function FleetPage() {
             </button>
           ) : null}
         </div>
+        {stopErrors[agent.sessionId] ? (
+          <div
+            className="cf-agent-feedback"
+            id={`fleet-stop-error-${agent.sessionId}`}
+            role="alert"
+          >
+            <CfError
+              message={`未能停止「${agent.title || agent.sessionId}」：${stopErrors[agent.sessionId]}`}
+            />
+            <button
+              type="button"
+              className="btn cf-btn-sm"
+              onClick={() => void stopAgent(agent)}
+              disabled={!stoppable || Boolean(stopBusyIds[agent.sessionId])}
+            >
+              重试停止
+            </button>
+          </div>
+        ) : null}
       </article>
     )
   }
@@ -357,7 +551,10 @@ export default function FleetPage() {
                   <button
                     type="button"
                     className="btn"
-                    onClick={() => actions.openPage('workspaces')}
+                    onClick={() => {
+                      persistFleetView()
+                      actions.openPage('workspaces')
+                    }}
                   >
                     <FolderGit2 size={14} aria-hidden="true" />
                     工作区
@@ -389,8 +586,18 @@ export default function FleetPage() {
               </div>
             </header>
 
-            <div className="cf-scroll cf-content" data-page="fleet">
-              <div className="cf-toolbar cf-filters" role="search" aria-label="舰队筛选">
+            <div
+              className="cf-scroll cf-content"
+              data-page="fleet"
+              ref={scrollRef}
+              onScroll={handleFleetScroll}
+            >
+              <div
+                className="cf-toolbar cf-filters"
+                data-stuck={filtersStuck ? 'true' : undefined}
+                role="search"
+                aria-label="舰队筛选"
+              >
                 <label className="cf-filter">
                   <span>时间范围</span>
                   <select
@@ -479,6 +686,11 @@ export default function FleetPage() {
                     重置筛选
                   </button>
                 ) : null}
+                {restoredWorkspaceId ? (
+                  <span className="cf-restore-note" role="status">
+                    已恢复筛选和上次位置
+                  </span>
+                ) : null}
               </div>
 
               <div className="cf-stats cf-fleet-stats">
@@ -541,6 +753,8 @@ export default function FleetPage() {
                         key={ws.id}
                         className={`cf-ws-card ${counts.attention > 0 ? 'has-attention' : ''}`}
                         aria-label={`工作区 ${ws.name}`}
+                        data-fleet-workspace={ws.id}
+                        data-restored={restoredWorkspaceId === ws.id ? 'true' : undefined}
                       >
                         <header className="cf-ws-head">
                           <div className="cf-ws-title">
@@ -587,7 +801,10 @@ export default function FleetPage() {
                               <button
                                 type="button"
                                 className="btn cf-btn-sm"
-                                onClick={() => actions.openWorkspace(ws.id)}
+                                onClick={() => {
+                                  persistFleetView()
+                                  actions.openWorkspace(ws.id)
+                                }}
                                 disabled={!workspacesEnabled}
                                 title={
                                   workspacesEnabled

@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   Columns3,
   ListTodo,
@@ -25,6 +25,7 @@ import {
   activeDispatchForTask,
   buildTaskBoard,
   computeTaskStats,
+  dispatchIsActive,
   dispatchStateLabel,
   dispatchStateTone,
   filterTasks,
@@ -32,7 +33,7 @@ import {
   latestDispatchForTask,
   parseLabelsInput,
   participantRoleLabel,
-  runIsClosed,
+  runCanOperate,
   sortTasks,
   taskStateLabel,
   taskStateTone,
@@ -40,6 +41,16 @@ import {
   type CollabRun,
   type CollabTask,
 } from './collabModel'
+
+const COMPACT_TASK_QUERY = '(max-width: 1024px)'
+
+function prefersCompactTaskView(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia(COMPACT_TASK_QUERY).matches
+  )
+}
 
 function priorityLabel(priority: number): string {
   if (priority >= 3) return '紧急'
@@ -75,19 +86,31 @@ function TaskDialog({
   const [assigneeSessionId, setAssigneeSessionId] = useState(task?.assigneeSessionId ?? '')
   const [parentTaskId, setParentTaskId] = useState(task?.parentTaskId ?? '')
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [titleError, setTitleError] = useState<string | null>(null)
+  const [submitError, setSubmitError] = useState<string | null>(null)
+  const [submitErrorDetail, setSubmitErrorDetail] = useState<string | null>(null)
+  const titleInputRef = useRef<HTMLInputElement>(null)
 
   const parentOptions = tasks.filter((item) => item.id !== task?.id)
+  const clearSubmitError = () => {
+    if (submitError) setSubmitError(null)
+    if (submitErrorDetail) setSubmitErrorDetail(null)
+  }
 
   const submit = async (event?: FormEvent) => {
     event?.preventDefault()
     if (busy) return
     if (!title.trim()) {
-      setError('任务标题不能为空。')
+      setTitleError('任务标题不能为空。')
+      setSubmitError(null)
+      setSubmitErrorDetail(null)
+      titleInputRef.current?.focus()
       return
     }
     setBusy(true)
-    setError(null)
+    setTitleError(null)
+    setSubmitError(null)
+    setSubmitErrorDetail(null)
     try {
       const saved = task
         ? await collabStore.updateTask(task.id, {
@@ -109,7 +132,8 @@ function TaskDialog({
           })
       onSaved(saved)
     } catch (caught) {
-      setError(studioErrorText(caught))
+      setSubmitError('保存任务失败，已填写内容仍保留。请重试。')
+      setSubmitErrorDetail(studioErrorText(caught))
     } finally {
       setBusy(false)
     }
@@ -145,22 +169,50 @@ function TaskDialog({
         </>
       }
     >
-      <form id="cf-task-form" className="cf-form" onSubmit={(event) => void submit(event)}>
-        <CfField label="标题">
+      <form
+        id="cf-task-form"
+        className="cf-form"
+        noValidate
+        onSubmit={(event) => void submit(event)}
+      >
+        <CfField
+          label={
+            <>
+              标题
+              <span className="cf-field-required">必填</span>
+            </>
+          }
+          htmlFor="cf-task-title"
+          error={titleError}
+          errorId="cf-task-title-error"
+        >
           <input
+            id="cf-task-title"
+            ref={titleInputRef}
+            data-initial-focus
             className="cf-input"
             value={title}
-            onChange={(event) => setTitle(event.target.value)}
+            onChange={(event) => {
+              const next = event.target.value
+              setTitle(next)
+              if (titleError && next.trim()) setTitleError(null)
+              clearSubmitError()
+            }}
             placeholder="例如：核对支付回调重试逻辑"
             maxLength={240}
             disabled={busy}
+            aria-invalid={Boolean(titleError)}
+            aria-describedby="cf-task-title-error"
           />
         </CfField>
         <CfField label="描述（可选）">
           <textarea
             className="cf-textarea"
             value={description}
-            onChange={(event) => setDescription(event.target.value)}
+            onChange={(event) => {
+              setDescription(event.target.value)
+              clearSubmitError()
+            }}
             rows={4}
             placeholder="补充上下文、验收标准或注意事项…"
             disabled={busy}
@@ -172,7 +224,10 @@ function TaskDialog({
               <select
                 className="cf-select"
                 value={state}
-                onChange={(event) => setState(event.target.value)}
+                onChange={(event) => {
+                  setState(event.target.value)
+                  clearSubmitError()
+                }}
                 disabled={busy}
               >
                 {TASK_STATE_OPTIONS.map((option) => (
@@ -187,7 +242,10 @@ function TaskDialog({
             <select
               className="cf-select"
               value={priority}
-              onChange={(event) => setPriority(Number(event.target.value))}
+              onChange={(event) => {
+                setPriority(Number(event.target.value))
+                clearSubmitError()
+              }}
               disabled={busy}
             >
               <option value={0}>普通</option>
@@ -200,7 +258,10 @@ function TaskDialog({
             <select
               className="cf-select"
               value={assigneeSessionId}
-              onChange={(event) => setAssigneeSessionId(event.target.value)}
+              onChange={(event) => {
+                setAssigneeSessionId(event.target.value)
+                clearSubmitError()
+              }}
               disabled={busy}
             >
               <option value="">未分配</option>
@@ -216,7 +277,10 @@ function TaskDialog({
             <input
               className="cf-input"
               value={labels}
-              onChange={(event) => setLabels(event.target.value)}
+              onChange={(event) => {
+                setLabels(event.target.value)
+                clearSubmitError()
+              }}
               placeholder="api, tests"
               disabled={busy}
             />
@@ -226,7 +290,10 @@ function TaskDialog({
               <select
                 className="cf-select"
                 value={parentTaskId}
-                onChange={(event) => setParentTaskId(event.target.value)}
+                onChange={(event) => {
+                  setParentTaskId(event.target.value)
+                  clearSubmitError()
+                }}
                 disabled={busy}
               >
                 <option value="">无父任务</option>
@@ -239,7 +306,9 @@ function TaskDialog({
             </CfField>
           ) : null}
         </div>
-        <CfError message={error} />
+        <div className="cf-form-feedback">
+          <CfError summary={submitError} message={submitErrorDetail} />
+        </div>
       </form>
     </ModalDialog>
   )
@@ -254,7 +323,11 @@ interface TaskBoardProps {
 export default function TaskBoard({ run, participants, onOpenSession }: TaskBoardProps) {
   const actions = useStudioActions()
   const store = useCollabStore((state) => state)
-  const [view, setView] = useState<'board' | 'list'>('board')
+  const [view, setView] = useState<'board' | 'list'>(() =>
+    !runCanOperate(run.state) || prefersCompactTaskView() ? 'list' : 'board',
+  )
+  const viewChosenRef = useRef(false)
+  const lastRunIdRef = useRef(run.id)
   const [search, setSearch] = useState('')
   const [assigneeFilter, setAssigneeFilter] = useState('')
   const [dialog, setDialog] = useState<{ task: CollabTask | null } | null>(null)
@@ -262,15 +335,19 @@ export default function TaskBoard({ run, participants, onOpenSession }: TaskBoar
   const [forceDelete, setForceDelete] = useState(false)
   const [deleteBusy, setDeleteBusy] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
+  const [deleteErrorDetail, setDeleteErrorDetail] = useState<string | null>(null)
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  const closed = runIsClosed(run.state)
+  const closed = !runCanOperate(run.state)
   const stats = useMemo(() => computeTaskStats(store.tasks), [store.tasks])
+  const hasFilters = Boolean(search.trim() || assigneeFilter)
   const filteredTasks = useMemo(
     () => filterTasks(store.tasks, { search, assignee: assigneeFilter || undefined }),
     [store.tasks, search, assigneeFilter],
   )
+  const noTasks = store.tasks.length === 0
+  const filteredEmpty = !noTasks && filteredTasks.length === 0
   const columns = useMemo(() => buildTaskBoard(filteredTasks), [filteredTasks])
   const listed = useMemo(() => {
     const order = new Map(TASK_STATE_OPTIONS.map((option, index) => [option.value, index]))
@@ -282,6 +359,41 @@ export default function TaskBoard({ run, participants, onOpenSession }: TaskBoar
     () => participants.filter((participant) => !participant.leftAt),
     [participants],
   )
+  const preferList =
+    closed ||
+    (stats.total > 0 && stats.open === 0 && stats.canceled > 0)
+  const deleteActiveDispatches = deleteTarget
+    ? store.dispatches.filter(
+        (dispatch) => dispatch.taskId === deleteTarget.id && dispatchIsActive(dispatch.state),
+      )
+    : []
+  const deleteWithDispatches = deleteActiveDispatches.length > 0 && forceDelete
+
+  useEffect(() => {
+    if (preferList) setView('list')
+  }, [preferList])
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const query = window.matchMedia(COMPACT_TASK_QUERY)
+    const onChange = () => {
+      if (!viewChosenRef.current) setView(query.matches ? 'list' : 'board')
+    }
+    query.addEventListener?.('change', onChange)
+    return () => query.removeEventListener?.('change', onChange)
+  }, [])
+
+  useEffect(() => {
+    if (lastRunIdRef.current === run.id) return
+    lastRunIdRef.current = run.id
+    viewChosenRef.current = false
+    setView(!runCanOperate(run.state) || prefersCompactTaskView() ? 'list' : 'board')
+  }, [run.id, run.state])
+
+  const chooseView = (next: 'board' | 'list') => {
+    viewChosenRef.current = true
+    setView(next)
+  }
 
   const changeState = async (task: CollabTask, nextState: string) => {
     if (closed || busyTaskId) return
@@ -307,6 +419,7 @@ export default function TaskBoard({ run, participants, onOpenSession }: TaskBoar
     if (!deleteTarget || deleteBusy) return
     setDeleteBusy(true)
     setDeleteError(null)
+    setDeleteErrorDetail(null)
     try {
       await collabStore.deleteTask(deleteTarget.id, {
         expectedVersion: deleteTarget.version,
@@ -316,21 +429,27 @@ export default function TaskBoard({ run, participants, onOpenSession }: TaskBoar
       setDeleteTarget(null)
       setForceDelete(false)
     } catch (caught) {
-      setDeleteError(studioErrorText(caught))
+      setDeleteError('删除失败，任务仍保留。请检查活动派发后重试。')
+      setDeleteErrorDetail(studioErrorText(caught))
     } finally {
       setDeleteBusy(false)
     }
   }
 
-  const renderTaskCard = (task: CollabTask) => {
+  const renderTaskCard = (task: CollabTask, compact = false) => {
     const assignee = participants.find((item) => item.sessionId === task.assigneeSessionId)
     const activeDispatch = activeDispatchForTask(store.dispatches, task.id)
     const latestDispatch = latestDispatchForTask(store.dispatches, task.id) ?? activeDispatch
     const busy = busyTaskId === task.id
     return (
-      <article key={task.id} className={`cf-task-card cf-task-card--${task.state}`}>
+      <article
+        key={task.id}
+        className={`cf-task-card cf-task-card--${task.state}${compact ? ' cf-task-card--compact' : ''}`}
+      >
         <header className="cf-task-card-head">
-          <b className="cf-task-title">{task.title}</b>
+          <b className="cf-task-title" title={task.title}>
+            {task.title}
+          </b>
           {task.priority > 0 ? (
             <CfPill tone={task.priority >= 2 ? 'warn' : 'muted'}>
               {priorityLabel(task.priority)}
@@ -340,8 +459,8 @@ export default function TaskBoard({ run, participants, onOpenSession }: TaskBoar
         {task.description ? (
           <p className="cf-task-desc">{task.description}</p>
         ) : null}
-        {task.labels.length > 0 ? (
-          <div className="cf-row-wrap">
+        {!compact && task.labels.length > 0 ? (
+          <div className="cf-row-wrap cf-task-labels">
             {task.labels.map((label) => (
               <CfPill key={label} tone="muted">
                 #{label}
@@ -371,21 +490,9 @@ export default function TaskBoard({ run, participants, onOpenSession }: TaskBoar
               <CfPill tone={dispatchStateTone(latestDispatch.state)}>
                 {dispatchStateLabel(latestDispatch.state)}
               </CfPill>
-              {latestDispatch.workerSessionId ? (
-                <button
-                  type="button"
-                  className="cf-link-btn cf-mono"
-                  onClick={() => onOpenSession(latestDispatch.workerSessionId as string)}
-                >
-                  {latestDispatch.workerSessionId}
-                </button>
-              ) : null}
+              {latestDispatch.keepOpen ? <CfPill tone="info">保持打开</CfPill> : null}
             </span>
           ) : null}
-          <span className="cf-muted">
-            <span className="cf-mono">{task.id}</span> · v{task.version} ·{' '}
-            {formatRelativeTime(task.updatedAt || task.createdAt)}
-          </span>
         </div>
         <div className="cf-task-actions">
           <label className="cf-inline-field">
@@ -413,20 +520,64 @@ export default function TaskBoard({ run, participants, onOpenSession }: TaskBoar
             <Pencil size={12} aria-hidden="true" />
             编辑
           </button>
-          <button
-            type="button"
-            className="btn cf-btn-sm cf-btn-danger-outline"
-            onClick={() => {
-              setDeleteTarget(task)
-              setForceDelete(false)
-              setDeleteError(null)
-            }}
-            disabled={closed}
-            title="删除任务"
-          >
-            <Trash2 size={12} aria-hidden="true" />
-            删除
-          </button>
+          <details className="cf-task-more">
+            <summary className="btn cf-btn-sm" aria-label={`更多任务操作：${task.title}`}>
+              更多
+            </summary>
+            <div className="cf-task-more-body">
+              <span>
+                任务 ID <code>{task.id}</code> · v{task.version}
+              </span>
+              <span>
+                更新于{' '}
+                <time title={task.updatedAt || task.createdAt}>
+                  {formatRelativeTime(task.updatedAt || task.createdAt)}
+                </time>
+              </span>
+              {latestDispatch ? (
+                <span>
+                  派发 <code>{latestDispatch.id}</code> ·{' '}
+                  {dispatchStateLabel(latestDispatch.state)}
+                  {latestDispatch.workerSessionId ? (
+                    <button
+                      type="button"
+                      className="cf-link-btn cf-mono"
+                      onClick={() => onOpenSession(latestDispatch.workerSessionId as string)}
+                      title={`打开 Worker 会话 ${latestDispatch.workerSessionId}`}
+                    >
+                      {latestDispatch.workerSessionId}
+                    </button>
+                  ) : null}
+                </span>
+              ) : (
+                <span>尚无派发记录</span>
+              )}
+              {compact && task.labels.length > 0 ? (
+                <span className="cf-task-more-labels">
+                  {task.labels.map((label) => (
+                    <CfPill key={label} tone="muted">
+                      #{label}
+                    </CfPill>
+                  ))}
+                </span>
+              ) : null}
+              <button
+                type="button"
+                className="btn cf-btn-sm cf-btn-danger-outline"
+                onClick={() => {
+                  setDeleteTarget(task)
+                  setForceDelete(false)
+                  setDeleteError(null)
+                  setDeleteErrorDetail(null)
+                }}
+                disabled={closed}
+                title="删除任务"
+              >
+                <Trash2 size={12} aria-hidden="true" />
+                删除
+              </button>
+            </div>
+          </details>
         </div>
       </article>
     )
@@ -466,7 +617,7 @@ export default function TaskBoard({ run, participants, onOpenSession }: TaskBoar
               type="button"
               aria-pressed={view === 'board'}
               className={view === 'board' ? 'is-active' : ''}
-              onClick={() => setView('board')}
+              onClick={() => chooseView('board')}
             >
               <Columns3 size={13} aria-hidden="true" />
               看板
@@ -475,7 +626,7 @@ export default function TaskBoard({ run, participants, onOpenSession }: TaskBoar
               type="button"
               aria-pressed={view === 'list'}
               className={view === 'list' ? 'is-active' : ''}
-              onClick={() => setView('list')}
+              onClick={() => chooseView('list')}
             >
               <ListTodo size={13} aria-hidden="true" />
               列表
@@ -483,9 +634,13 @@ export default function TaskBoard({ run, participants, onOpenSession }: TaskBoar
           </div>
         </div>
         <div className="cf-row-wrap">
-          <span className="cf-muted cf-task-stats">
-            共 {stats.total} · 待办 {stats.open} · 已完成 {stats.done}
-            {stats.blocked > 0 ? ` · 阻塞 ${stats.blocked}` : ''} · {stats.donePercent}%
+          <span className="cf-muted cf-task-stats" aria-live="polite">
+            {hasFilters
+              ? `筛选 ${filteredTasks.length} / ${stats.total} · `
+              : `共 ${stats.total} · `}
+            未完成 {stats.open} · 已完成 {stats.done}
+            {stats.canceled > 0 ? ` · 已取消 ${stats.canceled}` : ''}
+            {stats.blocked > 0 ? ` · 阻塞 ${stats.blocked}` : ''} · 完成率 {stats.donePercent}%
           </span>
           <button
             type="button"
@@ -500,16 +655,58 @@ export default function TaskBoard({ run, participants, onOpenSession }: TaskBoar
         </div>
       </div>
 
-      <div className="cf-progress" aria-hidden="true">
+      <div
+        className="cf-progress"
+        role="progressbar"
+        aria-label="任务完成进度（不含已取消）"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={stats.donePercent}
+      >
         <span style={{ width: `${stats.donePercent}%` }} />
       </div>
 
       {error ? <CfError message={error} /> : null}
-      {closed ? (
-        <p className="cf-notice cf-notice--warn">Run 已关闭，任务板当前只读。</p>
-      ) : null}
 
-      {view === 'board' ? (
+      {noTasks ? (
+        <CfEmpty
+          icon={<ListTodo size={24} aria-hidden="true" />}
+          title="暂无任务"
+          description={
+            closed
+              ? '此 Run 已关闭，没有留下任务记录。'
+              : '当前 Run 还没有任务。创建第一项任务后，可按状态、负责人和关键词筛选。'
+          }
+          action={closed ? undefined : (
+            <button
+              type="button"
+              className="btn primary"
+              onClick={() => setDialog({ task: null })}
+            >
+              <Plus size={13} aria-hidden="true" />
+              新建任务
+            </button>
+          )}
+        />
+      ) : filteredEmpty ? (
+        <CfEmpty
+          icon={<Search size={24} aria-hidden="true" />}
+          title="没有匹配的任务"
+          description={`当前筛选匹配 0 条，共 ${store.tasks.length} 条任务。调整关键词或负责人，或一次清除全部筛选。`}
+          action={
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setSearch('')
+                setAssigneeFilter('')
+              }}
+            >
+              清除筛选
+            </button>
+          }
+        />
+      ) : view === 'board' ? (
         <div className="cf-board">
           {columns.map((column) => (
             <section key={column.state} className="cf-board-column" aria-label={column.label}>
@@ -524,26 +721,22 @@ export default function TaskBoard({ run, participants, onOpenSession }: TaskBoar
               </header>
               <div className="cf-board-column-body">
                 {column.tasks.length === 0 ? (
-                  <p className="cf-board-empty">暂无任务</p>
+                  <span className="cf-board-empty" aria-label="此列暂无任务" title="此列暂无任务">
+                    —
+                  </span>
                 ) : (
-                  column.tasks.map(renderTaskCard)
+                  column.tasks.map((task) => renderTaskCard(task))
                 )}
               </div>
             </section>
           ))}
         </div>
-      ) : listed.length === 0 ? (
-        <CfEmpty
-          icon={<ListTodo size={24} aria-hidden="true" />}
-          title="暂无符合条件的任务"
-          description="调整搜索或负责人筛选，或新建一个任务。"
-        />
       ) : (
         <div className="cf-task-list">
           {listed.map((task) => (
             <div key={task.id} className="cf-task-list-row">
               <CfPill tone={taskStateTone(task.state)}>{taskStateLabel(task.state)}</CfPill>
-              <div className="cf-task-list-body">{renderTaskCard(task)}</div>
+              <div className="cf-task-list-body">{renderTaskCard(task, true)}</div>
             </div>
           ))}
         </div>
@@ -567,9 +760,16 @@ export default function TaskBoard({ run, participants, onOpenSession }: TaskBoar
         <ConfirmDialog
           title="删除任务"
           tone="danger"
-          confirmLabel={deleteBusy ? '删除中…' : '确认删除'}
+          confirmLabel={
+            deleteBusy
+              ? '删除中…'
+              : deleteWithDispatches
+                ? '删除任务并取消派发'
+                : '确认删除'
+          }
           busy={deleteBusy}
           error={deleteError}
+          errorDetail={deleteErrorDetail}
           onClose={() => {
             if (!deleteBusy) setDeleteTarget(null)
           }}
@@ -579,20 +779,45 @@ export default function TaskBoard({ run, participants, onOpenSession }: TaskBoar
               <p>
                 将删除任务 <b>{deleteTarget.title}</b>（<code>{deleteTarget.id}</code>）。此操作不可恢复。
               </p>
-              {activeDispatchForTask(store.dispatches, deleteTarget.id) ? (
-                <p className="cf-notice cf-notice--warn">
-                  该任务存在活动派发；默认会拒绝删除。勾选下方“强制删除”将同时取消活动派发。
+              {deleteActiveDispatches.length > 0 ? (
+                <div className="cf-notice cf-notice--warn">
+                  <p>
+                    该任务有 <b>{deleteActiveDispatches.length}</b> 个活动派发；默认会拒绝删除。勾选下方选项后将同时取消这些派发：
+                  </p>
+                  <ul className="cf-delete-dispatch-list">
+                    {deleteActiveDispatches.map((dispatch) => (
+                      <li key={dispatch.id}>
+                        <code>{dispatch.id}</code>
+                        <CfPill tone={dispatchStateTone(dispatch.state)}>
+                          {dispatchStateLabel(dispatch.state)}
+                        </CfPill>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+              {deleteActiveDispatches.length > 0 ? (
+                <label className="cf-check">
+                  <input
+                    type="checkbox"
+                    checked={forceDelete}
+                    onChange={(event) => {
+                      setForceDelete(event.target.checked)
+                      if (event.target.checked) {
+                        setDeleteError(null)
+                        setDeleteErrorDetail(null)
+                      }
+                    }}
+                    disabled={deleteBusy}
+                  />
+                  同时取消关联派发并强制删除
+                </label>
+              ) : null}
+              {deleteWithDispatches ? (
+                <p className="cf-delete-force-note">
+                  确认后将删除任务并取消上述活动派发，操作不可恢复。
                 </p>
               ) : null}
-              <label className="cf-check">
-                <input
-                  type="checkbox"
-                  checked={forceDelete}
-                  onChange={(event) => setForceDelete(event.target.checked)}
-                  disabled={deleteBusy}
-                />
-                强制删除（force=true，取消关联活动派发）
-              </label>
             </div>
           }
         />

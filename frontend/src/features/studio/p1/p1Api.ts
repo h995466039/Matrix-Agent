@@ -926,6 +926,7 @@ export interface P1AutomationItem {
   sessionPermission?: P1SessionPermissionMode | null
   version: number
   nextRunAt: string | null
+  nextRunTimes?: string[]
   lastRunAt: string | null
   createdAt?: string
   updatedAt?: string
@@ -956,6 +957,9 @@ export interface P1AutomationRun {
   definitionVersion?: number
   trigger?: string
   state: string
+  preview?: boolean
+  retryAttempt?: number
+  retryOfRunId?: string | null
   scheduledAt?: string
   precheckResult?: { exitCode?: number | null; timedOut?: boolean; durationMs?: number } | null
   conversationId?: string | null
@@ -997,5 +1001,18 @@ export function listStudioAutomationRuns(
 ): Promise<{ items: P1AutomationRun[]; nextCursor?: string | null }> {
   return request<{ items: P1AutomationRun[]; nextCursor?: string | null }>(
     `/studio/automations/${encodeURIComponent(automationId)}/runs`,
+  )
+}
+
+export function cancelStudioAutomationRetry(
+  automationId: string,
+  runId: string,
+  idempotencyKey?: string,
+): Promise<{ run: P1AutomationRun }> {
+  return writeRequest<{ run: P1AutomationRun }>(
+    'POST',
+    `/studio/automations/${encodeURIComponent(automationId)}/runs/${encodeURIComponent(runId)}/cancel-retry`,
+    {},
+    idempotencyKey,
   )
 }

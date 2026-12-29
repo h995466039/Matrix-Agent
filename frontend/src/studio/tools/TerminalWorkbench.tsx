@@ -25,6 +25,7 @@ import {
   X,
 } from 'lucide-react'
 import { P2ApiError } from '../../features/studio/p2/p2Api'
+import { useStudio } from '../store'
 import {
   closeStudioTerminal,
   createStudioTerminal,
@@ -54,6 +55,7 @@ import {
   type PillTone,
   type ToolProject,
 } from './shared'
+import { studioCodeFont } from '../theme'
 import './terminal-workbench.css'
 
 const MAX_INPUT_BYTES = 8192
@@ -61,8 +63,6 @@ const MAX_PASTE_CHARS = 65_536
 const MIN_FONT_SIZE = 10
 const MAX_FONT_SIZE = 18
 const DEFAULT_FONT_SIZE = 12
-const TERMINAL_FONT_FAMILY =
-  "'IBM Plex Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace"
 
 const TERMINAL_THEMES: Record<'dark' | 'light', ITheme> = {
   dark: {
@@ -249,15 +249,18 @@ export default function TerminalWorkbench({ conversationId, projects }: Terminal
 function TerminalWorkbenchConnected({ conversationId }: { conversationId: string }) {
   const projection = useConversationProjection(conversationId)
   const projects = useToolProjects(projection)
-  return <TerminalWorkbenchView conversationId={conversationId} projects={projects} />
+  const visible = useStudio((state) => state.benchOpen && state.benchTab === 'terminal')
+  return <TerminalWorkbenchView conversationId={conversationId} projects={projects} visible={visible} />
 }
 
 function TerminalWorkbenchView({
   conversationId,
   projects,
+  visible = true,
 }: {
   conversationId: string
   projects: ToolProject[]
+  visible?: boolean
 }) {
   const [projectChoice, selectProject] = useState('')
   const selectedProject = useMemo(
@@ -308,7 +311,7 @@ function TerminalWorkbenchView({
     meta !== null && (meta.state === 'running' || meta.state === 'exiting' || meta.state === 'starting')
   const pollActive =
     meta !== null && (meta.state === 'running' || meta.state === 'exiting') && !lost
-  const viewportActive = meta !== null && meta.state === 'running' && !lost
+  const viewportActive = visible && meta !== null && meta.state === 'running' && !lost
   const canStart = !busyStart && !activeSession && !worktreesLoading
   const visibleWorktrees = useMemo(
     () => (worktreesProject === selectedProject ? worktrees : []),
@@ -749,7 +752,7 @@ function TerminalWorkbenchView({
       openRaf = 0
       if (disposed || term || !hasLayoutSize()) return
       const nextTerm = new XTerminal({
-        fontFamily: TERMINAL_FONT_FAMILY,
+        fontFamily: studioCodeFont(),
         fontSize: fontSizeRef.current,
         lineHeight: 1.45,
         letterSpacing: 0,
@@ -912,7 +915,7 @@ function TerminalWorkbenchView({
   useEffect(() => {
     const term = termRef.current
     const viewport = viewportRef.current
-    if (!terminalReady || !term || !viewport) return
+    if (!visible || !terminalReady || !term || !viewport) return
     term.options.fontSize = fontSize
     let timer: number | undefined
     const fitAndSync = () => {
@@ -944,7 +947,7 @@ function TerminalWorkbenchView({
       if (timer !== undefined) window.clearTimeout(timer)
       window.cancelAnimationFrame(raf)
     }
-  }, [terminalReady, viewportActive, performAction, fontSize])
+  }, [visible, terminalReady, viewportActive, performAction, fontSize])
 
   // Poll output with a cursor while the session is live.
   useEffect(() => {
@@ -1015,12 +1018,19 @@ function TerminalWorkbenchView({
   // the one-shot selection. It is only consumed once the committed selection
   // has been validated against the loaded worktree list below.
   useEffect(() => {
+    if (!visible) return
     const target = peekOpenTerminalTarget(conversationId)
     if (!target) return
+    if (activeSession || busyStart) {
+      if (metaRef.current?.projectId !== target.projectId || (metaRef.current?.worktreeId ?? '') !== target.worktreeId) {
+        setNotice('当前终端正在运行。停止后可切换到所选工作树。')
+      }
+      return
+    }
     if (!projects.some((project) => project.id === target.projectId)) return
     selectProject(target.projectId)
     setSelectedWorktree(target.worktreeId)
-  }, [conversationId, projects, selectProject])
+  }, [visible, conversationId, projects, activeSession, busyStart])
 
   // Load real local worktrees for the selected member project. Project changes
   // reset the selection to the main workspace unless a handoff selected one.
@@ -1075,6 +1085,7 @@ function TerminalWorkbenchView({
   // falls back to the main workspace and the handoff is still consumed so it
   // cannot linger or override a later manual selection.
   useEffect(() => {
+    if (!visible) return
     const target = peekOpenTerminalTarget(conversationId)
     if (!target) return
     if (selectedProject !== target.projectId) return
@@ -1085,6 +1096,7 @@ function TerminalWorkbenchView({
     if (selectedWorktree !== expectedWorktree) return
     consumeOpenTerminalTarget(conversationId, target.handoffId)
   }, [
+    visible,
     conversationId,
     selectedProject,
     selectedWorktree,

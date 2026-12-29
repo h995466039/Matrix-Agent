@@ -19,6 +19,7 @@ import {
   Clock,
   Folder,
   FolderPlus,
+  Funnel,
   Layers,
   LoaderCircle,
   MessageSquare,
@@ -35,14 +36,14 @@ import {
   X,
 } from 'lucide-react'
 import { useStudio, useStudioActions } from '../store'
-import { isDraftKey } from '../types'
+import { findTarget, formatShortTime, isDraftKey } from '../types'
 import {
   SESSION_STATUS_META,
   deriveSessionStatus,
   pendingApprovalCountsById,
   type SessionStatus,
 } from './sessionStatus'
-import { modLabel, resolveScope, tabTitle } from './utils'
+import { modLabel, preserveComposerFocus, resolveScope, tabTitle } from './utils'
 
 interface DesktopBridge {
   minimize?: () => void
@@ -180,6 +181,7 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
   const projections = useStudio((state) => state.projections)
   const conversations = useStudio((state) => state.conversations)
   const drafts = useStudio((state) => state.drafts)
+  const targets = useStudio((state) => state.targets)
   const projects = useStudio((state) => state.projects)
   const spaces = useStudio((state) => state.spaces)
   const activeProjectFilter = useStudio((state) => state.activeProjectFilter)
@@ -260,8 +262,15 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
     conversations,
     projects,
     spaces,
-    activeProjectFilter,
   })
+  const operationProjectLabel =
+    scope.projectIds
+      .map((id) => {
+        const project = projects.find((item) => item.id === id)
+        return project?.code || project?.name || id
+      })
+      .filter(Boolean)
+      .join(' + ') || '未选择'
 
   /**
    * Port of prototype `alignTabs()`: keep whole tabs visible, center the
@@ -275,13 +284,13 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
     const style = getComputedStyle(center)
     const gap = Number.parseFloat(style.gap) || 0
     const tabMin = Number.parseFloat(getComputedStyle(strip).getPropertyValue('--tab-min')) || 110
-    const tabWidth = tabMin + gap
-    const last = center.lastElementChild as HTMLElement | null
+    const tabWidth = tabMin + (parseFloat(getComputedStyle(strip).columnGap) || 0)
+    const newTab = center.querySelector<HTMLElement>('[data-action="new-tab"]')
     const space =
       center.clientWidth -
       (Number.parseFloat(style.paddingLeft) || 0) -
       (Number.parseFloat(style.paddingRight) || 0) -
-      (last?.offsetWidth ?? 0)
+      (newTab?.offsetWidth ?? 0) - gap
     const tabNodes = Array.from(strip.children).filter(
       (node): node is HTMLElement => node instanceof HTMLElement,
     )
@@ -317,6 +326,14 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
 
   useEffect(() => {
     if (!menu) return
+    const trigger = document.querySelector<HTMLElement>(
+      menu === 'projects' ? '#bar .title-project' : '#bar [data-action="tab-list"]',
+    )
+    const selected = document.querySelector<HTMLElement>('#bar [role="menuitem"][aria-current="true"]')
+    const first = document.querySelector<HTMLElement>('#bar [role="menuitem"]')
+    const initial = selected ?? first
+    initial?.focus({ preventScroll: true })
+    initial?.scrollIntoView({ block: 'nearest' })
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as HTMLElement | null
       if (target?.closest('[data-studio-menu]')) return
@@ -329,6 +346,7 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
       event.preventDefault()
       event.stopPropagation()
       setMenu(null)
+      trigger?.focus({ preventScroll: true })
     }
     document.addEventListener('pointerdown', onPointerDown, true)
     window.addEventListener('keydown', onKeyDown, true)
@@ -377,7 +395,7 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
   const toggleNavPane = () => {
     const next = !navOpen
     actions.toggleNav(next)
-    if (next && benchOpen && typeof window !== 'undefined' && window.matchMedia('(max-width: 1130px)').matches) {
+    if (next && benchOpen && typeof window !== 'undefined' && window.matchMedia('(max-width: 1023px)').matches) {
       actions.toggleBench(false)
     }
   }
@@ -518,6 +536,7 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
             type="button"
             className="icon"
             data-action="search"
+            onMouseDown={preserveComposerFocus}
             aria-label={`快速切换 · ${modLabel('K')}`}
             title={`快速切换 · ${modLabel('K')}`}
             onClick={openQuickSwitch}
@@ -538,7 +557,7 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
         >
           {tabs.map((key) => {
             const current = key === activeTab
-            const title = tabTitle(key, projections, conversations, drafts)
+            const title = tabTitle(key, projections, conversations, drafts, tabs)
             return (
               <div
                 key={key}
@@ -616,7 +635,17 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
             ) : (
               tabs.map((key) => {
                 const current = key === activeTab
-                const title = tabTitle(key, projections, conversations, drafts)
+                const title = tabTitle(key, projections, conversations, drafts, tabs)
+                const draft = drafts[key]
+                const target = findTarget(targets, draft?.targetKey)
+                const context = resolveScope({ activeTab: key, projections, drafts, conversations, projects, spaces })
+                const updatedAt = projections[key]?.conversation.updatedAt
+                  ?? conversations.find((item) => item.conversation.id === key)?.conversation.updatedAt
+                const subtitle = [
+                  context.projectNames.join('、') || context.spaceName,
+                  target?.name,
+                  formatShortTime(updatedAt),
+                ].filter(Boolean).join(' · ')
                 return (
                   <button
                     key={key}
@@ -624,14 +653,17 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
                     role="menuitem"
                     className="modal-row"
                     aria-current={current}
-                    title={title}
+                    title={[title, subtitle, isDraftKey(key) ? '草稿' : key].filter(Boolean).join(' · ')}
                     onClick={() => {
                       setMenu(null)
                       actions.setActiveTab(key)
                     }}
                   >
-                    <MessageSquare size={14} aria-hidden="true" />
-                    <span className="ellipsis flex">{title}</span>
+                    {isDraftKey(key) ? <PenLine size={14} aria-hidden="true" /> : <MessageSquare size={14} aria-hidden="true" />}
+                    <span className="stack flex">
+                      <b className="ellipsis">{title}</b>
+                      {subtitle ? <small className="ellipsis">{subtitle}</small> : null}
+                    </span>
                     {current ? <span className="dot" aria-hidden="true" /> : null}
                   </button>
                 )
@@ -660,21 +692,35 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
           className="title-project"
           aria-haspopup="menu"
           aria-expanded={menu === 'projects'}
-          title={`切换项目 · ${scope.title}`}
+          title={`操作项目：${operationProjectLabel}；会话筛选：${activeProjectFilter || '全部'}`}
+          data-operation-project={operationProjectLabel}
+          data-conversation-filter={activeProjectFilter || '全部'}
           onClick={() => setMenu(menu === 'projects' ? null : 'projects')}
         >
-          <Folder size={15} aria-hidden="true" />
-          <span className="ellipsis">{scope.title}</span>
+          {activeProjectFilter ? <Funnel size={15} aria-hidden="true" /> : <Folder size={15} aria-hidden="true" />}
+          <span className="title-project-fields">
+            <span className="title-project-field">
+              <small>操作</small>
+              <b className="ellipsis">{operationProjectLabel}</b>
+            </span>
+            <span className="title-project-field">
+              <small>筛选</small>
+              <b className="ellipsis">{activeProjectFilter || '全部'}</b>
+            </span>
+          </span>
           <ChevronDown size={11} aria-hidden="true" />
         </button>
         {menu === 'projects' ? (
           <div
             className="studio-menu studio-menu--projects"
             role="menu"
-            aria-label="切换项目"
+            aria-label="会话筛选（不改变操作项目）"
             data-studio-menu
             onKeyDown={onMenuKeyDown}
           >
+            <small className="studio-menu__scope">
+              仅筛选会话；当前操作项目：{operationProjectLabel}
+            </small>
             <button
               type="button"
               role="menuitem"
@@ -735,8 +781,8 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
           type="button"
           className="icon title-theme-toggle"
           data-action="theme"
-          aria-label={light ? '切换至深色主题' : '切换至白色主题'}
-          title={light ? '切换至深色主题' : '切换至白色主题'}
+          aria-label={light ? '切换至深色主题' : '切换至浅色主题'}
+          title={light ? '切换至深色主题' : '切换至浅色主题'}
           onClick={actions.toggleTheme}
         >
           {light ? <Moon aria-hidden="true" /> : <Sun aria-hidden="true" />}

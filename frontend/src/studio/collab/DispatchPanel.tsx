@@ -1,5 +1,14 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react'
+import {
+  ArrowDown,
   Bot,
   CheckCircle2,
   CircleStop,
@@ -61,6 +70,97 @@ function actionLabel(action: CollabDispatchAction): string {
   }
 }
 
+function actionButtonLabel(action: CollabDispatchAction): string {
+  switch (action) {
+    case 'abandon':
+      return '放弃并隔离旧输出'
+    case 'release':
+      return '释放 Worker'
+    case 'retry':
+      return '重试派发'
+    default:
+      return actionLabel(action)
+  }
+}
+
+function dispatchRetryable(state: string): boolean {
+  return state === 'failed' || state === 'abandoned' || state === 'canceled'
+}
+
+function compactId(id: string): string {
+  return id.length > 24 ? `${id.slice(0, 11)}…${id.slice(-8)}` : id
+}
+
+type DispatchSurface = 'worker' | 'dispatch'
+
+interface DispatchActionFailure {
+  action: CollabDispatchAction
+  surface: DispatchSurface
+  message: string
+}
+
+function dispatchFailureNextStep(action: CollabDispatchAction): string {
+  switch (action) {
+    case 'stop':
+      return '可重试停止。'
+    case 'abandon':
+      return '可重试放弃。'
+    case 'release':
+      return '可重试释放。'
+    case 'keep_open':
+      return '可重试设置保持打开。'
+    case 'retry':
+      return '可重试创建派发。'
+    default:
+      return '操作未生效，可重试。'
+  }
+}
+
+function dispatchFailureState(action: CollabDispatchAction): string {
+  switch (action) {
+    case 'stop':
+      return '派发仍保持活动状态'
+    case 'abandon':
+      return '派发状态未改变'
+    case 'release':
+      return 'Worker 会话尚未释放'
+    case 'keep_open':
+      return '保持打开设置未生效'
+    case 'retry':
+      return '未创建新的派发'
+    default:
+      return '操作未生效'
+  }
+}
+
+function revealDispatchFeedback(dispatchId: string, surface: DispatchSurface): void {
+  const feedback = document.getElementById(`cf-dispatch-feedback-${surface}-${dispatchId}`)
+  const scroller = feedback?.closest<HTMLElement>('.cf-dispatch-panel')
+  if (!feedback || !scroller) return
+  const zone = feedback.closest<HTMLElement>('.cf-dispatch-action-zone') ?? feedback
+  const zoneRect = zone.getBoundingClientRect()
+  const scrollerRect = scroller.getBoundingClientRect()
+  const pad = 10
+  if (zoneRect.height >= scrollerRect.height - pad * 2) {
+    scroller.scrollTop += zoneRect.top - (scrollerRect.top + pad)
+  } else if (zoneRect.top < scrollerRect.top + pad) {
+    scroller.scrollTop -= scrollerRect.top + pad - zoneRect.top
+  } else if (zoneRect.bottom > scrollerRect.bottom - pad) {
+    scroller.scrollTop += zoneRect.bottom - (scrollerRect.bottom - pad)
+  }
+  feedback
+    .querySelector<HTMLButtonElement>('[data-dispatch-retry]')
+    ?.focus({ preventScroll: true })
+}
+
+interface WorkerReadItem {
+  seq: number
+  kind: string
+  role: string
+  summary: string
+  createdAt: string
+}
+
 function WorkerReadDialog({
   sessionId,
   title,
@@ -70,38 +170,61 @@ function WorkerReadDialog({
   title: string
   onClose: () => void
 }) {
-  const [items, setItems] = useState<
-    Array<{ seq: number; kind: string; role: string; summary: string; createdAt: string }>
-  >([])
+  const [items, setItems] = useState<WorkerReadItem[]>([])
   const [nextAfter, setNextAfter] = useState(0)
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
-  const [exhausted, setExhausted] = useState(false)
-  const [hasMore, setHasMore] = useState(true)
+  const [hasMore, setHasMore] = useState(false)
+  const [loadedOnce, setLoadedOnce] = useState(false)
+  const [lastAttemptAppend, setLastAttemptAppend] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [errorDetail, setErrorDetail] = useState<string | null>(null)
+  const [newItemStartSeq, setNewItemStartSeq] = useState<number | null>(null)
+  const [newItemCount, setNewItemCount] = useState(0)
+  const itemsRef = useRef<WorkerReadItem[]>([])
+  const listRef = useRef<HTMLDivElement | null>(null)
+  const pendingScrollTopRef = useRef<number | null>(null)
 
   const load = useCallback(
     async (after?: number) => {
       const append = after != null && after > 0
+      setLastAttemptAppend(append)
       if (append) setLoadingMore(true)
       else setLoading(true)
       setError(null)
+      setErrorDetail(null)
       try {
         const result = await collabStore.readWorker(sessionId, {
           ...(after != null ? { after } : {}),
           limit: 80,
         })
-        setItems((current) => {
-          if (!append) return result.items
-          const seen = new Set(current.map((item) => item.seq))
-          return [...current, ...result.items.filter((item) => item.seq === 0 || !seen.has(item.seq))]
-        })
+        const current = append ? itemsRef.current : []
+        const seen = new Set(current.map((item) => item.seq))
+        const fresh = append
+          ? result.items.filter((item) => item.seq === 0 || !seen.has(item.seq))
+          : result.items
+        const nextItems = append ? [...current, ...fresh] : result.items
+        if (append) {
+          pendingScrollTopRef.current = listRef.current?.scrollTop ?? 0
+          setNewItemStartSeq(fresh.length > 0 ? fresh[0]!.seq : null)
+          setNewItemCount(fresh.length)
+        } else {
+          pendingScrollTopRef.current = 0
+          setNewItemStartSeq(null)
+          setNewItemCount(0)
+        }
+        itemsRef.current = nextItems
+        setItems(nextItems)
         setNextAfter(result.nextAfter)
         setHasMore(result.hasMore && result.items.length > 0)
-        if (append && result.items.length === 0) setExhausted(true)
-        else if (!append) setExhausted(false)
+        setLoadedOnce(true)
       } catch (caught) {
-        setError(studioErrorText(caught))
+        setError(
+          append
+            ? '加载更多失败，已读取内容仍保留。请重试。'
+            : '读取输出失败，可重试。',
+        )
+        setErrorDetail(studioErrorText(caught))
       } finally {
         setLoading(false)
         setLoadingMore(false)
@@ -114,55 +237,144 @@ function WorkerReadDialog({
     void load()
   }, [load])
 
+  useLayoutEffect(() => {
+    const pending = pendingScrollTopRef.current
+    if (pending == null) return
+    pendingScrollTopRef.current = null
+    if (listRef.current) listRef.current.scrollTop = pending
+  }, [items])
+
+  const jumpToNewItem = () => {
+    if (newItemStartSeq == null) return
+    const list = listRef.current
+    const target = list?.querySelector<HTMLElement>(`[data-seq="${newItemStartSeq}"]`)
+    if (!list || !target) return
+    const reduceMotion =
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ||
+      document.documentElement.hasAttribute('data-reduce-motion')
+    const top =
+      list.scrollTop +
+      target.getBoundingClientRect().top -
+      list.getBoundingClientRect().top -
+      8
+    list.scrollTo({
+      top: Math.max(0, top),
+      behavior: reduceMotion ? 'auto' : 'smooth',
+    })
+    target.focus({ preventScroll: true })
+  }
+
+  const retryAppend = Boolean(error && loadedOnce && lastAttemptAppend)
+  const primaryLabel = error
+    ? retryAppend
+      ? '重试加载更多'
+      : '重试读取'
+    : hasMore && items.length > 0
+      ? '加载更多'
+      : '关闭'
+  const primaryAction = error
+    ? () => void load(retryAppend ? nextAfter : undefined)
+    : hasMore && items.length > 0
+      ? () => void load(nextAfter)
+      : onClose
+  const primaryBusy = loading || loadingMore
+
   return (
     <ModalDialog
       title="读取 Worker 输出"
-      subtitle={`${title} · ${sessionId} · 有界读取（截断并脱敏的摘要）`}
+      subtitle={`${title} · 有界读取（截断并脱敏的摘要）`}
       size="wide"
       onClose={onClose}
       footer={
         <>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => void load()}
-            disabled={loading || loadingMore}
-          >
-            <RefreshCw size={14} aria-hidden="true" />
-            刷新
-          </button>
-          {!exhausted && hasMore ? (
+          {loadedOnce ? (
             <button
               type="button"
               className="btn"
-              onClick={() => void load(nextAfter)}
+              onClick={() => void load()}
               disabled={loading || loadingMore}
             >
-              {loadingMore ? (
-                <Loader2 size={14} className="page-spin" aria-hidden="true" />
-              ) : null}
-              加载更多（after {nextAfter}）
+              <RefreshCw size={14} aria-hidden="true" />
+              刷新
             </button>
           ) : null}
-          <button type="button" className="btn primary" onClick={onClose}>
-            关闭
+          {primaryLabel !== '关闭' ? (
+            <button
+              type="button"
+              className="btn"
+              onClick={onClose}
+              disabled={loading || loadingMore}
+            >
+              关闭
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="btn primary"
+            onClick={primaryAction}
+            disabled={primaryBusy && !error}
+          >
+            {primaryBusy ? (
+              <Loader2 size={14} className="page-spin" aria-hidden="true" />
+            ) : error ? (
+              <RotateCcw size={14} aria-hidden="true" />
+            ) : null}
+            {primaryLabel}
           </button>
         </>
       }
     >
       <div className="stack">
         <p className="cf-muted">
-          仅展示服务端返回的有界输出/转写摘要；未结构化终端输出不会在这里被伪造为聊天消息。
+          仅展示截断并脱敏的输出摘要；完整终端内容不会在这里被改写为聊天消息。
         </p>
-        {loading ? <CfLoading label="读取 Worker 输出摘要…" /> : null}
-        <CfError message={error} />
-        {!loading && items.length === 0 && !error ? (
+        <details className="cf-tech-details cf-worker-read-tech">
+          <summary>读取范围与会话</summary>
+          <div className="cf-tech-grid">
+            <span>
+              Worker 会话 <code>{sessionId}</code>
+            </span>
+            <span>每次最多读取 80 条；分页时保留当前阅读位置。</span>
+          </div>
+        </details>
+        {loadedOnce ? (
+          <div className="cf-worker-read-status" aria-live="polite">
+            <span>已加载 {items.length} 条</span>
+            {newItemStartSeq != null && newItemCount > 0 ? (
+              <>
+                <span className="cf-worker-read-new">
+                  本次新增 {newItemCount} 条 · 首条 #{newItemStartSeq}
+                </span>
+                <button type="button" className="btn cf-btn-sm" onClick={jumpToNewItem}>
+                  <ArrowDown size={12} aria-hidden="true" />
+                  跳到新增首条 #{newItemStartSeq}
+                </button>
+              </>
+            ) : null}
+            {items.length > 0 && !hasMore ? (
+              <span className="cf-muted">已到末尾</span>
+            ) : null}
+          </div>
+        ) : null}
+        {loading && items.length === 0 ? <CfLoading label="读取 Worker 输出摘要…" /> : null}
+        <CfError summary={error} message={errorDetail} />
+        {loadedOnce && !loading && items.length === 0 && !error ? (
           <CfEmpty title="暂无输出摘要" description="该 Worker 尚未产生可读事件/输出，或已被释放归档。" />
         ) : null}
         {items.length > 0 ? (
-          <div className="cf-worker-read-list">
+          <div
+            className="cf-worker-read-list"
+            ref={listRef}
+            tabIndex={0}
+            aria-label="Worker 输出摘要"
+          >
             {items.map((item, index) => (
-              <article key={`${item.seq}:${index}`} className="cf-worker-read-item">
+              <article
+                key={`${item.seq}:${index}`}
+                className="cf-worker-read-item"
+                data-seq={item.seq}
+                tabIndex={-1}
+              >
                 <header className="cf-row-wrap">
                   <span className="cf-mono cf-muted">#{item.seq}</span>
                   <CfPill tone="muted">{item.kind}</CfPill>
@@ -214,6 +426,7 @@ function DispatchDialog({ run, participants, tasks, onClose, onCreated }: Dispat
   >([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [errorDetail, setErrorDetail] = useState<string | null>(null)
 
   useEffect(() => {
     if (!agentState.runtimesLoaded) {
@@ -294,14 +507,17 @@ function DispatchDialog({ run, participants, tasks, onClose, onCreated }: Dispat
     if (busy) return
     if (mode === 'session' && !recipientSessionId) {
       setError('请选择要接收派发的参与者会话。')
+      setErrorDetail(null)
       return
     }
     if (mode === 'spawn' && !agentId) {
       setError('请选择用于启动 Worker 的 Agent 运行时。')
+      setErrorDetail(null)
       return
     }
     if (mode === 'spawn' && !agentInstalled) {
       setError('所选 Agent 运行时未安装或已停用，无法启动 Worker。')
+      setErrorDetail(null)
       return
     }
     const input: CreateCollabDispatchInput = {
@@ -330,6 +546,7 @@ function DispatchDialog({ run, participants, tasks, onClose, onCreated }: Dispat
     }
     setBusy(true)
     setError(null)
+    setErrorDetail(null)
     try {
       const result = await collabStore.createDispatch(run.id, input)
       actions.showToast(
@@ -342,7 +559,8 @@ function DispatchDialog({ run, participants, tasks, onClose, onCreated }: Dispat
       onCreated(result.sessionId)
       onClose()
     } catch (caught) {
-      setError(studioErrorText(caught))
+      setError('派发创建失败，表单设置仍保留。请重试。')
+      setErrorDetail(studioErrorText(caught))
     } finally {
       setBusy(false)
     }
@@ -410,10 +628,10 @@ function DispatchDialog({ run, participants, tasks, onClose, onCreated }: Dispat
               title={
                 activeParticipants.length === 0
                   ? 'Run 内没有可接收派发的活跃参与者'
-                  : '向 Run 内已有参与者会话发送派发 prompt'
+                  : '向 Run 内已有参与者会话发送派发指令'
               }
             >
-              已有会话（session）
+              已有会话
             </button>
             <button
               type="button"
@@ -422,13 +640,13 @@ function DispatchDialog({ run, participants, tasks, onClose, onCreated }: Dispat
               onClick={() => setMode('spawn')}
               disabled={busy}
             >
-              启动新 Worker（spawn）
+              启动新 Worker
             </button>
           </div>
         </fieldset>
 
         {mode === 'session' ? (
-          <CfField label="接收会话（recipientSessionId）">
+          <CfField label="接收者">
             <select
               className="cf-select"
               value={recipientSessionId}
@@ -446,7 +664,7 @@ function DispatchDialog({ run, participants, tasks, onClose, onCreated }: Dispat
           </CfField>
         ) : (
           <div className="cf-form-grid">
-            <CfField label="Agent 运行时">
+            <CfField label="Agent">
               <select
                 className="cf-select"
                 value={agentId}
@@ -462,7 +680,7 @@ function DispatchDialog({ run, participants, tasks, onClose, onCreated }: Dispat
                 ))}
               </select>
             </CfField>
-            <CfField label="Worker 运行形态">
+            <CfField label="运行方式">
               <select
                 className="cf-select"
                 value={chatMode}
@@ -472,10 +690,10 @@ function DispatchDialog({ run, participants, tasks, onClose, onCreated }: Dispat
                 disabled={busy}
               >
                 <option value="chat">Chat</option>
-                <option value="terminal">终端（xterm PTY）</option>
+                <option value="terminal">终端</option>
               </select>
             </CfField>
-            <CfField label="Profile（可选）">
+            <CfField label="运行配置（可选）">
               <select
                 className="cf-select"
                 value={profileId}
@@ -506,7 +724,7 @@ function DispatchDialog({ run, participants, tasks, onClose, onCreated }: Dispat
                 ))}
               </datalist>
             </CfField>
-            <CfField label="推理强度（effort）">
+            <CfField label="推理强度">
               <select
                 className="cf-select"
                 value={effort}
@@ -551,9 +769,9 @@ function DispatchDialog({ run, participants, tasks, onClose, onCreated }: Dispat
                 }
                 disabled={busy}
               >
-                <option value="dedicated">dedicated · 每个 Worker 独立工作树</option>
-                <option value="new">new · 新建工作树</option>
-                <option value="reuse">reuse · 复用现有工作树（可能冲突）</option>
+                <option value="dedicated">独立工作树（每个 Worker 一份）</option>
+                <option value="new">新建工作树</option>
+                <option value="reuse">复用现有工作树（可能冲突）</option>
               </select>
             </CfField>
             <CfField label="Worker 标题（可选，默认取任务标题）">
@@ -575,8 +793,8 @@ function DispatchDialog({ run, participants, tasks, onClose, onCreated }: Dispat
         ) : null}
 
         <CfField
-          label="额外 Prompt（可选）"
-          hint="后端会把任务标题/描述、Run 目标、派发 ID 与协作 CLI 说明组合成 Worker 初始 prompt。"
+          label="补充指令（可选）"
+          hint="任务标题、描述、Run 目标与协作说明会自动组合为 Worker 的初始指令。"
         >
           <textarea
             className="cf-textarea"
@@ -594,9 +812,38 @@ function DispatchDialog({ run, participants, tasks, onClose, onCreated }: Dispat
             onChange={(event) => setAutoSettle(event.target.checked)}
             disabled={busy}
           />
-          Worker 空闲且有输出后自动结算（autoSettle）
+          完成后自动结算
         </label>
-        <CfError message={error} />
+        <details className="cf-tech-details cf-dispatch-advanced">
+          <summary>高级参数与命名说明</summary>
+          <dl className="cf-tech-list">
+            <div>
+              <dt>已有会话</dt>
+              <dd>
+                接口模式 <code>session</code>，接收者字段 <code>recipientSessionId</code>
+              </dd>
+            </div>
+            <div>
+              <dt>启动新 Worker</dt>
+              <dd>
+                接口模式 <code>spawn</code>，工作树模式 <code>dedicated / new / reuse</code>
+              </dd>
+            </div>
+            <div>
+              <dt>完成后自动结算</dt>
+              <dd>
+                参数 <code>autoSettle</code>：Worker 空闲且有输出后自动结束本次派发
+              </dd>
+            </div>
+            <div>
+              <dt>保持打开</dt>
+              <dd>
+                参数 <code>keepOpen / keep_open</code>：完成后保留 Worker 以继续接收消息
+              </dd>
+            </div>
+          </dl>
+        </details>
+        <CfError summary={error} message={errorDetail} />
       </form>
     </ModalDialog>
   )
@@ -614,7 +861,7 @@ export default function DispatchPanel({ run, participants, onOpenSession }: Disp
   const [dialogOpen, setDialogOpen] = useState(false)
   const [readTarget, setReadTarget] = useState<CollabWorker | null>(null)
   const [busyKey, setBusyKey] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [actionFailures, setActionFailures] = useState<Record<string, DispatchActionFailure>>({})
 
   const taskMap = useMemo(() => new Map(store.tasks.map((task) => [task.id, task])), [store.tasks])
   const dispatches = useMemo(
@@ -635,11 +882,20 @@ export default function DispatchPanel({ run, participants, onOpenSession }: Disp
     [store.workers],
   )
 
-  const actOnDispatch = async (dispatch: CollabDispatch, action: CollabDispatchAction) => {
+  const actOnDispatch = async (
+    dispatch: CollabDispatch,
+    action: CollabDispatchAction,
+    surface: DispatchSurface,
+  ) => {
     const key = `${dispatch.id}:${action}`
     if (busyKey) return
     setBusyKey(key)
-    setError(null)
+    setActionFailures((current) => {
+      if (!current[dispatch.id]) return current
+      const next = { ...current }
+      delete next[dispatch.id]
+      return next
+    })
     try {
       await collabStore.dispatchAction(dispatch.id, action, dispatch.fenceEpoch)
       actions.showToast(
@@ -649,16 +905,60 @@ export default function DispatchPanel({ run, participants, onOpenSession }: Disp
       )
     } catch (caught) {
       const message = studioErrorText(caught)
-      setError(message)
-      actions.showToast(`派发${actionLabel(action)}失败`, message, 'error')
+      const failure: DispatchActionFailure = { action, surface, message }
+      setActionFailures((current) => ({ ...current, [dispatch.id]: failure }))
+      actions.showToast(
+        `${actionLabel(action)}失败`,
+        `${dispatchFailureState(action)}，${dispatchFailureNextStep(action)} 详情见该派发卡片。`,
+        'error',
+      )
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => revealDispatchFeedback(dispatch.id, surface))
+      })
     } finally {
       setBusyKey(null)
     }
   }
 
+  const renderDispatchFailure = (dispatch: CollabDispatch, surface: DispatchSurface) => {
+    const failure = actionFailures[dispatch.id]
+    if (!failure || failure.surface !== surface) return null
+    const label = actionLabel(failure.action)
+    return (
+      <div
+        id={`cf-dispatch-feedback-${surface}-${dispatch.id}`}
+        className="cf-dispatch-feedback"
+        role="alert"
+        data-dispatch-feedback={dispatch.id}
+        data-dispatch-surface={surface}
+      >
+        <div className="cf-dispatch-feedback-copy">
+          <strong>
+            {label}失败，{dispatchFailureState(failure.action)}
+          </strong>
+          <span>{dispatchFailureNextStep(failure.action)}</span>
+        </div>
+        <button
+          type="button"
+          className="btn cf-btn-sm"
+          data-dispatch-retry
+          onClick={() => void actOnDispatch(dispatch, failure.action, surface)}
+          disabled={Boolean(busyKey)}
+        >
+          {failure.action === 'retry' ? '再次尝试派发' : `重试${label}`}
+        </button>
+        <details>
+          <summary>错误详情</summary>
+          <code>{failure.message}</code>
+        </details>
+      </div>
+    )
+  }
+
   const renderWorkerCard = (worker: CollabWorker) => {
     const latest = workerLatestDispatch(worker, store.dispatches)
     const active = latest ? dispatchIsActive(latest.state) : false
+    const retryable = latest ? dispatchRetryable(latest.state) : false
     const task = latest ? taskMap.get(latest.taskId ?? '') ?? null : null
     const workerName = workerDisplayName(worker)
     const sessionBusy = busyKey?.startsWith(`${latest?.id ?? ''}:`) ?? false
@@ -673,31 +973,18 @@ export default function DispatchPanel({ run, participants, onOpenSession }: Disp
               <b>{workerName}</b>
               <CfPill tone={sessionStateTone(worker.state)}>{sessionStateLabel(worker.state)}</CfPill>
               <CfPill tone="muted">{participantRoleLabel(worker.role)}</CfPill>
-              {worker.agentId ? (
-                <small className="cf-mono cf-muted">
-                  {worker.agentName || worker.agentId} · {worker.agentId}
-                </small>
-              ) : null}
             </div>
-            <small className="cf-muted cf-mono">
-              {worker.sessionId}
+            <small className="cf-muted">
+              {worker.agentName || worker.agentId || 'Agent'}
               {worker.model ? ` · ${worker.model}` : ''}
               {worker.mode ? ` · ${worker.mode === 'terminal' ? '终端' : 'Chat'}` : ''}
             </small>
           </div>
         </header>
         <div className="cf-worker-meta">
-          {worker.worktreePath ? (
-            <span className="cf-meta-item cf-mono" title={worker.worktreePath}>
-              <Layers size={12} aria-hidden="true" />
-              {worker.worktreePath}
-            </span>
-          ) : (
-            <span className="cf-muted">无工作树信息</span>
-          )}
           {task ? (
             <span className="cf-meta-item">
-              任务：<b>{task.title}</b> <small className="cf-mono cf-muted">{task.id}</small>
+              任务：<b>{task.title}</b>
             </span>
           ) : (
             <span className="cf-muted">未关联任务</span>
@@ -708,18 +995,75 @@ export default function DispatchPanel({ run, participants, onOpenSession }: Disp
               <CfPill tone={dispatchStateTone(latest.state)}>
                 {dispatchStateLabel(latest.state)}
               </CfPill>
-              <small className="cf-mono cf-muted">
-                {latest.id} · fence #{latest.fenceEpoch}
-              </small>
               {latest.keepOpen ? <CfPill tone="info">保持打开</CfPill> : null}
             </span>
           ) : null}
-          {worker.pid ? <span className="cf-meta-item">PID {worker.pid}</span> : null}
           <span className="cf-meta-item">
             最后活动{' '}
             {formatRelativeTime(worker.lastActivityAt ?? worker.updatedAt)}
           </span>
         </div>
+        {retryable && latest ? (
+          <p className="cf-worker-retry-hint">
+            <RotateCcw size={12} aria-hidden="true" />
+            <span>
+              上次派发 <code>{latest.id}</code> {dispatchStateLabel(latest.state)}，可直接重试
+              {task ? `任务「${task.title}」` : '本次派发'}。
+            </span>
+          </p>
+        ) : null}
+        <details className="cf-tech-details cf-worker-details">
+          <summary>
+            <Layers size={12} aria-hidden="true" />
+            技术详情
+          </summary>
+          <dl className="cf-tech-list">
+            <div>
+              <dt>Worker 会话</dt>
+              <dd>
+                <button
+                  type="button"
+                  className="cf-link-btn cf-mono"
+                  onClick={() => onOpenSession(worker.sessionId)}
+                >
+                  {worker.sessionId}
+                </button>
+              </dd>
+            </div>
+            <div>
+              <dt>Agent</dt>
+              <dd>
+                {worker.agentName || worker.agentId || '—'}
+                {worker.agentId ? (
+                  <>
+                    {' '}
+                    · <code>{worker.agentId}</code>
+                  </>
+                ) : null}
+              </dd>
+            </div>
+            <div>
+              <dt>工作树</dt>
+              <dd>{worker.worktreePath ? <code>{worker.worktreePath}</code> : '无'}</dd>
+            </div>
+            {worker.pid ? (
+              <div>
+                <dt>PID</dt>
+                <dd>
+                  <code>{worker.pid}</code>
+                </dd>
+              </div>
+            ) : null}
+            {latest ? (
+              <div>
+                <dt>当前派发</dt>
+                <dd>
+                  <code>{latest.id}</code> · 代次 #{latest.fenceEpoch}
+                </dd>
+              </div>
+            ) : null}
+          </dl>
+        </details>
         <div className="cf-worker-output">
           <small className="cf-muted">最近输出摘要：</small>
           <p>
@@ -730,51 +1074,66 @@ export default function DispatchPanel({ run, participants, onOpenSession }: Disp
               : '暂无摘要，点击“读取输出”查看有界事件/转写摘要。'}
           </p>
         </div>
-        <div className="cf-row-wrap cf-worker-actions">
-          <button
-            type="button"
-            className="btn cf-btn-sm primary"
-            onClick={() => onOpenSession(worker.sessionId)}
-          >
-            <Eye size={12} aria-hidden="true" />
-            打开会话
-          </button>
-          <button
-            type="button"
-            className="btn cf-btn-sm"
-            onClick={() => setReadTarget(worker)}
-          >
-            读取输出
-          </button>
-          <button
-            type="button"
-            className="btn cf-btn-sm"
-            onClick={() => latest && void actOnDispatch(latest, 'stop')}
-            disabled={!latest || !active || sessionBusy}
-            title={active ? '停止 Worker（终止进程树并取消派发）' : '当前没有活动派发'}
-          >
-            <CircleStop size={12} aria-hidden="true" />
-            停止
-          </button>
-          <button
-            type="button"
-            className="btn cf-btn-sm"
-            onClick={() => latest && void actOnDispatch(latest, 'release')}
-            disabled={!latest || active || sessionBusy}
-            title={!active ? '归档输出并关闭 Worker 会话' : '需先停止/结算后才能释放'}
-          >
-            <CheckCircle2 size={12} aria-hidden="true" />
-            释放
-          </button>
-          <button
-            type="button"
-            className="btn cf-btn-sm"
-            onClick={() => latest && void actOnDispatch(latest, 'keep_open')}
-            disabled={!latest || latest.keepOpen || sessionBusy}
-            title="允许 Worker 完成后继续接收消息"
-          >
-            保持打开
-          </button>
+        <div className="cf-dispatch-action-zone">
+          {latest ? renderDispatchFailure(latest, 'worker') : null}
+          <div className="cf-row-wrap cf-worker-actions">
+            <button
+              type="button"
+              className={`btn cf-btn-sm${retryable ? '' : ' primary'}`}
+              onClick={() => onOpenSession(worker.sessionId)}
+            >
+              <Eye size={12} aria-hidden="true" />
+              打开会话
+            </button>
+            <button
+              type="button"
+              className="btn cf-btn-sm"
+              onClick={() => setReadTarget(worker)}
+            >
+              读取输出
+            </button>
+            {retryable && latest ? (
+              <button
+                type="button"
+                className="btn cf-btn-sm primary"
+                onClick={() => void actOnDispatch(latest, 'retry', 'worker')}
+                disabled={sessionBusy}
+                title={`重试派发 ${latest.id}${task ? ` · ${task.title}` : ''}`}
+              >
+                <RotateCcw size={12} aria-hidden="true" />
+                重试派发
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="btn cf-btn-sm"
+              onClick={() => latest && void actOnDispatch(latest, 'stop', 'worker')}
+              disabled={!latest || !active || sessionBusy}
+              title={active ? '停止 Worker（终止进程树并取消派发）' : '当前没有活动派发'}
+            >
+              <CircleStop size={12} aria-hidden="true" />
+              停止
+            </button>
+            <button
+              type="button"
+              className="btn cf-btn-sm"
+              onClick={() => latest && void actOnDispatch(latest, 'release', 'worker')}
+              disabled={!latest || active || sessionBusy}
+              title={!active ? '归档输出并释放 Worker 会话' : '需先停止/结算后才能释放'}
+            >
+              <CheckCircle2 size={12} aria-hidden="true" />
+              {actionButtonLabel('release')}
+            </button>
+            <button
+              type="button"
+              className="btn cf-btn-sm"
+              onClick={() => latest && void actOnDispatch(latest, 'keep_open', 'worker')}
+              disabled={!latest || latest.keepOpen || sessionBusy}
+              title="完成后继续保留 Worker，不自动释放"
+            >
+              保持打开
+            </button>
+          </div>
         </div>
       </article>
     )
@@ -782,7 +1141,11 @@ export default function DispatchPanel({ run, participants, onOpenSession }: Disp
 
   const renderDispatchRow = (dispatch: CollabDispatch) => {
     const task = taskMap.get(dispatch.taskId ?? '') ?? null
+    const worker = dispatch.workerSessionId
+      ? store.workers.find((item) => item.sessionId === dispatch.workerSessionId) ?? null
+      : null
     const active = dispatchIsActive(dispatch.state)
+    const retryable = dispatchRetryable(dispatch.state)
     const rowBusy = busyKey?.startsWith(`${dispatch.id}:`) ?? false
     return (
       <article key={dispatch.id} className="cf-dispatch-card">
@@ -791,12 +1154,13 @@ export default function DispatchPanel({ run, participants, onOpenSession }: Disp
           <CfPill tone={dispatchStateTone(dispatch.state)}>
             {dispatchStateLabel(dispatch.state)}
           </CfPill>
-          <CfPill tone="muted">{dispatch.mode === 'spawn' ? 'spawn · 新 Worker' : 'session · 已有会话'}</CfPill>
-          <CfPill tone="muted">fence #{dispatch.fenceEpoch}</CfPill>
-          {dispatch.keepOpen ? <CfPill tone="info">keep_open</CfPill> : null}
+          <CfPill tone="muted">
+            {dispatch.mode === 'spawn' ? '新 Worker' : '已有会话'}
+          </CfPill>
+          {dispatch.keepOpen ? <CfPill tone="info">保持打开</CfPill> : null}
           {task ? (
             <small className="cf-muted">
-              任务：{task.title} <span className="cf-mono">{task.id}</span>
+              任务：{task.title}
             </small>
           ) : (
             <small className="cf-muted">未关联任务</small>
@@ -810,8 +1174,9 @@ export default function DispatchPanel({ run, participants, onOpenSession }: Disp
                 type="button"
                 className="cf-link-btn cf-mono"
                 onClick={() => onOpenSession(dispatch.workerSessionId as string)}
+                title={`打开 Worker 会话 ${dispatch.workerSessionId}`}
               >
-                {dispatch.workerSessionId}
+                {worker ? workerDisplayName(worker) : compactId(dispatch.workerSessionId)}
               </button>
             </span>
           ) : null}
@@ -821,70 +1186,112 @@ export default function DispatchPanel({ run, participants, onOpenSession }: Disp
           </span>
           {dispatch.error ? <span className="cf-error-inline">错误：{dispatch.error}</span> : null}
         </div>
+        <details className="cf-tech-details cf-dispatch-details">
+          <summary>派发详情</summary>
+          <dl className="cf-tech-list">
+            <div>
+              <dt>模式</dt>
+              <dd>
+                <code>{dispatch.mode}</code>（
+                {dispatch.mode === 'spawn' ? '启动新 Worker' : '已有会话'}）
+              </dd>
+            </div>
+            {dispatch.workerSessionId ? (
+              <div>
+                <dt>Worker 会话</dt>
+                <dd>
+                  <code>{dispatch.workerSessionId}</code>
+                </dd>
+              </div>
+            ) : null}
+            <div>
+              <dt>隔离代次</dt>
+              <dd>
+                <code>fenceEpoch {dispatch.fenceEpoch}</code>
+              </dd>
+            </div>
+            <div>
+              <dt>保持打开</dt>
+              <dd>
+                <code>keepOpen / keep_open</code>：{dispatch.keepOpen ? '是' : '否'}
+              </dd>
+            </div>
+            {dispatch.settledAt ? (
+              <div>
+                <dt>结算时间</dt>
+                <dd>
+                  <code>{dispatch.settledAt}</code>
+                </dd>
+              </div>
+            ) : null}
+          </dl>
+        </details>
         {dispatch.prompt ? (
           <p className="cf-dispatch-prompt">
             {dispatch.prompt.length > 260 ? `${dispatch.prompt.slice(0, 260)}…` : dispatch.prompt}
           </p>
         ) : null}
-        <div className="cf-row-wrap cf-dispatch-actions">
-          {active ? (
-            <>
-              <button
-                type="button"
-                className="btn cf-btn-sm cf-btn-danger-outline"
-                onClick={() => void actOnDispatch(dispatch, 'stop')}
-                disabled={rowBusy}
-              >
-                <CircleStop size={12} aria-hidden="true" />
-                停止
-              </button>
-              <button
-                type="button"
-                className="btn cf-btn-sm"
-                onClick={() => void actOnDispatch(dispatch, 'abandon')}
-                disabled={rowBusy}
-                title="仅标记派发已放弃并 fence，不声称进程已停止"
-              >
-                <XCircle size={12} aria-hidden="true" />
-                放弃（abandon）
-              </button>
-            </>
-          ) : (
-            <>
-              <button
-                type="button"
-                className="btn cf-btn-sm"
-                onClick={() => void actOnDispatch(dispatch, 'release')}
-                disabled={rowBusy}
-              >
-                <CheckCircle2 size={12} aria-hidden="true" />
-                释放（release）
-              </button>
-              {dispatch.state === 'failed' ||
-              dispatch.state === 'abandoned' ||
-              dispatch.state === 'canceled' ? (
+        <div className="cf-dispatch-action-zone">
+          {renderDispatchFailure(dispatch, 'dispatch')}
+          <div className="cf-row-wrap cf-dispatch-actions">
+            {active ? (
+              <>
+                <button
+                  type="button"
+                  className="btn cf-btn-sm cf-btn-danger-outline"
+                  onClick={() => void actOnDispatch(dispatch, 'stop', 'dispatch')}
+                  disabled={rowBusy}
+                >
+                  <CircleStop size={12} aria-hidden="true" />
+                  停止
+                </button>
                 <button
                   type="button"
                   className="btn cf-btn-sm"
-                  onClick={() => void actOnDispatch(dispatch, 'retry')}
+                  onClick={() => void actOnDispatch(dispatch, 'abandon', 'dispatch')}
+                  disabled={rowBusy}
+                  title="仅标记派发已放弃并隔离旧输出，不终止 Worker 进程"
+                >
+                  <XCircle size={12} aria-hidden="true" />
+                  {actionButtonLabel('abandon')}
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="btn cf-btn-sm"
+                  onClick={() => void actOnDispatch(dispatch, 'release', 'dispatch')}
                   disabled={rowBusy}
                 >
-                  <RotateCcw size={12} aria-hidden="true" />
-                  重试
+                  <CheckCircle2 size={12} aria-hidden="true" />
+                  {actionButtonLabel('release')}
                 </button>
-              ) : null}
-            </>
-          )}
-          {!dispatch.keepOpen ? (
-            <button
-              type="button"
-              className="btn cf-btn-sm"
-              onClick={() => void actOnDispatch(dispatch, 'keep_open')}
-              disabled={rowBusy}
-            >
-              保持打开（keep_open）
-            </button>
-          ) : null}
+                {retryable ? (
+                  <button
+                    type="button"
+                    className="btn cf-btn-sm"
+                    onClick={() => void actOnDispatch(dispatch, 'retry', 'dispatch')}
+                    disabled={rowBusy}
+                  >
+                    <RotateCcw size={12} aria-hidden="true" />
+                    {actionButtonLabel('retry')}
+                  </button>
+                ) : null}
+              </>
+            )}
+            {!dispatch.keepOpen ? (
+              <button
+                type="button"
+                className="btn cf-btn-sm"
+                onClick={() => void actOnDispatch(dispatch, 'keep_open', 'dispatch')}
+                disabled={rowBusy}
+                title="完成后继续保留 Worker，不自动释放"
+              >
+                保持打开
+              </button>
+            ) : null}
+          </div>
         </div>
       </article>
     )
@@ -894,7 +1301,7 @@ export default function DispatchPanel({ run, participants, onOpenSession }: Disp
     <div className="cf-dispatch-panel">
       <div className="cf-dispatch-toolbar">
         <div className="stack">
-          <b>Workers 与派发</b>
+          <b>Worker 与派发</b>
           <small className="cf-muted">
             共 {workers.length} 个 Worker · {dispatches.length} 条派发记录 · 活动派发{' '}
             {dispatches.filter((item) => dispatchIsActive(item.state)).length} 个
@@ -917,8 +1324,6 @@ export default function DispatchPanel({ run, participants, onOpenSession }: Disp
           新建派发 / 启动 Worker
         </button>
       </div>
-
-      {error ? <CfError message={error} /> : null}
 
       <section aria-label="Worker 卡片">
         {workers.length === 0 ? (
@@ -948,8 +1353,29 @@ export default function DispatchPanel({ run, participants, onOpenSession }: Disp
           <div>
             <h4>派发记录（{dispatches.length}）</h4>
             <p className="cf-muted">
-              fence epoch 用于防止旧 Worker 迟到事件覆盖新状态；停止/放弃后旧 epoch 输出会被丢弃。
+              每次派发保留状态与隔离代次；停止或放弃后，旧 Worker 的迟到输出不会再覆盖当前记录。
             </p>
+            <details className="cf-tech-details cf-dispatch-tech">
+              <summary>参数与截断说明</summary>
+              <dl className="cf-tech-list">
+                <div>
+                  <dt>隔离代次</dt>
+                  <dd>
+                    <code>fenceEpoch / fence epoch</code> 用于拒绝旧 Worker 的迟到事件
+                  </dd>
+                </div>
+                <div>
+                  <dt>保持打开</dt>
+                  <dd>
+                    <code>keepOpen / keep_open</code>：完成后保留 Worker 以继续接收消息
+                  </dd>
+                </div>
+                <div>
+                  <dt>读取与展示</dt>
+                  <dd>输出按每次 80 条读取；提示词与摘要会截断展示，完整路径、PID 和 ID 收在技术详情中</dd>
+                </div>
+              </dl>
+            </details>
           </div>
         </div>
         {dispatches.length === 0 ? (

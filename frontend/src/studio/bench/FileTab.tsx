@@ -78,6 +78,8 @@ export default function FileTab({ projection, conversationId }: BenchPaneProps) 
 
   const [selectedPath, setSelectedPath] = useState<string | null>(null)
   const [pendingFileFocus, setPendingFileFocus] = useState<BenchFocusRequest | null>(null)
+  const [loadedTargetKey, setLoadedTargetKey] = useState<string | null>(null)
+  const listRef = useRef<HTMLDivElement | null>(null)
   const targetsRef = useRef(targets)
   targetsRef.current = targets
   const [fileData, setFileData] = useState<P1EvidenceFile | null>(null)
@@ -88,9 +90,10 @@ export default function FileTab({ projection, conversationId }: BenchPaneProps) 
   const [previewRows, setPreviewRows] = useState<P1DiffRow[] | null>(null)
 
   const [reloadKey, setReloadKey] = useState(0)
+  const [fileReloadKey, setFileReloadKey] = useState(0)
   const listSeq = useRef(0)
   const fileSeq = useRef(0)
-  const selectionKey = `${targetKey ?? ''}|${selectedPath ?? ''}|${fileData?.path ?? ''}|${fileData?.lines.length ?? 0}|${fileData?.checksumSha256 ?? ''}|${previewRows?.length ?? 0}|${previewRows?.[0]?.text ?? ''}|${reloadKey}`
+  const selectionKey = `${activeTargetKey ?? ''}|${selectedPath ?? ''}|${fileData?.path ?? ''}|${fileData?.checksumSha256 ?? ''}|${fileReloadKey}|${reloadKey}`
   const lineSelection = useLineSelection(selectionKey)
   const quoteToDraft = useQuoteToDraft(conversationId)
 
@@ -119,12 +122,15 @@ export default function FileTab({ projection, conversationId }: BenchPaneProps) 
       ? fallbackChoices
       : apiChoices
     : apiChoices
-  const selectedChoice = choices.find((choice) => choice.path === selectedPath) ?? choices[0] ?? null
+  const selectedChoice = pendingFileFocus || loadedTargetKey !== activeTargetKey
+    ? null
+    : choices.find((choice) => choice.path === selectedPath) ?? choices[0] ?? null
   const activePath = selectedChoice?.path ?? null
   const activeIsFallback = selectedChoice?.ref != null
 
   useEffect(() => {
     const seq = ++listSeq.current
+    setLoadedTargetKey(null)
     setItems([])
     setNextCursor(null)
     setFallbackRefs([])
@@ -180,7 +186,10 @@ export default function FileTab({ projection, conversationId }: BenchPaneProps) 
         }
       })
       .finally(() => {
-        if (seq === listSeq.current) setListLoading(false)
+        if (seq === listSeq.current) {
+          setLoadedTargetKey(target.key)
+          setListLoading(false)
+        }
       })
   }, [conversationId, activeTargetKey, reloadKey])
 
@@ -189,16 +198,26 @@ export default function FileTab({ projection, conversationId }: BenchPaneProps) 
     const applyFocus = (request: BenchFocusRequest | null) => {
       if (!request || request.kind !== 'file' || !request.path) return
       const available = targetsRef.current
-      if (request.projectId && available.length) {
-        const match = available.find((entry) => entry.projectId === request.projectId)
-        if (!match) return
+      if ((request.projectId || request.attemptId) && available.length) {
+        const match = available.find((entry) =>
+          (!request.projectId || entry.projectId === request.projectId) &&
+          (!request.attemptId || entry.attemptId === request.attemptId),
+        )
+        if (!match) {
+          setListNotice('当前会话没有该文件引用对应的提交。')
+          setPendingFileFocus(null)
+          return
+        }
         setTargetKey(match.key)
       }
       setPendingFileFocus(request)
     }
     applyFocus(consumeBenchFocusRequest())
     const onFocusRequest = (event: Event) => {
-      applyFocus((event as CustomEvent<BenchFocusRequest>).detail ?? null)
+      const request = (event as CustomEvent<BenchFocusRequest>).detail
+      if (request?.kind !== 'file') return
+      consumeBenchFocusRequest()
+      applyFocus(request)
     }
     window.addEventListener(BENCH_FOCUS_EVENT, onFocusRequest)
     return () => window.removeEventListener(BENCH_FOCUS_EVENT, onFocusRequest)
@@ -208,29 +227,34 @@ export default function FileTab({ projection, conversationId }: BenchPaneProps) 
     const request = pendingFileFocus
     if (!request || !conversationId || !target) return
     if (request.projectId && target.projectId !== request.projectId) return
-    if (listLoading) return
-    if (listError) {
-      setPendingFileFocus(null)
+    if (loadedTargetKey !== target.key || listLoading || listError) return
+    const exact = choices.find((choice) => choice.path === request.path)
+    if (!exact && nextCursor && !usingFallback) {
+      loadMoreList()
       return
     }
-    const match =
-      choices.find((choice) => choice.path === request.path) ??
-      choices.find(
-        (choice) => choice.path.endsWith(`/${request.path}`) || request.path.endsWith(`/${choice.path}`),
-      )
+    const match = exact ?? choices.find(
+      (choice) => choice.path.endsWith(`/${request.path}`) || request.path.endsWith(`/${choice.path}`),
+    )
     if (match) {
       setPendingFileFocus(null)
       setSelectedPath(match.path)
       setListNotice(null)
-    } else if (!listLoading && choices.length > 0) {
+    } else {
       setPendingFileFocus(null)
       setListNotice(`当前证据文件清单中没有找到引用文件：${request.path}`)
     }
-  }, [pendingFileFocus, conversationId, target, listLoading, listError, choices])
+  }, [pendingFileFocus, conversationId, target, loadedTargetKey, listLoading, listError, choices, nextCursor, usingFallback])
+
+  useEffect(() => {
+    if (!activePath) return
+    listRef.current?.querySelector('.is-active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [activeTargetKey, activePath])
 
   useEffect(() => {
     const seq = ++fileSeq.current
     setFileData(null)
+    setFileMoreLoading(false)
     setFileError(null)
     setContentNotice(null)
     setPreviewRows(null)
@@ -287,7 +311,7 @@ export default function FileTab({ projection, conversationId }: BenchPaneProps) 
             (!entry.commit || entry.commit === target.commit),
         )
         if (ref?.attemptId && ref.patchHash) {
-          getAttemptDiff(conversationId, ref.attemptId, {
+          return getAttemptDiff(conversationId, ref.attemptId, {
             path: ref.path,
             patchHash: ref.patchHash,
             limit: 300,
@@ -307,11 +331,12 @@ export default function FileTab({ projection, conversationId }: BenchPaneProps) 
       .finally(() => {
         if (seq === fileSeq.current) setFileLoading(false)
       })
-  }, [conversationId, activeTargetKey, activePath, activeIsFallback, reloadKey])
+  }, [conversationId, activeTargetKey, activePath, activeIsFallback, fileReloadKey])
 
-  const loadMoreList = () => {
-    if (!conversationId || !target || !nextCursor) return
+  function loadMoreList() {
+    if (!conversationId || !target || !nextCursor || listLoading) return
     const seq = listSeq.current
+    setListError(null)
     setListLoading(true)
     getEvidenceFiles(conversationId, {
       projectId: target.projectId,
@@ -322,6 +347,10 @@ export default function FileTab({ projection, conversationId }: BenchPaneProps) 
     })
       .then((result) => {
         if (seq !== listSeq.current) return
+        if (result.nextCursor === nextCursor) {
+          setListError('文件清单页码未更新，请重试。')
+          return
+        }
         setItems((previous) => [...previous, ...result.items])
         setNextCursor(result.nextCursor)
       })
@@ -334,8 +363,9 @@ export default function FileTab({ projection, conversationId }: BenchPaneProps) 
   }
 
   const loadMoreFile = () => {
-    if (!conversationId || !target || !fileData || fileData.nextLine == null) return
+    if (!conversationId || !target || !fileData || fileData.nextLine == null || fileMoreLoading) return
     const seq = fileSeq.current
+    setFileError(null)
     setFileMoreLoading(true)
     getEvidenceFile(conversationId, {
       projectId: target.projectId,
@@ -425,7 +455,13 @@ export default function FileTab({ projection, conversationId }: BenchPaneProps) 
       <div className="bench-toolbar">
         <label className="bench-select">
           <span>版本</span>
-          <select value={activeTargetKey ?? ''} onChange={(event) => setTargetKey(event.target.value)}>
+          <select
+            value={activeTargetKey ?? ''}
+            onChange={(event) => {
+              setPendingFileFocus(null)
+              setTargetKey(event.target.value)
+            }}
+          >
             {targets.map((entry) => (
               <option key={entry.key} value={entry.key}>
                 {entry.label}
@@ -461,7 +497,7 @@ export default function FileTab({ projection, conversationId }: BenchPaneProps) 
             <button
               type="button"
               className="bench-btn bench-btn--sm"
-              onClick={() => setReloadKey((key) => key + 1)}
+              onClick={nextCursor ? loadMoreList : () => setReloadKey((key) => key + 1)}
             >
               重试
             </button>
@@ -477,7 +513,7 @@ export default function FileTab({ projection, conversationId }: BenchPaneProps) 
           <p className="bench-muted bench-note">此提交没有登记的文件证据。</p>
         ) : null}
         {choices.length > 0 ? (
-          <div className="bench-file-list" role="listbox" aria-label="证据文件">
+          <div className="bench-file-list" role="listbox" aria-label="证据文件" ref={listRef}>
             {choices.map((choice) => (
               <button
                 key={choice.key}
@@ -485,7 +521,10 @@ export default function FileTab({ projection, conversationId }: BenchPaneProps) 
                 role="option"
                 aria-selected={activePath === choice.path}
                 className={`bench-file-item${activePath === choice.path ? ' is-active' : ''}`}
-                onClick={() => setSelectedPath(choice.path)}
+                onClick={() => {
+                  setPendingFileFocus(null)
+                  setSelectedPath(choice.path)
+                }}
                 title={choice.path}
               >
                 <FileText size={13} />
@@ -548,7 +587,7 @@ export default function FileTab({ projection, conversationId }: BenchPaneProps) 
               <button
                 type="button"
                 className="bench-btn bench-btn--sm"
-                onClick={() => setReloadKey((key) => key + 1)}
+                onClick={fileData?.nextLine != null ? loadMoreFile : () => setFileReloadKey((key) => key + 1)}
               >
                 重试
               </button>
@@ -561,7 +600,7 @@ export default function FileTab({ projection, conversationId }: BenchPaneProps) 
             </div>
           ) : null}
 
-          {!fileLoading && !fileError && fileData ? (
+          {!fileLoading && fileData ? (
             <>
               <section className="source" aria-label="文件内容">
                 {fileData.lines.length === 0 ? (

@@ -1,4 +1,5 @@
 import {
+  forwardRef,
   useCallback,
   useLayoutEffect,
   useRef,
@@ -219,21 +220,19 @@ export function PrefRow({
   )
 }
 
-export function PrefSwitch({
-  checked,
-  onChange,
-  label,
-  disabled,
-  title,
-}: {
-  checked: boolean
-  onChange: (next: boolean) => void
-  label: string
-  disabled?: boolean
-  title?: string
-}) {
+export const PrefSwitch = forwardRef<
+  HTMLButtonElement,
+  {
+    checked: boolean
+    onChange: (next: boolean) => void
+    label: string
+    disabled?: boolean
+    title?: string
+  }
+>(function PrefSwitch({ checked, onChange, label, disabled, title }, ref) {
   return (
     <button
+      ref={ref}
       type="button"
       className="pref-switch"
       role="switch"
@@ -249,7 +248,7 @@ export function PrefSwitch({
       <span />
     </button>
   )
-}
+})
 
 export type PillTone = 'ok' | 'warn' | 'muted' | 'info'
 

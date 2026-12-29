@@ -2,6 +2,8 @@ import {
   memo,
   useCallback,
   useEffect,
+  useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -11,6 +13,7 @@ import {
 import {
   AlertTriangle,
   Ban,
+  ChartNoAxesColumn,
   Check,
   ChevronDown,
   ChevronRight,
@@ -34,6 +37,7 @@ import {
   Sparkles,
   Terminal,
   Users,
+  UserRound,
   Wrench,
   X,
 } from 'lucide-react'
@@ -56,7 +60,9 @@ import {
   targetInitials,
 } from '../types'
 import CopyButton from './CopyButton'
+import ApprovalPreview from './ApprovalPreview'
 import RichText from './RichText'
+import { parseRichTextBlocks, shouldCollapseCode } from './richTextModel'
 import StatusCards from './StatusCards'
 import { FailureNote, presentFailure } from '../failurePresentation'
 import { AttachmentImage } from './AttachmentImage'
@@ -83,7 +89,6 @@ import {
   formatDuration,
   formatTokens,
   openCodeFailureGuide,
-  OPENCODE_GO_SOURCE_LABEL,
   parseTargetAuthorRef,
   targetKindClass,
 } from './helpers'
@@ -101,6 +106,7 @@ import {
   conversationTurnTargets,
   dayKeyOf,
   formatDaySeparator,
+  messageSender,
   shouldCollapseMessageBody,
   turnTargetOfItem,
 } from './conversationPresentation'
@@ -131,6 +137,7 @@ interface MessageMenuAction {
   label: string
   icon: ReactNode
   title?: string
+  description?: string
   disabled?: boolean
   busy?: boolean
   onSelect: () => void
@@ -157,12 +164,10 @@ function onMessageMenuKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
 
 function MessageMoreMenu({
   actions,
-  extra,
   label = '更多消息操作',
   className,
 }: {
   actions: MessageMenuAction[]
-  extra?: ReactNode
   label?: string
   className?: string
 }) {
@@ -177,6 +182,39 @@ function MessageMoreMenu({
       window.requestAnimationFrame(() => buttonRef.current?.focus({ preventScroll: true }))
     }
   }, [])
+
+  useLayoutEffect(() => {
+    const menu = menuRef.current
+    const anchor = rootRef.current
+    const thread = anchor?.closest('#thread')
+    if (!open || !menu || !anchor || !thread) return
+    const position = () => {
+      const viewport = thread.getBoundingClientRect()
+      const trigger = anchor.getBoundingClientRect()
+      if (trigger.bottom <= viewport.top || trigger.top >= viewport.bottom) {
+        setOpen(false)
+        return
+      }
+      const above = trigger.top - viewport.top - 10
+      const below = viewport.bottom - trigger.bottom - 10
+      const flip = above < menu.scrollHeight + 2 && below > above
+      const alignEnd = anchor.closest('.conv-user-tools')
+      const preferred = alignEnd ? trigger.right - menu.offsetWidth : trigger.left
+      const left = Math.max(viewport.left + 6, Math.min(preferred, viewport.right - menu.offsetWidth - 6))
+      menu.style.left = `${left - trigger.left}px`
+      menu.style.maxHeight = `${Math.max(0, flip ? below : above)}px`
+      menu.dataset.placement = flip ? 'below' : 'above'
+    }
+    position()
+    const observer = new ResizeObserver(position)
+    observer.observe(thread)
+    observer.observe(anchor)
+    thread.addEventListener('scroll', position, { passive: true })
+    return () => {
+      observer.disconnect()
+      thread.removeEventListener('scroll', position)
+    }
+  }, [open])
 
   useEffect(() => {
     if (!open) return
@@ -204,7 +242,13 @@ function MessageMoreMenu({
   }, [open, close])
 
   return (
-    <div className={`conv-more${open ? ' is-open' : ''}`} ref={rootRef}>
+    <div
+      className={`conv-more${open ? ' is-open' : ''}`}
+      ref={rootRef}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false)
+      }}
+    >
       <button
         ref={buttonRef}
         type="button"
@@ -243,11 +287,13 @@ function MessageMoreMenu({
               }}
             >
               {action.icon}
-              <span>{action.label}</span>
+              <span>
+                {action.label}
+                {action.description ? <small>{action.description}</small> : null}
+              </span>
               {action.busy ? <small>处理中…</small> : null}
             </button>
           ))}
-          {extra ? <div className="conv-more-extra">{extra}</div> : null}
         </div>
       ) : null}
     </div>
@@ -270,16 +316,28 @@ function CollapsibleRichText({
   searchActive?: boolean
 }) {
   const [expanded, setExpanded] = useState(defaultExpanded)
-  const collapsible = canCollapse && shouldCollapseMessageBody(text)
+  const collapsible = useMemo(() => {
+    if (!canCollapse || !shouldCollapseMessageBody(text)) return false
+    // A folded code block has its own disclosure. Count the surrounding prose
+    // separately so hundreds of hidden lines cannot hide the code controls.
+    if (!text.includes('```')) return true
+    const visible = parseRichTextBlocks(text).map((block) => {
+      if (block.kind === 'text') return block.text
+      return shouldCollapseCode(block.code) ? '' : block.code
+    })
+    return shouldCollapseMessageBody(visible.join('\n'))
+  }, [canCollapse, text])
   useEffect(() => {
     if (searchActive) setExpanded(true)
   }, [searchActive])
   const collapsed = collapsible && !expanded
   return (
     <>
-      <div className={collapsed ? 'conv-collapser is-collapsed' : 'conv-collapser'}>
+      <div
+        className={collapsed ? 'conv-collapser is-collapsed' : 'conv-collapser'}
+        onFocus={collapsed ? () => setExpanded(true) : undefined}
+      >
         <RichText text={text} className={className} trailing={trailing} />
-        {collapsed ? <span className="conv-collapser-fade" aria-hidden="true" /> : null}
       </div>
       {collapsible ? (
         <button
@@ -323,7 +381,6 @@ function ReasoningBlock({
         </span>
         <span className="conv-thinking-label">{active ? '正在思考' : '思考过程'}</span>
         <span className="conv-thinking-meta">{meta}</span>
-        {active ? <span className="spinner conv-thinking-spinner" aria-hidden="true" /> : null}
         <ChevronDown size={13} className="conv-thinking-chevron" aria-hidden="true" />
       </summary>
       <div className="conv-thinking-body">
@@ -606,7 +663,9 @@ function payloadJson(payload: Record<string, unknown>): string {
   }
 }
 
-function UsageRow({ usage, className = '' }: { usage: StudioUsage; className?: string }) {
+function UsageRow({ usage }: { usage: StudioUsage }) {
+  const [expanded, setExpanded] = useState(false)
+  const usageId = useId()
   const input = usage.inputTokens
   const output = usage.outputTokens
   const ms = usage.generationMs
@@ -623,29 +682,34 @@ function UsageRow({ usage, className = '' }: { usage: StudioUsage; className?: s
     usage.cachedInputTokens != null && input != null && input > 0
       ? `${Math.min(100, Math.round((usage.cachedInputTokens / input) * 100))}%`
       : null
+  const detail = [
+    window != null && input != null ? `上下文用量 ${input} / ${window} tokens` : '',
+    ms != null ? `生成耗时 ${Math.round(ms)} ms` : '',
+    usage.source === 'provider' ? '指标来自供应商' : usage.source === 'estimate' ? '估算用量' : '',
+  ].filter(Boolean).join(' · ')
   return (
-    <div
-      className={`conv-usage${className ? ` ${className}` : ''}`}
-      title={
-        [
-          window != null && input != null ? `上下文用量 ${input} / ${window} tokens` : '',
-          ms != null ? `生成耗时 ${Math.round(ms)} ms` : '',
-          usage.source === 'provider'
-            ? '指标来源：供应商'
-            : usage.source === 'estimate'
-              ? '指标来源：估算'
-              : '',
-        ]
-          .filter(Boolean)
-          .join(' · ') || '本次生成用量'
-      }
-    >
-      {usage.source === 'estimate' ? <span className="conv-usage-tag">估算</span> : null}
-      <span className="conv-usage-primary">TPS {tps}</span>
-      <span>上下文 {context}</span>
-      {cacheHit != null ? <span>缓存命中 {cacheHit}</span> : null}
-      <span>输入 {input != null ? `${formatTokens(input)} tokens` : '—'}</span>
-      <span>输出 {output != null ? `${formatTokens(output)} tokens` : '—'}</span>
+    <div className="conv-usage-details">
+      <button
+        type="button"
+        className="conv-usage-toggle"
+        aria-expanded={expanded}
+        aria-controls={usageId}
+        title={expanded ? '收起本次生成用量' : '展开本次生成用量'}
+        onClick={() => setExpanded(!expanded)}
+      >
+        <ChartNoAxesColumn size={14} aria-hidden="true" />
+        用量{ms != null ? ` · ${formatDuration(ms)}` : ''}
+        <ChevronDown size={12} aria-hidden="true" />
+      </button>
+      <div className="conv-usage conv-reply-usage" id={usageId} title={detail || '本次生成用量'}>
+        {usage.source === 'estimate' ? <span className="conv-usage-tag">估算</span> : null}
+        {ms != null ? <span className="conv-usage-duration">用时 {formatDuration(ms)}</span> : null}
+        <span className="conv-usage-primary">TPS {tps}</span>
+        <span>上下文 {context}</span>
+        {cacheHit != null ? <span>缓存命中 {cacheHit}</span> : null}
+        <span>输入 {input != null ? `${formatTokens(input)} tokens` : '—'}</span>
+        <span>输出 {output != null ? `${formatTokens(output)} tokens` : '—'}</span>
+      </div>
     </div>
   )
 }
@@ -679,8 +743,8 @@ function UserMessageRow({
   const requestedAction = asString(p.requestedAction)
   const route = asString(p.route) || (['investigate', 'modify'].includes(requestedAction) ? 'task' : 'reply')
   const intent = asString(p.intent) || (requestedAction === 'plan' ? 'plan' : '')
-  const authorName = asString(p.authorName)
-  const sender = !authorName || authorName === '你' ? '我' : authorName
+  const sender = messageSender(asString(p.authorName))
+  const collaborator = sender !== '我'
   const targetName = asString(p.targetName)
   const modelId = asString(p.modelId)
   const target = targetName ? targets.find((entry) => entry.name === targetName) : undefined
@@ -816,6 +880,12 @@ function UserMessageRow({
   return (
     <div className={searchHitClass('conv-item conv-user', { searchMatch, searchActive })} data-item-id={item.id}>
       <div className="question cat-question">
+        {collaborator ? (
+          <span className="conv-user-sender" title={sender}>
+            <UserRound size={13} aria-hidden="true" />
+            <span className="ellipsis">{sender}</span>
+          </span>
+        ) : null}
         <div>
           {turnTargetLabel ? (
             <span className="conv-user-target" title={`本轮发送给 ${turnTargetLabel}`}>
@@ -862,14 +932,12 @@ function UserMessageRow({
           {!hasBody && !hasAttachmentContent ? <RichText text="（空消息）" /> : null}
         </div>
         <small className="conv-user-meta" title={detail || undefined}>
-          {sender}
+          {collaborator ? null : sender}
+          {!collaborator && time ? ' · ' : null}
           {time ? (
-            <>
-              {' · '}
-              <time dateTime={item.createdAt} title={formatDateTime(item.createdAt)}>
-                {time}
-              </time>
-            </>
+            <time dateTime={item.createdAt} title={formatDateTime(item.createdAt)}>
+              {time}
+            </time>
           ) : null}
         </small>
       </div>
@@ -886,7 +954,7 @@ function UserMessageRow({
               className="conv-tool-btn"
               iconSize={14}
               dataAction="copy-user-message"
-              onCopied={() => actions.showToast('已复制消息', undefined, 'ok')}
+              announce
               onFailed={() =>
                 actions.showToast('复制失败', '当前环境无法写入剪贴板。', 'warn')
               }
@@ -899,22 +967,24 @@ function UserMessageRow({
               actions={[
                 {
                   key: 'edit',
-                  label: branching === 'edit' ? '分支中…' : '编辑并重发',
+                  label: branching === 'edit' ? '分支中…' : '分支并编辑草稿',
+                  description: '新会话带入这条消息，等待你确认发送',
                   icon: <PencilLine size={14} aria-hidden="true" />,
                   title:
                     branchDisabledReason ??
-                    '编辑并重发：从这条消息分支到新会话，预填正文、目标和项目范围，不自动发送',
+                    '在新会话中预填正文、目标和项目范围，等待你确认发送',
                   disabled: branchDisabled,
                   busy: branching === 'edit',
                   onSelect: () => void startBranch(true),
                 },
                 {
                   key: 'branch',
-                  label: branching === 'branch' ? '分支中…' : '从此分支',
+                  label: branching === 'branch' ? '分支中…' : '从此处分支',
+                  description: '保留到这条消息的记录，打开空白输入框',
                   icon: <GitFork size={14} aria-hidden="true" />,
                   title:
                     branchDisabledReason ??
-                    '从此分支：复制到这条用户消息为止（不含其回复），打开独立新会话',
+                    '在新会话中保留到这条消息为止的记录',
                   disabled: branchDisabled,
                   busy: branching === 'branch',
                   onSelect: () => void startBranch(false),
@@ -995,7 +1065,7 @@ function AssistantMessageRow({
     (isActiveGeneration || (isStudioReply && isLatestReply)) &&
     (state === 'queued' || state === 'streaming' || state === 'stopping')
   const isQueued = active && state === 'queued'
-  const isStreaming = active && (state === 'streaming' || state === 'stopping')
+  const isStreaming = active && state === 'streaming'
   if (active) wasStreamingRef.current = true
 
   const parsedAuthor = parseTargetAuthorRef(item.authorRef)
@@ -1194,7 +1264,6 @@ function AssistantMessageRow({
       onSelect: () => void branchFromReply(),
     })
   }
-  const hasMoreMenu = menuActions.length > 0 || Boolean(usage)
 
   return (
     <article
@@ -1222,13 +1291,7 @@ function AssistantMessageRow({
             }
             title={replySource.detail}
           >
-            {replySource.isOpenCodeGo
-              ? OPENCODE_GO_SOURCE_LABEL
-              : replySource.isDemo
-                ? '演示'
-                : replySource.provider
-                  ? `真实 · ${replySource.provider}`
-                  : '真实'}
+            {replySource.isOpenCodeGo ? '云端' : replySource.shortLabel}
           </small>
         ) : null}
         {item.createdAt ? (
@@ -1262,7 +1325,6 @@ function AssistantMessageRow({
 
       {showEmptyActiveNote ? (
         <div className="conv-stream-note" role="status">
-          <span className="spinner" aria-hidden="true" />
           {isQueued ? '排队中…' : state === 'stopping' ? '正在停止…' : '正在思考…'}
         </div>
       ) : null}
@@ -1297,11 +1359,10 @@ function AssistantMessageRow({
       {note}
       {isStudioReply && isActiveGeneration && state === 'stopping' && body ? (
         <div className="conv-stream-note" role="status">
-          <span className="spinner" aria-hidden="true" />
           正在停止…
         </div>
       ) : null}
-      {isStudioReply && usage ? <UsageRow usage={usage} className="conv-reply-usage" /> : null}
+      {usage ? <UsageRow usage={usage} /> : null}
       {showActions ? (
         <div className="row dc-tools conv-dc-tools">
           {state === 'stopped' ? <small>已停止</small> : null}
@@ -1316,7 +1377,7 @@ function AssistantMessageRow({
               className="conv-tool-btn"
               iconSize={14}
               dataAction="copy-reply"
-              onCopied={() => actions.showToast('已复制回复', undefined, 'ok')}
+              announce
               onFailed={() =>
                 actions.showToast('复制失败', '当前环境无法写入剪贴板。', 'warn')
               }
@@ -1334,19 +1395,11 @@ function AssistantMessageRow({
               {retryLabel}
             </button>
           ) : null}
-          {hasMoreMenu ? (
+          {menuActions.length > 0 ? (
             <MessageMoreMenu
               label="更多回复操作"
               className="conv-tool-btn"
               actions={menuActions}
-              extra={
-                usage ? (
-                  <div className="conv-more-usage conv-usage-details">
-                    <span className="conv-more-usage-title">本次生成用量</span>
-                    <UsageRow usage={usage} />
-                  </div>
-                ) : null
-              }
             />
           ) : null}
         </div>
@@ -1394,7 +1447,9 @@ const ToolStepRow = memo(function ToolStepRow({
           <Icon size={15} />
         </span>
         <span className="tool-label">{description.label}</span>
-        <span className="tool-path ellipsis">{description.summary}</span>
+        <span className="tool-path ellipsis" title={description.summary}>
+          {description.summary}
+        </span>
         {time ? <span className="time">{time}</span> : null}
         <span
           className={`row conv-state ${
@@ -1635,6 +1690,7 @@ function StudioToolCallCard({
 } & SearchHighlightProps) {
   const actions = useStudioActions()
   const [pending, setPending] = useState<'approve' | 'deny' | null>(null)
+  const [decisionError, setDecisionError] = useState<{ action: string; detail: string } | null>(null)
   const awaiting = payload.state === 'awaiting_approval'
   const stateMeta = toolCallStateMeta(payload.state)
   const categoryMeta = toolCallCategoryMeta(payload.category)
@@ -1653,21 +1709,24 @@ function StudioToolCallCard({
     payload.state === 'failed'
       ? errorMessage || '工具执行失败，未返回错误详情。'
       : payload.state === 'denied'
-        ? errorMessage || '你拒绝了此操作，工具未执行。'
+        ? '已拒绝，工具未执行。'
         : payload.state === 'canceled'
           ? errorMessage || '工具调用已取消，未完成执行。'
           : ''
-  const reasonTone =
-    payload.state === 'failed' ? 'danger' : payload.state === 'denied' ? 'warn' : 'muted'
-  const reasonPrefix =
-    payload.state === 'failed' ? '失败原因：' : payload.state === 'denied' ? '拒绝原因：' : '取消原因：'
+  const reasonTone = payload.state === 'failed' ? 'danger' : 'muted'
   const title = payload.title || payload.name || payload.tool || '工具调用'
+  const summary = payload.summary && payload.summary !== title ? (
+    <p className="conv-toolcall-summary">{payload.summary}</p>
+  ) : null
 
   const decide = async (decision: 'approve' | 'deny') => {
     if (pending !== null || readOnly) return
     setPending(decision)
+    setDecisionError(null)
     try {
-      await actions.decideToolCall(payload.callId, decision)
+      await actions.decideToolCall(payload.callId, decision, undefined, (detail) => {
+        setDecisionError({ action: decision === 'approve' ? '批准' : '拒绝', detail })
+      })
     } finally {
       setPending(null)
     }
@@ -1682,6 +1741,7 @@ function StudioToolCallCard({
         { searchMatch, searchActive },
       )}`}
       data-item-id={item.id}
+      data-call-id={payload.callId}
       data-tool-state={payload.state}
       data-tool-category={payload.category}
       data-permission-mode={payload.permissionMode}
@@ -1699,95 +1759,105 @@ function StudioToolCallCard({
       <div className="conv-toolcall-card">
         <div className="conv-toolcall-head">
           <div className="conv-toolcall-heading">
-            <strong className="conv-toolcall-title">{title}</strong>
+            <strong className="conv-toolcall-title" tabIndex={-1}>{title}</strong>
             <span className="conv-toolcall-badges">
               <span
                 className={`conv-toolcall-badge conv-toolcall-badge--state ${stateMeta.className}`}
                 data-state={payload.state}
-                data-tone={stateMeta.tone}
+                data-tone={payload.state === 'denied' ? 'muted' : stateMeta.tone}
+                role="status"
               >
                 {payload.state === 'running' ? (
                   <span className="spinner conv-toolcall-spinner" aria-hidden="true" />
                 ) : StateIcon ? (
                   <StateIcon size={11} aria-hidden="true" />
                 ) : null}
-                {stateMeta.label}
+                {awaiting && readOnly ? '只读' : stateMeta.label}
               </span>
             </span>
           </div>
           {duration ? <span className="conv-toolcall-duration">{duration}</span> : null}
         </div>
 
-        {payload.summary && payload.summary !== title ? (
-          <p className="conv-toolcall-summary">{payload.summary}</p>
-        ) : null}
+        {!awaiting ? summary : null}
 
-        {terminalReason ? (
+        {terminalReason && terminalReason !== payload.summary ? (
           <div className="conv-toolcall-reason" data-tone={reasonTone} role="status">
-            <AlertTriangle size={13} aria-hidden="true" />
-            <span>
-              {reasonPrefix}
-              {errorCode && payload.state === 'failed' ? `[${errorCode}] ` : ''}
-              {terminalReason}
-            </span>
+            {payload.state === 'failed' ? <AlertTriangle size={13} aria-hidden="true" /> : null}
+            <span>{terminalReason}</span>
           </div>
         ) : null}
 
         {awaiting ? (
           <div className="conv-toolcall-approval">
-            <div className="conv-toolcall-notice" role="status">
+            <div className="conv-toolcall-notice">
               <ShieldAlert size={14} aria-hidden="true" />
-              <span>此操作需要你的批准</span>
+              <span>
+                {readOnly
+                  ? '只读会话，当前无法审批。'
+                  : categoryMeta.danger
+                    ? '此操作具有破坏性，请核对目标。批准仅对本次生效。'
+                    : `本次使用「${permissionMeta.label}」，批准仅对这一次操作生效。`}
+              </span>
             </div>
-            {payload.argsPreview ? (
-              <div className="conv-toolcall-section">
-                <span className="conv-toolcall-section-label conv-toolcall-section-head">
-                  <span>参数预览</span>
-                  <CopyButton
-                    text={payload.argsPreview}
-                    label="复制参数"
-                    copiedLabel="已复制"
-                    failedLabel="复制失败"
-                    title="复制参数预览"
-                    ariaLabel="复制工具参数"
-                    className="conv-mini-copy"
-                    iconSize={11}
-                  />
-                </span>
-                <pre className="conv-toolcall-pre" tabIndex={0}>
-                  {payload.argsPreview}
-                </pre>
-              </div>
-            ) : (
-              <p className="conv-toolcall-muted">此工具调用没有可预览的参数。</p>
-            )}
+            <ApprovalPreview
+              name={payload.name}
+              preview={payload.argsPreview}
+              conversationId={item.conversationId}
+              summary={summary}
+            >
+              {payload.argsPreview ? (
+                <div className="conv-toolcall-section">
+                  <span className="conv-toolcall-section-label conv-toolcall-section-head">
+                    <span>参数预览</span>
+                    <CopyButton
+                      text={payload.argsPreview}
+                      label="复制参数"
+                      copiedLabel="已复制"
+                      failedLabel="复制失败"
+                      title="复制参数预览"
+                      ariaLabel="复制工具参数"
+                      className="conv-mini-copy"
+                      iconSize={11}
+                    />
+                  </span>
+                  <pre className="conv-toolcall-pre" tabIndex={0}>
+                    {payload.argsPreview}
+                  </pre>
+                </div>
+              ) : (
+                <p className="conv-toolcall-muted">此工具调用没有可预览的参数。</p>
+              )}
+            </ApprovalPreview>
             <div className="conv-toolcall-actions">
               <button
                 type="button"
                 className="btn primary conv-toolcall-approve"
-                disabled={pending !== null || readOnly}
+                disabled={readOnly}
+                aria-disabled={pending !== null || readOnly}
                 aria-busy={pending === 'approve'}
                 title={
                   readOnly
                     ? '当前会话只读，无法审批工具调用'
                     : '仅批准这一次工具调用，不会修改会话权限'
                 }
-                onClick={() => void decide('approve')}
+                onClick={(event) => { if (event.detail < 2) void decide('approve') }}
               >
                 {pending === 'approve' ? (
                   <span className="spinner conv-toolcall-approve-spinner" aria-hidden="true" />
                 ) : (
                   <Check size={14} aria-hidden="true" />
                 )}
-                {pending === 'approve' ? '正在批准…' : '批准一次'}
+                {pending === 'approve' ? '正在批准…' : categoryMeta.danger ? '批准此次高风险操作' : '批准一次'}
               </button>
               <button
                 type="button"
                 className="btn conv-toolcall-deny"
-                disabled={pending !== null || readOnly}
+                disabled={readOnly}
+                aria-disabled={pending !== null || readOnly}
                 aria-busy={pending === 'deny'}
                 title={readOnly ? '当前会话只读，无法审批工具调用' : '拒绝本次工具调用'}
-                onClick={() => void decide('deny')}
+                onClick={(event) => { if (event.detail < 2) void decide('deny') }}
               >
                 {pending === 'deny' ? (
                   <span className="spinner conv-toolcall-deny-spinner" aria-hidden="true" />
@@ -1797,6 +1867,15 @@ function StudioToolCallCard({
                 {pending === 'deny' ? '正在拒绝…' : '拒绝'}
               </button>
             </div>
+            {decisionError && !readOnly ? (
+              <div className="conv-toolcall-error" role="alert">
+                <AlertTriangle size={14} aria-hidden="true" />
+                <div>
+                  未能提交对「{title}」的{decisionError.action}。请核对后重试。
+                  <details><summary>错误详情</summary>{decisionError.detail}</details>
+                </div>
+              </div>
+            ) : null}
           </div>
         ) : (
           <details className="conv-toolcall-details">
@@ -1847,16 +1926,19 @@ function StudioToolCallCard({
                   </pre>
                 </div>
               ) : null}
-              {errorMessage ? (
-                <div className="conv-toolcall-error" role="status">
-                  <AlertTriangle size={13} aria-hidden="true" />
-                  <span>
-                    {errorCode ? `${errorCode}：` : ''}
-                    {errorMessage}
-                  </span>
-                </div>
-              ) : null}
               <dl className="conv-toolcall-kv">
+                {errorMessage && errorMessage !== terminalReason && errorMessage !== payload.summary ? (
+                  <div>
+                    <dt>{payload.state === 'denied' ? '拒绝详情' : '错误详情'}</dt>
+                    <dd>{errorMessage}</dd>
+                  </div>
+                ) : null}
+                {errorCode ? (
+                  <div>
+                    <dt>诊断代码</dt>
+                    <dd><code>{errorCode}</code></dd>
+                  </div>
+                ) : null}
                 <div>
                   <dt>工具</dt>
                   <dd>{payload.tool || payload.name}</dd>
@@ -2015,16 +2097,18 @@ function ProcessGroup({
       ? 'awaiting'
       : stats.running > 0
         ? 'running'
-        : stats.failed > 0 || stats.denied > 0
+        : stats.failed > 0
           ? 'warn'
-          : 'done'
+          : stats.denied > 0 ? 'denied' : 'done'
   let mainText = `已完成 ${count} 个步骤`
   if (state === 'awaiting') {
-    mainText = `等待你的批准 · ${stats.awaiting} 项操作`
+    mainText = readOnly ? `只读会话 · ${stats.awaiting} 项待审批` : `等待你的批准 · ${stats.awaiting} 项操作`
   } else if (state === 'running') {
     mainText = count === 1 ? '正在处理' : `正在处理 · ${stats.running}/${count}`
   } else if (state === 'warn') {
-    mainText = `处理过程 · ${stats.failed + stats.denied} 项需留意`
+    mainText = `处理过程 · ${stats.failed} 项需留意`
+  } else if (state === 'denied') {
+    mainText = `处理过程 · ${stats.denied} 项已拒绝`
   }
   const titleText = stats.titles.filter(Boolean)
   const detailText =
@@ -2049,6 +2133,8 @@ function ProcessGroup({
             <span className="spinner conv-process-spinner" />
           ) : state === 'warn' ? (
             <AlertTriangle size={14} />
+          ) : state === 'denied' ? (
+            <Ban size={14} />
           ) : (
             <Check size={14} />
           )}
@@ -2246,7 +2332,7 @@ export default function Timeline({
   )
   const attachments = projection.attachments ?? EMPTY_ATTACHMENTS
   const groupRoom = projection.studio?.group ?? null
-  const groupEnabledMembers = groupRoom?.members.filter((member) => member.enabled) ?? []
+  const groupEnabledMembers = groupRoom?.members.filter((member) => member.enabled && member.target) ?? []
   const groupStarters = groupEnabledMembers
     .slice(0, 4)
     .map((member) => `@${member.name} 请介绍你的职责和协作方式`)
@@ -2340,7 +2426,16 @@ export default function Timeline({
     let eventGroupKey = ''
     let lastDayKey: string | null = null
     let lastTargetKey: string | null = null
-    const multipleTargets = conversationTurnTargets(sorted).length > 1
+    const multipleTargets = !groupRoom && conversationTurnTargets(sorted).length > 1
+    const handoffs = new Map<string, string>()
+    if (groupRoom) {
+      for (const entry of items) {
+        if (entry.sourceType !== 'studio_group_trigger' || !entry.sourceId) continue
+        const group = asRecord(asRecord(entry.payload).group)
+        const destination = asString(group.toName)
+        if (group.trigger === 'handoff' && destination) handoffs.set(entry.sourceId, destination)
+      }
+    }
     const flushEvents = () => {
       if (!eventGroup.length) return
       nodes.push(
@@ -2421,6 +2516,7 @@ export default function Timeline({
             turnTargetLabel = turnTarget.label
           }
         }
+        const handoff = item.sourceType === 'studio_reply' && handoffs.get(asString(payload.turnId))
         const generationId =
           asString(payload.generationId) || (item.sourceType === 'studio_reply' ? item.sourceId ?? '' : '')
         const generationActive = Boolean(generationId) && generationId === activeGenId
@@ -2472,6 +2568,13 @@ export default function Timeline({
           cache.set(cacheKey, node)
         }
         nodes.push(node)
+        if (handoff && asString(payload.targetName)) {
+          nodes.push(
+            <div className="conv-setting-sep conv-group-handoff" role="note" key={`handoff-${item.id}`}>
+              <span>由 {asString(payload.targetName)} 转给 {handoff}</span>
+            </div>,
+          )
+        }
       } else {
         ensureDay(item.createdAt)
         const cacheKey = [
@@ -2507,6 +2610,8 @@ export default function Timeline({
     return nodes
   }, [
     displayUnits,
+    groupRoom,
+    items,
     sorted,
     targets,
     attachments,
@@ -2543,14 +2648,11 @@ export default function Timeline({
           <h2>{groupRoom ? '开始 Bot 群聊' : '还没有消息'}</h2>
           <p>
             {groupRoom
-              ? '在下方输入消息，用 @成员名 指定回应；不 @ 时由首位可用成员回答。Bot 在回复中 @ 其他成员时会自动交棒。'
+              ? groupEnabledMembers.length
+                ? '用 @成员名 指定回应，未提及时由默认成员回答。回复中 @ 其他成员可自动交棒。'
+                : '可以先写草稿，添加或启用成员后即可发送。'
               : '在下方输入消息开始对话，也可粘贴或拖入图片；也可以切换顶部的 计划 / 星图 / 蜂群 / 评审，查看工程进度与交付。'}
           </p>
-          {groupRoom && groupEnabledMembers.length === 0 ? (
-            <p className="conv-empty-note" role="status">
-              当前群聊没有已启用的 Bot 成员，请点击左侧群聊的编辑入口调整成员。
-            </p>
-          ) : null}
           {!readOnly && (groupRoom ? groupStarters.length > 0 : true) ? (
             <div className="conv-empty-starters" role="group" aria-label="试试这样开始">
               {(groupRoom ? groupStarters : EMPTY_STARTERS).map((starter) => (

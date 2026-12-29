@@ -40,7 +40,7 @@ export function sendMenuState(input: SendMenuInput & { replyQueueMode: boolean }
   }
   return {
     showSteerMenu: false,
-    hint: 'Enter 发送 · Ctrl/⌘ Enter 插话 · Shift Enter 换行',
+    hint: 'Enter 发送 · Shift Enter 换行',
     queueMode: false,
   }
 }

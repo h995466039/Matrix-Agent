@@ -100,8 +100,8 @@ export function AccessSettings() {
   const projectCode = (projectId: string) =>
     projects.find((project) => project.id === projectId)?.code ?? projectId
 
-  const openGuardedPage = (page: StudioPage) => {
-    guard(() => actions.openPage(page))
+  const openGuardedPage = (page: StudioPage, hash?: string) => {
+    guard(() => actions.openPage(page, hash))
   }
 
   const filterSessionsByProject = (code: string) => {
@@ -119,9 +119,10 @@ export function AccessSettings() {
   const features = capabilities?.features
   const staleSummary = summary.conversationId !== conversationId
   const summaryBusy = summary.loading || staleSummary
+  const allFailed = !summaryBusy && Boolean(summary.skillsError && summary.mcpError)
 
   const skillsDescription = !conversationId
-    ? '需要打开一个会话才能统计当前可用技能'
+    ? '—'
     : summaryBusy
       ? '正在统计当前会话可用技能…'
       : summary.skillsError
@@ -131,7 +132,7 @@ export function AccessSettings() {
           : '无法读取技能统计，请稍后重试'
 
   const mcpDescription = !conversationId
-    ? '需要打开一个会话才能统计 MCP 工具'
+    ? '—'
     : summaryBusy
       ? '正在读取 MCP 服务器…'
       : summary.mcpError
@@ -203,44 +204,33 @@ export function AccessSettings() {
             </>
           ) : (
             <PrefRow
-              label="当前会话"
+              label={activeTab && isDraftKey(activeTab) ? '新会话草稿' : '暂无活动会话'}
               description={
                 activeTab && isDraftKey(activeTab)
-                  ? '新会话尚未发送，暂无权限投影。发送后可在此核对项目范围与成员。'
-                  : '没有活动会话；打开一个会话后可查看项目、成员与写入权限。'
+                  ? '发送第一条消息后，可在这里查看项目权限、成员、技能和工具统计。'
+                  : '打开会话后可查看项目权限、成员、技能和工具统计。'
               }
-            >
-              <Pill tone="muted">{activeTab && isDraftKey(activeTab) ? '草稿' : '无会话'}</Pill>
-            </PrefRow>
+            />
           )}
         </div>
       </section>
 
-      <div className="settings-access-toolbar">
-        <p className="page-muted">
-          {conversationId
-            ? '技能与 MCP 统计基于当前会话实时读取。'
-            : '打开一个会话后可刷新技能与 MCP 统计。'}
-        </p>
-        <button
-          type="button"
-          className="btn"
-          disabled={!conversationId || summary.loading}
-          onClick={refreshSummary}
-        >
-          <RefreshCw
-            size={14}
-            aria-hidden="true"
-            className={summary.loading ? 'page-spin' : undefined}
-          />
-          {summary.loading ? '刷新中…' : '刷新统计'}
-        </button>
-      </div>
+      {conversationId ? (
+        <div className="settings-access-toolbar">
+          <p role="status" className={allFailed ? 'warn' : 'page-muted'}>
+            {allFailed ? '技能和 MCP 两项统计均未更新' : '技能与 MCP 统计来自当前会话'}
+          </p>
+          <button type="button" className="btn" disabled={summaryBusy} onClick={refreshSummary}>
+            <RefreshCw size={14} aria-hidden="true" className={summaryBusy ? 'page-spin' : undefined} />
+            {summaryBusy ? '刷新中…' : allFailed ? '重试全部' : '刷新统计'}
+          </button>
+        </div>
+      ) : null}
 
       <PrefSection title="技能与外部连接">
-        <PrefRow label="Skills" description={skillsDescription}>
+        <PrefRow label="技能" description={skillsDescription}>
           <div className="row settings-access-actions">
-            {conversationId && summary.skillsError ? (
+            {conversationId && !allFailed && summary.skillsError ? (
               <button type="button" className="btn" onClick={refreshSummary}>
                 <RefreshCw size={14} aria-hidden="true" />
                 重试
@@ -258,7 +248,7 @@ export function AccessSettings() {
         </PrefRow>
         <PrefRow label="MCP 服务器" description={mcpDescription}>
           <div className="row settings-access-actions">
-            {conversationId && summary.mcpError ? (
+            {conversationId && !allFailed && summary.mcpError ? (
               <button type="button" className="btn" onClick={refreshSummary}>
                 <RefreshCw size={14} aria-hidden="true" />
                 重试
@@ -267,7 +257,7 @@ export function AccessSettings() {
             <button
               type="button"
               className="btn"
-              onClick={() => openGuardedPage('library')}
+              onClick={() => openGuardedPage('library', '#/library?tab=mcp')}
             >
               <Plug size={14} aria-hidden="true" />
               管理服务器
@@ -313,7 +303,7 @@ export function AccessSettings() {
       {capabilities ? (
         <PrefSection title="后端能力">
           <PrefRow
-            label="Studio 协议"
+            label="本机 Studio 服务"
             description={`协议 v${capabilities.protocol} · 目录修订 ${capabilities.catalogRevision}`}
           >
             <Pill tone="info">已连接</Pill>
@@ -331,9 +321,7 @@ export function AccessSettings() {
         <h3>项目范围</h3>
         <div className="pref-group">
           {projects.length === 0 ? (
-            <PrefRow label="项目" description="尚未登记任何项目。">
-              <small>空</small>
-            </PrefRow>
+            <PrefRow label="尚未登记项目" />
           ) : (
             projects.map((project) => (
               <PrefRow

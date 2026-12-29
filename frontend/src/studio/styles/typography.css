@@ -1,0 +1,7 @@
+/* Load the native UI stack with the boot screen, before the lazy Studio shell. */
+:root {
+  --studio-font: -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Segoe UI',
+    'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', 'Microsoft YaHei UI', system-ui, sans-serif;
+  --studio-code-font: 'Cascadia Mono', 'SFMono-Regular', Consolas, Menlo, 'Liberation Mono',
+    'IBM Plex Mono', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', monospace;
+}
