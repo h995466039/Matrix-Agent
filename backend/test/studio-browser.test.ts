@@ -26,6 +26,8 @@ function key(prefix: string): string {
   return `${prefix}-${Math.random().toString(36).slice(2)}`
 }
 
+const REAL_BROWSER_LAUNCH_TIMEOUT_MS = 30_000
+
 const HOME_HTML = `<!doctype html>
 <html>
 <head>
@@ -571,6 +573,7 @@ test('browser executor (real local Edge/Chrome): launch, CDP navigation, input, 
     env: { ...process.env, MATRIX_BROWSER_EXECUTABLE: discovery.executable.path },
     profileRoot,
     persistDelayMs: 15,
+    launchTimeoutMs: REAL_BROWSER_LAUNCH_TIMEOUT_MS,
     allowLocalOrigins: [server.baseUrl, unusedOrigin],
   })
   t.after(async () => {
@@ -1075,6 +1078,7 @@ test('browser executor (real local Edge/Chrome): persistent profiles, tabs, elem
     env,
     profileRoot,
     persistDelayMs: 15,
+    launchTimeoutMs: REAL_BROWSER_LAUNCH_TIMEOUT_MS,
     allowLocalOrigins: [server.baseUrl],
   })
   t.after(async () => {
@@ -1577,6 +1581,7 @@ test('browser live screencast (real local Edge/Chrome): animated frames, sequenc
     env: { ...process.env, MATRIX_BROWSER_EXECUTABLE: discovery.executable.path },
     profileRoot,
     persistDelayMs: 15,
+    launchTimeoutMs: REAL_BROWSER_LAUNCH_TIMEOUT_MS,
     allowLocalOrigins: [server.baseUrl],
   })
   t.after(async () => {
