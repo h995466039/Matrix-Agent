@@ -71,7 +71,7 @@ jobs:
     env:
       # Keep the built-UI release gates off developer paths and shared state.
       # `runner` context is not available in job-level env; use the workspace.
-      RELAY_TEST_ROOT: ${{ github.workspace }}/../relay-studio-release
+      RELAY_TEST_ROOT: ${{ github.workspace }}/relay-studio-release
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -97,5 +97,5 @@ jobs:
         if: always()
         with:
           name: studio-release-e2e-diagnostics
-          path: ${{ github.workspace }}/../relay-studio-release
+          path: ${{ github.workspace }}/relay-studio-release
           if-no-files-found: ignore

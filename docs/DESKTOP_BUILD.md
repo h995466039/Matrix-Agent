@@ -1,12 +1,15 @@
 # Matrix Agent 桌面版打包构建指南（Tauri 2）
 
-本文档说明如何在本机开发、构建并打包 Windows 桌面版安装包与免安装便携 ZIP。桌面壳只负责窗口、IPC 桥接和托管现有 Node 后端，React 控制台与后端业务代码保持原样。
+本文档说明如何在本机开发、构建并打包 Windows 桌面版安装包与免安装便携 ZIP，以及如何通过 GitHub Actions 构建 macOS DMG。桌面壳只负责窗口、IPC 桥接和托管现有 Node 后端，React 控制台与后端业务代码保持原样。
+
+> macOS 由 `src-tauri/tauri.macos.conf.json` 配置；`npm run desktop:build` 会生成 `.app` 与 `.dmg`，GitHub Actions 分别使用 `macos-15`（arm64）和 `macos-15-intel`（x64）构建双架构包。当前 macOS 产物为 ad-hoc 签名、未公证。
 
 相关文件：
 
 | 路径 | 作用 |
 |---|---|
 | `src-tauri/tauri.conf.json` | 应用标识、图标、NSIS 打包与资源映射 |
+| `src-tauri/tauri.macos.conf.json` | macOS 专用打包目标、最低系统版本与签名配置 |
 | `src-tauri/Cargo.toml` / `Cargo.lock` | Rust 依赖锁（Tauri 2.13.x、dialog/notification 插件） |
 | `src-tauri/build.rs` | 声明桌面命令清单，生成 ACL 权限 |
 | `src-tauri/capabilities/default.json` | 放行 `127.0.0.1:4080` 远程页面与桌面命令 |
@@ -20,6 +23,8 @@
 ---
 
 ## 1. 构建环境要求
+
+下表为 Windows 本机构建要求；macOS CI 使用 GitHub 托管 runner 自带的 Xcode Command Line Tools 与 Node 24.9.0。
 
 | 组件 | 要求 | 说明 |
 |---|---|---|
@@ -69,14 +74,16 @@ npm run desktop:dev
 # 只刷新暂存资源
 npm run desktop:prepare
 
-# 完整打包 NSIS 安装包（推荐）
+# 完整打包当前平台安装包（Windows NSIS / macOS DMG，推荐）
 npm run desktop:build
 
-# 免安装便携 ZIP（不触发 NSIS 工具下载）
+# Windows 免安装便携 ZIP（不触发 NSIS 工具下载）
 npm run desktop:portable
 ```
 
 > `tauri.conf.json` 没有配置 `beforeBuildCommand`，所以直接执行 `npx tauri build` 前需先手动执行 `npm run build && npm run desktop:prepare`。日常统一使用 `npm run desktop:build`。
+>
+> 在 macOS 上，`npm run desktop:build` 会合并 `tauri.macos.conf.json`，产物位于 `src-tauri/target/release/bundle/macos/` 与 `src-tauri/target/release/bundle/dmg/`；GitHub Actions 构建时还会对内置 Node 与 `node-pty` 等 Mach-O 资源执行 ad-hoc 签名。
 >
 > 只编译调试程序、不打安装包时可用：`npx tauri build --debug --no-bundle`（输出 `src-tauri/target/debug/matrix-agent.exe`，运行时读取仓库内 `backend/` 与 `frontend/dist`）。
 
@@ -334,6 +341,7 @@ Remove-Item "$env:APPDATA\com.matrixrelay.agent" -Recurse -Force -ErrorAction Si
 - [ ] `npm run desktop:build` 成功，记录安装包大小与 SHA-256
 - [ ] `npm run desktop:portable` 成功，记录 ZIP 大小与 SHA-256，并按 §7.2 做全新解压验收
 - [ ] 在干净的 Windows 机器/虚拟机上执行 §7.2 安装、启动、关闭、卸载流程
+- [ ] 在 Apple Silicon 与 Intel macOS 上安装 DMG，验证启动、后端就绪、退出与清理流程
 - [ ] 覆盖安装旧版本验证升级路径与 `%APPDATA%\com.matrixrelay.agent\data` 数据保留
 - [ ] 安全软件扫描与代码签名校验（配置签名环境变量后执行 `scripts/verify-studio-release.ps1 -RequireSignature`）
 
@@ -345,5 +353,5 @@ Remove-Item "$env:APPDATA\com.matrixrelay.agent" -Recurse -Force -ErrorAction Si
 - 便携 ZIP 由 Windows 自带 PowerShell `Compress-Archive` 生成，使用 Windows 资源管理器或 `Expand-Archive` 解压；文件名含空格，建议用引号处理路径。
 - 端口固定 `4080`、远程页面权限白名单固定为 `127.0.0.1:4080` / `localhost:4080`；如需动态端口，应改为 Tauri 自定义协议加载前端并把 API 基址指向本地后端。
 - Alt+F4 / 任务栏关闭目前直接退出，不触发前端“仍有运行中节点”确认；可在 Rust `CloseRequested` 中转发给前端补齐。
-- 尚未提供 macOS / Linux 打包配置（`bundle.targets` 当前仅 `nsis`）。
-- 若后续 CI 构建：使用 `windows-latest` runner，安装 Node 24+ 与 Rust MSVC，并缓存 `~/.cargo`、`src-tauri/target`、`%LOCALAPPDATA%\tauri`；拉取工具失败时同样设置镜像变量。
+- macOS 已提供 Apple Silicon / Intel DMG 打包配置，当前为 ad-hoc 签名且未公证；Linux 尚未提供打包配置。
+- GitHub Actions 的 `Desktop Release` 使用 `windows-latest` 构建 Windows 包，使用 `macos-15` / `macos-15-intel` 构建双架构 DMG；推送 `v*` 标签时由 `publish-release` 汇总发布。

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://img.shields.io/badge/platform-Windows%20x64-4f7cff?style=flat-square"><img src="https://img.shields.io/badge/platform-Windows%20x64-4f7cff?style=flat-square" alt="Platform: Windows x64" /></a>
+  <a href="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-4f7cff?style=flat-square"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-4f7cff?style=flat-square" alt="Platform: Windows | macOS" /></a>
   <a href="https://img.shields.io/badge/Tauri-2-7b6cf5?style=flat-square"><img src="https://img.shields.io/badge/Tauri-2-7b6cf5?style=flat-square" alt="Tauri 2" /></a>
   <a href="https://img.shields.io/badge/Node.js-%E2%89%A524.9-339933?style=flat-square"><img src="https://img.shields.io/badge/Node.js-%E2%89%A524.9-339933?style=flat-square" alt="Node.js >= 24.9" /></a>
   <a href="https://img.shields.io/badge/version-0.2.0%20candidate-7b6cf5?style=flat-square"><img src="https://img.shields.io/badge/version-0.2.0%20candidate-7b6cf5?style=flat-square" alt="Version 0.2.0 candidate" /></a>
@@ -22,7 +22,7 @@
 <p align="center">
   <a href="https://h995466039.github.io/Matrix-Agent/"><strong>介绍页</strong></a> ·
   <a href="https://h995466039.github.io/Matrix-Agent/#workbench">16 秒演示</a> ·
-  <a href="https://github.com/h995466039/Matrix-Agent/releases"><strong>下载 Windows 版</strong></a> ·
+  <a href="https://github.com/h995466039/Matrix-Agent/releases"><strong>下载桌面版</strong></a> ·
   <a href="#方案全景">方案</a> ·
   <a href="#system-one-辅助决策与分发">System One</a> ·
   <a href="#快速开始">快速开始</a> ·
@@ -141,7 +141,7 @@ flowchart TB
 - **终端、浏览器与 SSH**：真实 PTY 终端 + xterm；内嵌 Edge/Chrome 浏览器支持多标签、Console / Network；SSH 工作台基于系统 OpenSSH，支持远程文件、worktree 与端口转发。
 - **图片与附件**：图片粘贴、查看、标注与多轮图片历史；文本/代码附件内联，附件正文不写入时间线或后续历史。
 - **自动化与扩展**：自定义 RRULE（IANA 时区）、运行前真实预检与失败重试；真实 MCP 客户端（stdio / HTTP、工具同步与调用、资源与提示词）；本地声明式插件市场；从 Orca 只读导入项目、供应商、SSH、Bot 与自动化。
-- **Windows 桌面与 CLI**：Tauri 2 打包便携 ZIP 与 NSIS 安装包，内置 Node 与零额外依赖的 `matrix` CLI；GitHub Actions 自动构建，推 `v*` 标签发布 Release。
+- **Windows / macOS 桌面与 CLI**：Tauri 2 在 Windows 上打包便携 ZIP 与 NSIS 安装包，在 macOS 上生成 Apple Silicon / Intel 双架构 DMG；内置 Node 与零额外依赖的 `matrix` CLI。GitHub Actions 自动构建，推 `v*` 标签发布 Release。
 - **本地优先**：控制面只监听 `127.0.0.1:4080`，数据保存在本机 SQLite；外部密钥只用 `env:MATRIX_STUDIO_KEY_<NAME>` 引用；子进程环境过滤、日志脱敏与进程树清理。
 
 ## 看它跑起来
@@ -169,7 +169,7 @@ flowchart TB
 ## 架构
 
 ```text
-Windows 桌面（Tauri 2 / WebView2 / React 19）
+桌面端（Tauri 2 / WebView2 / WKWebView / React 19）
         │ HTTP · SSE · window.relayDesktop
         ▼
 本机控制面（Fastify 5 · 127.0.0.1:4080）
@@ -199,11 +199,11 @@ Windows 桌面（Tauri 2 / WebView2 / React 19）
 
 ## 快速开始
 
-**环境要求**：Node.js `>= 24.9.0`（使用内置 `node:sqlite`）、支持 `git worktree` 的 Git。桌面打包额外需要稳定版 Rust、Windows 10/11 和 WebView2 Runtime。
+**环境要求**：Node.js `>= 24.9.0`（使用内置 `node:sqlite`）、支持 `git worktree` 的 Git。桌面打包额外需要稳定版 Rust；Windows 10/11 需要 WebView2 Runtime，macOS 需要 13.5 或更高版本。
 
 ### 直接下载桌面版
 
-从 [Releases](https://github.com/h995466039/Matrix-Agent/releases) 下载 Windows x64 便携 ZIP 或 NSIS 安装包。便携版解压到可写目录后双击 `Matrix Agent.exe`，不需要系统预装 Node.js。
+从 [Releases](https://github.com/h995466039/Matrix-Agent/releases) 下载 Windows x64 便携 ZIP、NSIS 安装包，或 macOS DMG（Apple Silicon / Intel）。便携版解压到可写目录后双击 `Matrix Agent.exe`，不需要系统预装 Node.js；macOS 当前为 ad-hoc 签名且未公证，首次打开可能需要在“系统设置 → 隐私与安全性”中允许。
 
 首次启动不会进入演示模式。默认会把本机 Magpie OpenCode Go 代理（`http://127.0.0.1:3425/v1`）登记为一个目标；也可以在「设置 → 供应商」接入自己的 OpenAI 协议服务，或让本机已登录的 OpenCode 作为模型入口。
 
@@ -224,11 +224,11 @@ npm run dev
 ### 打包桌面版
 
 ```bash
-npm run desktop:portable   # 便携 ZIP → artifacts/desktop/
-npm run desktop:build      # NSIS 安装包 → src-tauri/target/release/bundle/nsis/
+npm run desktop:portable   # Windows 便携 ZIP → artifacts/desktop/
+npm run desktop:build      # Windows NSIS 或 macOS DMG（由平台配置决定）
 ```
 
-默认输出未签名包；支持通过 `MATRIX_SIGN_CERT_THUMBPRINT` 或 `MATRIX_SIGN_PFX_PATH`（+ `MATRIX_SIGN_PFX_PASSWORD`）执行 Authenticode 签名。
+Windows 默认输出未签名包，支持通过 `MATRIX_SIGN_CERT_THUMBPRINT` 或 `MATRIX_SIGN_PFX_PATH`（+ `MATRIX_SIGN_PFX_PASSWORD`）执行 Authenticode 签名；macOS 当前使用 ad-hoc 签名且未公证。
 
 ### matrix CLI
 
@@ -263,7 +263,7 @@ npm run test:acceptance  # HTTP + Playwright 验收（首次需安装 Chromium�
 - 只想要一个网页聊天工具或移动端 App（这个项目不做移动端）。
 - 希望安装后无需配置模型、外部 CLI 或 System One 服务就能完成所有工作。
 - 希望 Agent 自动合并、推送和发布，不需要人工确认。
-- 需要正式版的稳定承诺。当前是 0.2.0 候选版，安装包默认未签名。
+- 需要正式版的稳定承诺。当前是 0.2.0 候选版，桌面安装包尚未配置正式代码签名。
 
 ## 当前限制
 
@@ -271,7 +271,7 @@ npm run test:acceptance  # HTTP + Playwright 验收（首次需安装 Chromium�
 - OpenCode Go 和 HTTP 模型按各自账号与上游规则计费，附件正文会发往所选上游。
 - 完全访问模式只跳过当前会话的工具审批，不扩大工具目录；本地命令、终端、SSH 和浏览器工具不是系统沙箱。
 - 定时与重试依赖应用运行时，应用关闭期间不会触发；SSH 远程任务入口独立于本地 Studio 调度器。
-- 安装包默认未签名，Windows SmartScreen 可能提示，请从可信来源下载并核对 SHA-256。
+- Windows 安装包默认未签名，SmartScreen 可能提示；macOS 为 ad-hoc 签名且未公证，Gatekeeper 可能要求手动放行。请从可信来源下载并核对 SHA-256。
 - 0.2.0 候选版接口和界面仍可能调整；升级前请完全退出旧实例并备份完整的 `data/` 目录。
 
 ## 文档

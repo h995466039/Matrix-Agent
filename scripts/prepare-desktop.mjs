@@ -4,6 +4,7 @@
 // this script only matters for `npm run desktop:build`.
 import { execSync } from 'node:child_process'
 import {
+  chmodSync,
   copyFileSync,
   cpSync,
   existsSync,
@@ -129,6 +130,9 @@ const needsNode =
   statSync(nodeDestination).size !== statSync(nodeSource).size
 if (needsNode) {
   copyFileSync(nodeSource, nodeDestination)
+}
+if (process.platform !== 'win32') {
+  chmodSync(nodeDestination, 0o755)
 }
 
 function sizeOf(target) {
