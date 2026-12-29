@@ -149,9 +149,10 @@
 @container control (max-width: 864px) {
   .cockpit-stage { display: flex; flex-direction: column; padding: 0 var(--gutter) 30px; gap: 16px; }
   .cockpit-heading { margin: 15px 0 0; order: 0; }
-  .cockpit-main, .cockpit-side { display: contents; }
+  .wr-root .cockpit-stage .cockpit-main, .cockpit-side { display: contents; }
   .turn-graph, .turn-empty { order: 1; }
   .turn-focus { order: 2; }
+  .wr-root .cockpit-stage .cockpit-main > .cockpit-tasks { order: 4; }
   .turn-inspector { background: var(--bg-sidebar); padding: 16px; border-radius: 11px; border: 1px solid var(--border-subtle); }
   .turn-inspector h2 { margin-bottom: 14px; }
   .turn-inspector dl { margin: 14px 0; gap: 9px 14px; }

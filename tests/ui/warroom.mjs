@@ -196,7 +196,7 @@ async function workbenchV4(ctx) {
   step('workbench-with-work')
   const { space } = await ordersSpace(ctx)
   const created = ok(await api('POST', `/spaces/${space.id}/tasks`, {
-    name: 'MODE:SLEEP 结算核对', brief: 'MODE:SLEEP 核对结算接口', intent: 'build', owner: 'Operator',
+    name: 'MODE:SLEEP_ANALYSIS 结算核对', brief: 'MODE:SLEEP_ANALYSIS 核对结算接口', intent: 'build', owner: 'Operator',
   }), 'create running task')
   assert.ok(created.mission.id)
   await page.goto('/')

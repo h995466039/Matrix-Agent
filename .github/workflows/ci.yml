@@ -22,6 +22,8 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
       - run: npm test
+        env:
+          MATRIX_BROWSER_DISABLE_SANDBOX: '1'
 
   frontend:
     runs-on: ubuntu-latest

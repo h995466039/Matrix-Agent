@@ -37,6 +37,7 @@ interface CapturedSpawn {
   env: NodeJS.ProcessEnv
   configContent: string | null
   workEntries: string[]
+  rootMode: number | null
 }
 
 function writeFixtureScript(
@@ -70,6 +71,7 @@ function createFakeSpawn(
     const rawConfigDir = env.OPENCODE_CONFIG_DIR
     const configDir = typeof rawConfigDir === 'string' ? rawConfigDir : ''
     const configPath = configDir ? path.join(configDir, 'opencode.json') : ''
+    const tempRoot = cwd ? path.dirname(cwd) : ''
     captures.push({
       command,
       args: [...args],
@@ -78,6 +80,8 @@ function createFakeSpawn(
       configContent:
         configPath && fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : null,
       workEntries: cwd && fs.existsSync(cwd) ? fs.readdirSync(cwd) : [],
+      rootMode:
+        tempRoot && fs.existsSync(tempRoot) ? fs.statSync(tempRoot).mode & 0o777 : null,
     })
     return spawn(process.execPath, [scriptPath, promptFile], {
       cwd: options.cwd,
@@ -517,7 +521,7 @@ emit({ type: 'text', timestamp: 1, sessionID: 'ses_data', part: { id: 'p1', type
   assert.equal(fs.existsSync(expectedTempRoot), true)
   if (process.platform !== 'win32') {
     assert.equal(fs.statSync(expectedTempRoot).mode & 0o777, 0o700)
-    assert.equal(fs.statSync(path.dirname(captured.cwd)).mode & 0o777, 0o700)
+    assert.equal(captured.rootMode, 0o700)
   }
   assert.equal(fs.existsSync(path.dirname(captured.cwd)), false, 'temporary root must be removed')
   assert.deepEqual(warnings, [])

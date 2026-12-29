@@ -79,11 +79,15 @@ export async function workspaceSmoke({ page, baseUrl, harness }) {
   await page.getByRole('dialog').getByText(draft, { exact: true }).waitFor()
   await page.keyboard.press('Escape')
   await button('展开侧边栏').click()
+  const themeBefore = await page.locator('html').getAttribute('data-theme')
   await button('切换主题').click()
+  await page.waitForFunction(theme => document.documentElement.getAttribute('data-theme') !== theme, themeBefore)
+  const themeAfter = await page.locator('html').getAttribute('data-theme')
+  assert.ok(['light', 'dark'].includes(themeAfter))
+  assert.notEqual(themeAfter, themeBefore)
   await button('切换语言').click()
   await button('Workspace', page.locator('aside')).click()
   await page.getByRole('heading', { name: 'Mission control' }).waitFor()
-  assert.equal(await page.locator('html').getAttribute('data-theme'), 'light')
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 844 })
     const overflowing = await page.locator('.desk-scroll, .control-panel').evaluateAll(regions =>

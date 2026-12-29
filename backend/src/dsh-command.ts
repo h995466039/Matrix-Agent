@@ -25,7 +25,7 @@ const WORKSPACE_ISOLATION_FAILURE =
 export function isDshTuiCommand(command: string): boolean {
   const trimmed = command.trim()
   if (!trimmed) return false
-  const basename = path.basename(trimmed).replace(EXECUTABLE_EXTENSION, '').toLowerCase()
+  const basename = path.win32.basename(trimmed).replace(EXECUTABLE_EXTENSION, '').toLowerCase()
   return basename === 'dsh-tui'
 }
 

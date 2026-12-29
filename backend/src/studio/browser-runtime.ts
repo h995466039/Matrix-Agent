@@ -2000,6 +2000,7 @@ export interface BrowserSessionOptions {
   initialLocalPreviewOrigin?: string | null
   allowDownloads?: boolean
   downloadDir?: string | null
+  disableSandbox?: boolean
   onDownload?: (event: BrowserDownloadEvent) => void
   onUpdate?: (session: BrowserSession) => void
   onUnexpectedClose?: (session: BrowserSession) => void
@@ -2069,6 +2070,7 @@ export class BrowserSession {
   private readonly persistentProfileDir: string | null
   private readonly allowDownloads: boolean
   private readonly downloadDir: string | null
+  private readonly disableSandbox: boolean
   private readonly onDownload?: (event: BrowserDownloadEvent) => void
   private readonly onUpdate?: (session: BrowserSession) => void
   private readonly onUnexpectedClose?: (session: BrowserSession) => void
@@ -2138,6 +2140,7 @@ export class BrowserSession {
     this.persistentProfileDir = options.persistentProfileDir ?? null
     this.allowDownloads = options.allowDownloads === true && Boolean(options.downloadDir)
     this.downloadDir = options.downloadDir ? path.resolve(options.downloadDir) : null
+    this.disableSandbox = process.platform === 'linux' && options.disableSandbox === true
     this.onDownload = options.onDownload
     this.keepProfileFlag =
       this.profileMode === 'persistent' ? Boolean(options.keepProfileOnClose) : false
@@ -2256,7 +2259,10 @@ export class BrowserSession {
       '--remote-allow-origins=*',
       'about:blank',
     ]
-    if (process.platform === 'linux') args.unshift('--disable-dev-shm-usage')
+    if (process.platform === 'linux') {
+      args.unshift('--disable-dev-shm-usage')
+      if (this.disableSandbox) args.unshift('--no-sandbox')
+    }
     return args
   }
 
@@ -6863,6 +6869,7 @@ export interface BrowserRuntimeOptions {
   allowLocalOrigins?: readonly string[]
   maxProfileBytes?: number
   controlPlanePort?: number
+  disableSandbox?: boolean
   /** Root directory for controlled download folders (<downloadRoot>/<browserId>/). */
   downloadRoot?: string
   onDownload?: (event: BrowserDownloadEvent) => void
@@ -6880,6 +6887,7 @@ export class BrowserRuntime {
   private readonly persistDelayMs: number
   private readonly urlPolicy: BrowserUrlPolicy
   private readonly maxProfileBytes: number
+  private readonly disableSandbox: boolean
   private readonly downloadRoot: string | null
   private readonly onDownload?: (event: BrowserDownloadEvent) => void
   private readonly sessions = new Map<string, BrowserSession>()
@@ -6919,6 +6927,9 @@ export class BrowserRuntime {
     this.downloadRoot = options.downloadRoot ? path.resolve(options.downloadRoot) : null
     this.onDownload = options.onDownload
     const sourceEnv = options.env ?? process.env
+    this.disableSandbox =
+      process.platform === 'linux' &&
+      (options.disableSandbox ?? sourceEnv.MATRIX_BROWSER_DISABLE_SANDBOX === '1')
     const envOrigins = (sourceEnv.MATRIX_BROWSER_ALLOW_LOCAL_ORIGINS ?? '')
       .split(',')
       .map((entry) => entry.trim())
@@ -7161,6 +7172,7 @@ export class BrowserRuntime {
       keepProfileOnClose: options.keepProfileOnClose === true,
       urlPolicy: this.urlPolicy,
       maxProfileBytes: this.maxProfileBytes,
+      disableSandbox: this.disableSandbox,
       initialLocalPreviewOrigin: initialResolution.previewOrigin,
       allowDownloads: options.allowDownloads === true,
       downloadDir,

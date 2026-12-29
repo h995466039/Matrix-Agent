@@ -2178,7 +2178,11 @@ export class AgentSessionRuntime implements AgentSessionPort {
       live.dataSub = pty.onData((data) => this.handleData(live, epoch, data))
       live.exitSub = pty.onExit((event) => {
         const code = typeof event.exitCode === 'number' ? event.exitCode : null
-        const signal = event.signal === undefined || event.signal === null ? null : String(event.signal)
+        const rawSignal = event.signal
+        const signal =
+          rawSignal === undefined || rawSignal === null || rawSignal === 0 || rawSignal === '0'
+            ? null
+            : String(rawSignal)
         this.handleExit(live, epoch, code, signal)
       })
       if (!live.pid) await waitForPtyPid(pty, 1500)

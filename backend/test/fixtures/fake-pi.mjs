@@ -856,7 +856,23 @@ if (prompt.includes('## Collaborative verification round')) {
   process.exit(0)
 }
 
-if (prompt.includes('## Plan alignment round')) {
+if (prompt.includes('MODE:SLEEP_ANALYSIS')) {
+  emit({
+    type: 'message_update',
+    assistantMessageEvent: {
+      type: 'text_delta',
+      contentIndex: 0,
+      delta: 'Waiting on long-running analysis',
+    },
+  })
+  process.stderr.write('fake-pi: sleeping during analysis until terminated\n')
+  const timer = setInterval(() => {}, 1000)
+  process.on('SIGTERM', () => {
+    clearInterval(timer)
+    process.stderr.write('fake-pi: received SIGTERM\n')
+    process.exit(143)
+  })
+} else if (prompt.includes('## Plan alignment round')) {
   const planVersion = Number(prompt.match(/Plan: v(\d+)/)?.[1] ?? 1)
   const revise = prompt.includes('PLAN_REVISE') && planVersion === 1
   fs.mkdirSync(path.join(process.cwd(), '.relay'), { recursive: true })
