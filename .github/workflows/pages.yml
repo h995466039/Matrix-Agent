@@ -23,7 +23,7 @@ jobs:
     outputs:
       pages_enabled: ${{ steps.check.outputs.enabled }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check whether GitHub Pages is enabled
         id: check
