@@ -47,7 +47,7 @@ jobs:
       - name: Build NSIS installer
         run: npx tauri build --bundles nsis
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: matrix-agent-windows-x64
           path: |
@@ -127,7 +127,7 @@ jobs:
           cp src-tauri/target/release/bundle/dmg/*.dmg artifacts/desktop/macos/
           (cd artifacts/desktop/macos && shasum -a 256 *.dmg > "matrix-agent-macos-${{ matrix.arch }}.sha256")
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: matrix-agent-macos-${{ matrix.arch }}
           path: artifacts/desktop/macos/

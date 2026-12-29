@@ -59,7 +59,7 @@ jobs:
         env:
           RELAY_REPORT_DIR: ${{ runner.temp }}/relay-ui-reports
           RELAY_TEST_ROOT: ${{ runner.temp }}/relay-acceptance
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: relay-acceptance-report
@@ -93,7 +93,7 @@ jobs:
         run: node tests/e2e/studio-provider-integration.mjs
       - name: Studio target and draft regression (isolated profile and repositories)
         run: node tests/e2e/studio-target-draft-regression.mjs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: studio-release-e2e-diagnostics
