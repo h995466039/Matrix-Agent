@@ -19,7 +19,7 @@ import {
   type StudioWorktreeItem,
   type WorktreeListResult,
 } from '../src/studio/worktree-routes.js'
-import { createTempGitRepo, makeTempDir } from './helper.js'
+import { createTempGitRepo, createTestApp, makeTempDir } from './helper.js'
 
 const BASE = '/api/v1'
 const PROJECT_ID = 'PRJ-WT'
@@ -174,11 +174,12 @@ async function createHarness(t: TestContext): Promise<Harness> {
 async function getWorktrees(
   app: FastifyInstance,
   conversationId?: string,
+  projectId = PROJECT_ID,
 ): Promise<WorktreeListResult> {
   const query = conversationId ? `?conversationId=${encodeURIComponent(conversationId)}` : ''
   const response = await app.inject({
     method: 'GET',
-    url: `${BASE}/studio/projects/${PROJECT_ID}/worktrees${query}`,
+    url: `${BASE}/studio/projects/${projectId}/worktrees${query}`,
   })
   assert.equal(response.statusCode, 200, response.body)
   return response.json().data as WorktreeListResult
@@ -188,10 +189,11 @@ async function createWorktree(
   app: FastifyInstance,
   body: Record<string, unknown>,
   key = idempotencyKey(),
+  projectId = PROJECT_ID,
 ): Promise<StudioWorktreeItem> {
   const response = await app.inject({
     method: 'POST',
-    url: `${BASE}/studio/projects/${PROJECT_ID}/worktrees`,
+    url: `${BASE}/studio/projects/${projectId}/worktrees`,
     headers: { 'idempotency-key': key },
     payload: body,
   })
@@ -204,10 +206,11 @@ async function deleteWorktree(
   id: string,
   body: Record<string, unknown>,
   key = idempotencyKey('del'),
+  projectId = PROJECT_ID,
 ) {
   return app.inject({
     method: 'DELETE',
-    url: `${BASE}/studio/projects/${PROJECT_ID}/worktrees/${encodeURIComponent(id)}`,
+    url: `${BASE}/studio/projects/${projectId}/worktrees/${encodeURIComponent(id)}`,
     headers: { 'idempotency-key': key },
     payload: body,
   })
@@ -627,4 +630,163 @@ test('terminal runtime starts inside a listed controlled linked worktree and pre
   const traversal = await createTerminal('../outside')
   assert.equal(traversal.statusCode, 403, traversal.body)
   assert.equal(traversal.json().error.code, 'PATH_NOT_ALLOWED')
+})
+
+test('starts worktree conversations with frozen location, replay and deletion guard', async (t) => {
+  const root = makeTempDir('relay-worktree-conversation-')
+  // A project can itself be registered from a linked checkout, with a .git file.
+  const primary = createTempGitRepo(root, 'api-worktree-repo')
+  const repo = path.join(root, 'registered worktree')
+  git(primary, ['worktree', 'add', '-b', 'feature/registered', repo, 'HEAD'])
+  const instance = await createTestApp(root)
+  t.after(instance.close)
+  const { app, services } = instance
+  const projectResponse = await app.inject({
+    method: 'POST',
+    url: `${BASE}/projects`,
+    payload: { code: 'WTA', name: 'Worktree API', path: repo, allowedHarnesses: ['PI'] },
+  })
+  assert.equal(projectResponse.statusCode, 201, projectResponse.body)
+  const projectId = projectResponse.json().data.project.id as string
+  const worktree = await createWorktree(app, {
+    name: 'api-conv', branch: 'feature/api-conv',
+  }, idempotencyKey(), projectId)
+  const startUrl = `${BASE}/studio/projects/${projectId}/worktrees/${worktree.id}/conversations`
+  const body = {
+    expectedHead: worktree.head,
+    expectedBranch: worktree.branch,
+    initialPermission: 'full_access',
+  }
+  const stale = await app.inject({
+    method: 'POST',
+    url: startUrl,
+    headers: { 'idempotency-key': idempotencyKey('start') },
+    payload: { ...body, expectedHead: '0'.repeat(40) },
+  })
+  assert.equal(stale.statusCode, 409, stale.body)
+  assert.equal(stale.json().error.code, 'VERSION_CONFLICT')
+  const key = idempotencyKey('start')
+  const started = await app.inject({ method: 'POST', url: startUrl, headers: { 'idempotency-key': key }, payload: body })
+  assert.equal(started.statusCode, 201, started.body)
+  const conversation = started.json().data.conversation as { id: string }
+  const linked = services.db.prepare(
+    'SELECT project_id, worktree_path, branch, base_commit FROM studio_conversation_worktrees WHERE conversation_id = ?',
+  ).get(conversation.id) as { project_id: string; worktree_path: string; branch: string; base_commit: string }
+  assert.deepEqual({ ...linked }, {
+    project_id: projectId,
+    worktree_path: worktree.path,
+    branch: worktree.branch,
+    base_commit: worktree.head,
+  })
+  const permission = services.db.prepare(
+    'SELECT mode FROM studio_session_permissions WHERE cid = ?',
+  ).get(conversation.id) as { mode: string }
+  assert.equal(permission.mode, 'full_access')
+  const frozen = await getWorktrees(app, conversation.id, projectId)
+  assert.equal(frozen.conversationWorktreeId, worktree.id)
+  assert.deepEqual(frozen.items.filter((entry) => entry.id === 'main').map((entry) => entry.path), [repo])
+  const replay = await app.inject({ method: 'POST', url: startUrl, headers: { 'idempotency-key': key }, payload: body })
+  assert.equal(replay.statusCode, 201, replay.body)
+  assert.equal(replay.json().data.conversation.id, conversation.id)
+  const listed = await getWorktrees(app, undefined, projectId)
+  const item = listed.items.find((entry) => entry.id === worktree.id)
+  assert.ok(item)
+  assert.equal(item.linkedConversationId, conversation.id)
+  assert.equal(item.canDelete, false)
+  assert.match(item.deleteBlockedReason ?? '', /已关联会话/)
+  const blocked = await deleteWorktree(app, worktree.id, { expectedHead: worktree.head, confirm: true }, idempotencyKey('del'), projectId)
+  assert.equal(blocked.statusCode, 409, blocked.body)
+  assert.equal(blocked.json().error.code, 'RESOURCE_IN_USE')
+  assert.ok(fs.existsSync(worktree.path))
+
+  const branchResponse = await app.inject({
+    method: 'POST',
+    url: `${BASE}/studio/conversations/${conversation.id}/branch`,
+    headers: { 'idempotency-key': idempotencyKey('branch') },
+    payload: {},
+  })
+  assert.equal(branchResponse.statusCode, 201, branchResponse.body)
+  const branchConversation = branchResponse.json().data.conversation as { id: string }
+  assert.notEqual(branchConversation.id, conversation.id)
+  const branchLinked = services.db.prepare(
+    'SELECT project_id, worktree_path, branch, base_commit FROM studio_conversation_worktrees WHERE conversation_id = ?',
+  ).get(branchConversation.id) as { project_id: string; worktree_path: string; branch: string; base_commit: string }
+  assert.deepEqual({ ...branchLinked }, {
+    project_id: projectId,
+    worktree_path: worktree.path,
+    branch: worktree.branch,
+    base_commit: worktree.head,
+  })
+  const sharedUsage = await getWorktrees(app, branchConversation.id, projectId)
+  assert.equal(sharedUsage.conversationWorktreeId, worktree.id)
+  const sharedItem = sharedUsage.items.find((entry) => entry.id === worktree.id)
+  assert.ok(sharedItem)
+  assert.deepEqual(
+    [...sharedItem.conversationIds].sort(),
+    [branchConversation.id, conversation.id].sort(),
+  )
+  assert.equal(sharedItem.canStartConversation, false)
+  assert.equal(sharedUsage.items.filter((entry) => !entry.isMain).length, 1)
+  const secondStart = await app.inject({
+    method: 'POST',
+    url: startUrl,
+    headers: { 'idempotency-key': idempotencyKey('start-again') },
+    payload: body,
+  })
+  assert.equal(secondStart.statusCode, 409, secondStart.body)
+  assert.equal(secondStart.json().error.code, 'RESOURCE_IN_USE')
+
+  const markerName = 'linked-worktree-marker.txt'
+  const mainHead = git(repo, ['rev-parse', 'HEAD'])
+  fs.writeFileSync(path.join(worktree.path, markerName), 'fixture-only marker\n', 'utf8')
+  git(worktree.path, ['add', markerName])
+  git(worktree.path, ['commit', '-m', 'test: local fixture-only marker'])
+  const markerHead = git(worktree.path, ['rev-parse', 'HEAD'])
+  assert.notEqual(markerHead, mainHead)
+  const next = await createWorktree(app, {
+    name: 'next-step', branch: 'feature/next-step', conversationId: conversation.id,
+  }, idempotencyKey(), projectId)
+  assert.equal(next.head, markerHead, 'a blank base resolves HEAD in the conversation checkout')
+
+  const projectionResponse = await app.inject({
+    method: 'GET',
+    url: `${BASE}/conversations/${branchConversation.id}`,
+  })
+  assert.equal(projectionResponse.statusCode, 200, projectionResponse.body)
+  const projection = projectionResponse.json().data as {
+    conversation: { revision: number }
+    items: Array<{ seq: number }>
+  }
+  const throughSeq = Math.max(...projection.items.map((entry) => Number(entry.seq)))
+  assert.ok(throughSeq > 0)
+  const forkResponse = await app.inject({
+    method: 'POST',
+    url: `${BASE}/studio/conversations/${branchConversation.id}/forks`,
+    headers: { 'idempotency-key': idempotencyKey('fork') },
+    payload: {
+      expectedConversationRevision: projection.conversation.revision,
+      throughSeq,
+    },
+  })
+  assert.equal(forkResponse.statusCode, 201, forkResponse.body)
+  const forkData = forkResponse.json().data as {
+    conversation: { id: string }
+    worktrees: Array<{
+      projectId: string
+      worktreePath: string
+      baseCommit: string
+      headCommit: string
+    }>
+  }
+  assert.notEqual(forkData.conversation.id, branchConversation.id)
+  const forkWorktree = forkData.worktrees.find((entry) => entry.projectId === projectId)
+  assert.ok(forkWorktree)
+  const forkPath = fs.realpathSync.native(forkWorktree.worktreePath)
+  assert.notEqual(forkPath, fs.realpathSync.native(worktree.path))
+  assert.notEqual(forkPath, fs.realpathSync.native(repo))
+  assert.equal(forkWorktree.baseCommit, markerHead)
+  assert.equal(forkWorktree.headCommit, markerHead)
+  assert.equal(git(forkWorktree.worktreePath, ['rev-parse', 'HEAD']), markerHead)
+  assert.equal(git(repo, ['rev-parse', 'HEAD']), mainHead)
+  assert.equal(fs.existsSync(path.join(forkWorktree.worktreePath, markerName)), true)
 })

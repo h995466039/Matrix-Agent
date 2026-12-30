@@ -29,6 +29,8 @@ const scopeSchema = z
 const createTerminalSchema = z
   .object({
     scope: scopeSchema.optional(),
+    useProjectRoot: z.boolean().optional(),
+    expectedLocationId: z.string().trim().regex(/^[0-9a-f]{64}$/).optional(),
     projectId: z.string().trim().min(1).max(128).optional(),
     worktreeId: z.string().trim().min(1).max(128).optional(),
     shell: z.string().trim().min(1).max(64).optional(),

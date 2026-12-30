@@ -11,6 +11,7 @@ export interface EngineeringViewProps {
   projection: ConversationProjection | null
   conversationId: string | null
   onChanged: () => void
+  onOpenReply: (itemId: string) => void
 }
 
 export default function EngineeringView({
@@ -19,9 +20,17 @@ export default function EngineeringView({
   projection,
   conversationId,
   onChanged,
+  onOpenReply,
 }: EngineeringViewProps) {
   if (view === 'plan') {
-    return <PlanView projection={projection} conversationId={conversationId} onChanged={onChanged} />
+    return (
+      <PlanView
+        projection={projection}
+        conversationId={conversationId}
+        onChanged={onChanged}
+        onOpenReply={onOpenReply}
+      />
+    )
   }
   if (view === 'review') {
     return <ReviewView projection={projection} conversationId={conversationId} onChanged={onChanged} />

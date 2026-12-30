@@ -12,6 +12,12 @@ import type { RelayServices } from '../routes/types.js'
 import { ConversationJournal } from '../work-conversation/store.js'
 import { requireTarget } from './catalog.js'
 import { requireStudioConversationRow, withStudioIdempotency } from './http.js'
+import {
+  checkWorkspaceLocation,
+  conversationProject,
+  requireMemberProject,
+  type WorkspaceProject as ProjectRow,
+} from './conversation-worktree.js'
 import { StudioLockService } from './locks.js'
 
 /** Additive tables for Matrix Studio project actions and docked tools (P1/P2). */
@@ -305,6 +311,7 @@ const gitActionSchema = z
   .object({
     scope: projectScopeSchema,
     action: z.enum(['create_branch', 'stage', 'unstage', 'commit', 'switch_tree', 'switch_branch']),
+    expectedLocationId: z.string().trim().regex(/^[0-9a-f]{64}$/).optional(),
     expectedHead: z.string().trim().min(1).max(128),
     indexDigest: z.string().trim().min(1).max(128),
     paths: z.array(z.string().trim().min(1).max(500)).max(100).optional(),
@@ -343,15 +350,6 @@ const browserRecordsQuerySchema = z
 // ---------------------------------------------------------------------------
 // Row shapes
 // ---------------------------------------------------------------------------
-
-interface ProjectRow {
-  id: string
-  code: string
-  name: string
-  path: string
-  branch: string
-  writer_lock: string | null
-}
 
 interface ProjectActionRow {
   id: string
@@ -997,7 +995,7 @@ export class StudioToolsService {
   private resolveScope(
     conversationId: string,
     scope: StudioScope,
-    options: { requireProject?: boolean } = {},
+    options: { requireProject?: boolean; local?: boolean } = {},
   ): ProjectRow | null {
     if (scope.conversationId !== conversationId) {
       throw validationError(
@@ -1010,23 +1008,9 @@ export class StudioToolsService {
       throw validationError('scope.projectId 必填。', 'scope.projectId is required.', { field: 'scope.projectId' })
     }
     if (!scope.projectId) return null
-    const project = this.db
-      .prepare('SELECT id, code, name, path, branch, writer_lock FROM projects WHERE id = ?')
-      .get(scope.projectId) as unknown as ProjectRow | undefined
-    if (!project) throw notFound('项目', scope.projectId)
-    const member = this.db
-      .prepare('SELECT 1 AS ok FROM work_conversation_members WHERE work_conversation_id = ? AND project_id = ?')
-      .get(conversationId, scope.projectId) as { ok: number } | undefined
-    if (!member) {
-      throw new ApiError(
-        422,
-        'TARGET_SCOPE_MISMATCH',
-        `项目 ${scope.projectId} 不在会话 ${conversationId} 的范围内。`,
-        `Project ${scope.projectId} is outside conversation ${conversationId}.`,
-        { conversationId, projectId: scope.projectId },
-      )
-    }
-    return project
+    if (options.local) return conversationProject(this.db, conversationId, scope.projectId)
+    requireMemberProject(this.db, conversationId, scope.projectId)
+    return null
   }
 
   private emitToolUpdated(conversationId: string, toolId: string, state: string, revision: number): void {
@@ -1079,7 +1063,7 @@ export class StudioToolsService {
 
   createProjectAction(conversationId: string, body: z.infer<typeof projectActionSchema>) {
     this.requireConversation(conversationId, true)
-    const project = this.resolveScope(conversationId, body.scope, { requireProject: true })!
+    const project = this.resolveScope(conversationId, body.scope, { requireProject: true, local: true })!
     requireTarget(
       this.db,
       { kind: body.actor.kind, id: body.actor.id, version: body.actor.version },
@@ -1303,7 +1287,7 @@ export class StudioToolsService {
     if (scope.conversationId !== conversationId) {
       throw versionConflict('项目动作作用域已失效。', 'The project action scope is no longer valid.', { actionId })
     }
-    const project = this.resolveScope(conversationId, scope, { requireProject: true })!
+    const project = this.resolveScope(conversationId, scope, { requireProject: true, local: true })!
     requireTarget(
       this.db,
       { kind: actor.kind, id: actor.id, version: actor.version },
@@ -1850,9 +1834,16 @@ export class StudioToolsService {
     let branch = branchRes.ok ? branchRes.stdout.trim() : ''
     if (!branch) branch = head ? 'HEAD' : 'main'
     const statusRes = runGitSafe(project.path, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])
-    const files = parsePorcelainStatus(statusRes.ok ? statusRes.stdout : '')
     const indexDigest = this.gitIndexDigest(project)
+    if (!statusRes.ok) {
+      throw new ApiError(409, 'ACTION_NOT_READY', '读取 Git 工作树状态失败。',
+        'Failed to read the Git worktree status.', { projectId: project.id, exitStatus: statusRes.status })
+    }
+    const files = parsePorcelainStatus(statusRes.stdout)
     return {
+      worktreeId: project.worktreeId,
+      rootKind: project.rootKind,
+      locationId: project.locationId,
       branch,
       head,
       indexDigest,
@@ -1863,7 +1854,13 @@ export class StudioToolsService {
   }
 
   private requireGitProject(conversationId: string, scope: StudioScope): ProjectRow {
-    const project = this.resolveScope(conversationId, scope, { requireProject: true })!
+    const project = this.resolveScope(conversationId, scope, { requireProject: true, local: true })!
+    if (scope.worktreeId && scope.worktreeId !== project.worktreeId) {
+      throw new ApiError(422, 'TARGET_SCOPE_MISMATCH',
+        '所选工作树与当前会话不一致，请先核对会话的工作树。',
+        'The requested worktree does not match the conversation checkout.',
+        { projectId: project.id, requested: scope.worktreeId, current: project.worktreeId })
+    }
     this.ensureGitRepo(project)
     return project
   }
@@ -1922,6 +1919,9 @@ export class StudioToolsService {
       )
       .map((file) => ({ ...file, ...(stats.get(file.path) ?? {}) }))
     return {
+      worktreeId: info.worktreeId,
+      rootKind: info.rootKind,
+      locationId: info.locationId,
       branch: info.branch,
       head: info.head,
       indexDigest: info.indexDigest,
@@ -2061,6 +2061,7 @@ export class StudioToolsService {
   gitAction(conversationId: string, body: z.infer<typeof gitActionSchema>) {
     this.requireConversation(conversationId, true)
     const project = this.requireGitProject(conversationId, body.scope)
+    checkWorkspaceLocation(project, body.expectedLocationId)
     if (project.writer_lock) {
       throw new ApiError(
         409,

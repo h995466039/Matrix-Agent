@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { FastifyInstance, HTTPMethods } from 'fastify'
 import type { RelayServices } from '../../routes/types.js'
 import type { StudioToolCallCategory } from '../../types/studio.js'
+import { ApiError } from '../../errors.js'
 import { redactRuntimeText } from '../../logs.js'
 import { parseJson } from '../../util.js'
 import type {
@@ -425,6 +426,15 @@ export class ToolRuntime {
     return this.context.conversationId
   }
 
+  expectedLocationId(args: ToolArgs): string | undefined {
+    const supplied = trimmedStringArg(args, 'expectedLocationId')
+    const approved = this.context.approvedLocationId
+    if (supplied && approved && supplied !== approved) {
+      throw new StudioToolError(409, 'VERSION_CONFLICT', '请求与审批对应的工作树不一致，请重新核对。')
+    }
+    return approved || supplied || undefined
+  }
+
   async request<T>(method: string, path: string, options: RequestOptions = {}): Promise<T> {
     const upper = method.toUpperCase()
     const queryEntries = Object.entries(options.query ?? {}).filter(
@@ -679,6 +689,13 @@ export function createStudioToolExecutor(
       } catch (error) {
         if (error instanceof StudioToolError) {
           throw redactToolError(error, services.env.authToken)
+        }
+        if (error instanceof ApiError) {
+          const translated = new StudioToolError(error.statusCode, error.code, error.message, {
+            messageEn: error.messageEn,
+            details: error.details,
+          })
+          throw redactToolError(translated, services.env.authToken)
         }
         const message = error instanceof Error ? error.message : String(error)
         throw new StudioToolError(500, 'TOOL_EXECUTION_FAILED', redactRuntimeText(message, services.env.authToken), {

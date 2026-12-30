@@ -43,6 +43,16 @@ async function main() {
   for (const legacy of ['阿特拉斯', '铸工', '哨兵', '斥候']) {
     assert.ok(!navText.includes(legacy), `legacy seeded Agent "${legacy}" must not appear in sidebar: ${navText}`)
   }
+  for (const [section, listId] of [['bots', 'botList'], ['agents', 'agentList']]) {
+    const toggle = page.locator(`#hNav [data-section="${section}"] button[aria-controls="${listId}"]`)
+    assert.equal(await toggle.count(), 1, `${section} must have a dedicated toggle button for #${listId}`)
+    await toggle.waitFor({ state: 'visible' })
+    assert.equal(await toggle.getAttribute('aria-controls'), listId)
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false', `blank ${section} group must start collapsed`)
+    await toggle.click()
+    await page.locator(`#${listId}`).waitFor({ state: 'visible' })
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true', `${section} toggle must expand the group`)
+  }
   assert.equal(
     await page.locator('#agentList [data-action="agent"]').count(),
     0,

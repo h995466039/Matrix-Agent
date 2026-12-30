@@ -40,11 +40,9 @@ import {
   createStudioWorkflowPlan,
   createStudioWorkflowRun,
   getStudioWorkflowRun,
-  listLegacySpaces,
   listStudioWorkflowRunEvents,
   listStudioWorkflows,
   type P1CreateWorkflowBody,
-  type P1LegacySpace,
   type P1TargetKey,
   type P1WorkflowDefinition,
   type P1WorkflowPlanBody,
@@ -56,7 +54,8 @@ import {
   type P1WorkflowScope,
   type P1WorkflowStepDef,
 } from '../../features/studio/p1/p1Api'
-import { useStudio, useStudioActions } from '../store'
+import { useActiveProjection, useStudio, useStudioActions, useStudioStore } from '../store'
+import { samePlanSpace, useWorkflowSpaces, type PlanSpace } from './workflowSpaces'
 import { prefersReducedMotion } from '../shell/motion'
 import { errorText, isDraftKey, targetKeyOf } from '../types'
 import {
@@ -650,16 +649,18 @@ export default function OrchestrationPage() {
   const actions = useStudioActions()
   const targets = useStudio((s) => s.targets)
   const projects = useStudio((s) => s.projects)
-  const storeSpaces = useStudio((s) => s.spaces)
+  const store = useStudioStore()
+  const [draft] = useState(() => store.workflowDraft)
+  const projection = useActiveProjection()
+  const boundSpaceId = projection?.conversation.spaceId
+  const boundVersion = projection?.studio?.boundSpaceVersion
+  const { spaceOptions, spacesLoading, spacesError, refreshSpaces } = useWorkflowSpaces()
   const capabilities = useStudio((s) => s.capabilities)
   const activeTab = useStudio((s) => s.activeTab)
   const conversationId = activeTab && !isDraftKey(activeTab) ? activeTab : null
   const workflowsEnabled = capabilities?.features?.workflows !== false
 
   const [tab, setTab] = useState<'runs' | 'definitions'>('runs')
-
-  const [legacySpaces, setLegacySpaces] = useState<P1LegacySpace[]>([])
-  const [spacesError, setSpacesError] = useState('')
 
   const [definitions, setDefinitions] = useState<P1WorkflowDefinition[]>([])
   const [defsLoading, setDefsLoading] = useState(true)
@@ -688,13 +689,13 @@ export default function OrchestrationPage() {
   const definitionRowRefs = useRef(new Map<string, HTMLDivElement>())
   const defKeys = useIdempotencyKey('studio-workflow')
 
-  const [goal, setGoal] = useState('')
-  const [spaceId, setSpaceId] = useState('')
-  const [scopeMode, setScopeMode] = useState<P1WorkflowScope['mode']>('all')
-  const [selectedProjectIds, setSelectedProjectIds] = useState<string[]>([])
-  const [workersMode, setWorkersMode] = useState<P1WorkflowPlanBody['workers']['mode']>('auto')
-  const [workerTargetKey, setWorkerTargetKey] = useState('')
-  const [approval, setApproval] = useState<P1WorkflowPlanBody['approval']>('auto')
+  const [goal, setGoal] = useState(draft?.goal ?? '')
+  const [selection, setSelection] = useState<PlanSpace | undefined>(draft?.space)
+  const [scopeMode, setScopeMode] = useState<P1WorkflowScope['mode']>(draft?.scopeMode ?? 'all')
+  const [selectedProjectIds, setSelectedProjectIds] = useState(draft?.selectedProjectIds ?? [])
+  const [workersMode, setWorkersMode] = useState<P1WorkflowPlanBody['workers']['mode']>(draft?.workersMode ?? 'auto')
+  const [workerTargetKey, setWorkerTargetKey] = useState(draft?.workerTargetKey ?? '')
+  const [approval, setApproval] = useState<P1WorkflowPlanBody['approval']>(draft?.approval ?? 'auto')
   const [planExecute, setPlanExecute] = useState(false)
   const [planBusy, setPlanBusy] = useState<'' | 'plan'>('')
   const [formError, setFormError] = useState('')
@@ -714,7 +715,7 @@ export default function OrchestrationPage() {
   const [conflictReceipt, setConflictReceipt] = useState<ConflictReceipt | null>(null)
   const [conflictDetailOpen, setConflictDetailOpen] = useState(false)
   const [conflictReloading, setConflictReloading] = useState(false)
-  const [composeOpen, setComposeOpen] = useState(() => recentRuns.length === 0)
+  const [composeOpen, setComposeOpen] = useState(() => !!draft || recentRuns.length === 0)
   const [compactGoalExpanded, setCompactGoalExpanded] = useState(false)
   const [runGoalExpanded, setRunGoalExpanded] = useState(false)
   const actionInFlightRef = useRef(false)
@@ -748,21 +749,8 @@ export default function OrchestrationPage() {
 
   useEffect(() => {
     void loadDefinitions()
-    let cancelled = false
-    listLegacySpaces()
-      .then((result) => {
-        if (!cancelled) {
-          setLegacySpaces(Array.isArray(result.items) ? result.items : [])
-          setSpacesError('')
-        }
-      })
-      .catch((caught) => {
-        if (!cancelled) setSpacesError(errorText(caught))
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [loadDefinitions])
+    store.workflowDraft = null
+  }, [loadDefinitions, store])
 
   useEffect(() => {
     if (!createdDefId || defBusy) return
@@ -783,16 +771,20 @@ export default function OrchestrationPage() {
     }
   }, [createdDefId, defBusy])
 
-  const spaceOptions = useMemo(() => {
-    const map = new Map<string, P1LegacySpace>()
-    for (const space of storeSpaces) {
-      map.set(space.id, { id: space.id, name: space.name, projectIds: space.projectIds })
-    }
-    for (const space of legacySpaces) map.set(space.id, space)
-    return [...map.values()]
-  }, [storeSpaces, legacySpaces])
-
-  const currentSpace = spaceOptions.find((space) => space.id === spaceId) ?? null
+  const liveSpace = spaceOptions.find((space) => space.id === selection?.id)
+  const currentSpace = selection && liveSpace && !liveSpace.conflict && samePlanSpace(selection, liveSpace)
+    ? liveSpace : null
+  const staleSpace = selection && !spacesLoading && !currentSpace
+  const missingProjectIds = scopeMode === 'selected' && currentSpace
+    ? selectedProjectIds.filter((id) => !currentSpace.projectIds.includes(id)) : []
+  const fixedCheckout = currentSpace?.version != null && projection?.studio?.checkouts?.some((checkout) =>
+    (checkout.rootKind === 'linked' || checkout.rootKind === 'fork') && currentSpace.projectIds.includes(checkout.projectId),
+  )
+  const needsBinding = currentSpace?.version != null && (
+    currentSpace.id !== boundSpaceId || fixedCheckout ||
+    (boundVersion !== undefined && boundVersion !== currentSpace.version)
+  )
+  const missingWorker = workersMode === 'target' && !targets.some((t) => targetKeyOf(t) === workerTargetKey)
   const currentDefSpace = spaceOptions.find((space) => space.id === defSpaceId) ?? null
 
   const planProjectOptions = useMemo(() => {
@@ -815,18 +807,19 @@ export default function OrchestrationPage() {
   }, [currentDefSpace, projects])
 
   useEffect(() => {
-    if (spaceOptions.length === 0) return
-    if (!spaceId || !spaceOptions.some((space) => space.id === spaceId)) {
-      const first = spaceOptions[0]!
-      setSpaceId(first.id)
-      setSelectedProjectIds(first.projectIds ?? [])
-    }
-  }, [spaceOptions, spaceId])
+    if (selection || spacesLoading || spacesError) return
+    const match = boundSpaceId
+      ? spaceOptions.find((space) => space.id === boundSpaceId)
+      : spaceOptions.length === 1 ? spaceOptions[0] : undefined
+    if (!match || match.conflict || !selectedProjectIds.every((id) => match.projectIds.includes(id))) return
+    setSelection(match)
+    if (scopeMode !== 'selected') setSelectedProjectIds(match.projectIds)
+  }, [boundSpaceId, scopeMode, selectedProjectIds, selection, spaceOptions, spacesLoading, spacesError])
 
   useEffect(() => {
-    if (workerTargetKey && targets.some((target) => targetKeyOf(target) === workerTargetKey)) return
+    if (workerTargetKey) return
     const preferred = targets.find((target) => target.kind === 'agent') ?? targets[0]
-    setWorkerTargetKey(preferred ? targetKeyOf(preferred) : '')
+    if (preferred) setWorkerTargetKey(targetKeyOf(preferred))
   }, [targets, workerTargetKey])
 
   useEffect(() => {
@@ -962,8 +955,8 @@ export default function OrchestrationPage() {
     if (bootRecentRef.current) return
     bootRecentRef.current = true
     const first = recentRuns[0]
-    if (first) void openRun(first.runId, { silent: true, collapseCompose: true })
-  }, [openRun, recentRuns])
+    if (first && !draft) void openRun(first.runId, { silent: true, collapseCompose: true })
+  }, [draft, openRun, recentRuns])
 
   const currentRunState = run?.state
   useEffect(() => {
@@ -1043,10 +1036,16 @@ export default function OrchestrationPage() {
   }, [selectedStepId, selectedRunId])
 
   const selectSpace = (nextId: string) => {
-    setSpaceId(nextId)
     const space = spaceOptions.find((item) => item.id === nextId)
-    setSelectedProjectIds(space?.projectIds ?? [])
+    setSelection(space)
+    if (scopeMode !== 'selected') setSelectedProjectIds(space?.projectIds ?? [])
+    setPlanExecute(false)
     setFormError('')
+  }
+
+  const manageSpaces = () => {
+    store.workflowDraft = { goal, space: selection, scopeMode, selectedProjectIds, workersMode, workerTargetKey, approval }
+    actions.openPage('spaces')
   }
 
   const togglePlanProject = (projectId: string, checked: boolean) => {
@@ -1074,8 +1073,8 @@ export default function OrchestrationPage() {
       setFormError('编排目标最多 4000 个字符。')
       return
     }
-    const space = spaceOptions.find((item) => item.id === spaceId)
-    if (!space) {
+    const space = currentSpace
+    if (!space || missingProjectIds.length || spacesLoading) {
       setFormError('请选择可用的协作空间。')
       return
     }
@@ -1087,7 +1086,7 @@ export default function OrchestrationPage() {
       setFormError('项目范围为「指定项目」时，至少勾选一个项目。')
       return
     }
-    if (planExecute && !conversationId) {
+    if (planExecute && (!conversationId || needsBinding)) {
       setFormError('真实执行需要先打开或新建一个会话，并确保会话已关联所选项目。')
       return
     }
@@ -1112,7 +1111,8 @@ export default function OrchestrationPage() {
     const body: P1WorkflowPlanBody = {
       goal: goalValue,
       spaceId: space.id,
-      ...(conversationId ? { conversationId } : {}),
+      spaceVersion: space.version,
+      conversationId,
       scope,
       workers,
       approval,
@@ -1137,18 +1137,18 @@ export default function OrchestrationPage() {
           failed ? 'warn' : 'ok',
         )
       } else {
-        actions.showToast(
-          '已生成规则预演计划（未执行）',
-          `${result.runId} · ${runStateLabel(result.state)} · 修订 ${result.revision}`,
-          'ok',
-        )
+        actions.showToast('预演计划已生成', undefined, 'ok')
       }
       setTab('runs')
       await openRun(result.runId, { collapseCompose: true })
     } catch (caught) {
       const message = errorText(caught)
+      const status = (caught as { status?: number }).status
+      if (status === 409 || status === 404) {
+        refreshSpaces()
+        if (conversationId) void actions.refreshProjection(conversationId)
+      }
       setFormError(message)
-      actions.showToast('创建编排失败', message, 'error')
     } finally {
       setPlanBusy('')
     }
@@ -1646,7 +1646,11 @@ export default function OrchestrationPage() {
       }
       steps = defSteps.map((step) => draftToStepDef(step, targets))
     }
-    const space = spaceOptions.find((item) => item.id === defSpaceId)
+    const space = currentDefSpace
+    if (defSpaceId && (!space || space.conflict || space.version != null)) {
+      setDefFormError('手动定义无法锁定此空间版本。请核对项目，再选择旧版空间或取消空间绑定。')
+      return
+    }
     const projectIds = defProjectIds.filter(
       (id) => !space || (space.projectIds ?? []).includes(id),
     )
@@ -1732,14 +1736,9 @@ export default function OrchestrationPage() {
   const selectedStepIdResolved = selectedStep?.stepId ?? null
   const selectedStepState = selectedStep?.state ?? ''
   const isGateStep = !!selectedStep?.gate
-  const runPreview =
-    !!run &&
-    (run.state === 'previewed' ||
-      (run as P1WorkflowRun & { preview?: boolean }).preview === true)
-  const runPreviewReason =
-    run && typeof (run as P1WorkflowRun & { previewReason?: unknown }).previewReason === 'string'
-      ? String((run as P1WorkflowRun & { previewReason?: unknown }).previewReason)
-      : ''
+  const runPreview = run?.state === 'previewed' || run?.preview === true
+  const sourceConversationId = run?.conversationId
+  const runSpace = spaceOptions.find((item) => item.id === run?.spaceId && !item.conflict)
 
   const importPreviewToManualEditor = () => {
     if (!run || !runPreview) return
@@ -1764,8 +1763,7 @@ export default function OrchestrationPage() {
         targets[0]
       return fallback ? targetKeyOf(fallback) : ''
     }
-    const spaceIdFromRun =
-      run.spaceId && spaceOptions.some((space) => space.id === run.spaceId) ? run.spaceId : ''
+    const spaceIdFromRun = run.spaceId ?? ''
     const spaceForRun = spaceOptions.find((space) => space.id === spaceIdFromRun)
     const allowedProjectIds = spaceForRun ? new Set(spaceForRun.projectIds ?? []) : null
     const previewScopeProjectIds = Array.isArray(runRecord.scope?.projectIds)
@@ -1871,7 +1869,7 @@ export default function OrchestrationPage() {
     id: step.stepId,
     title: step.title || step.stepId,
     subtitle: `${step.owner ? targetNameOf(step.owner) : step.workerId || '执行者'} · ${projectCodeOf(step.projectId)}${step.gate ? ' · 决策门' : ''}`,
-    stateLabel: stepStateLabel(step.state),
+    stateLabel: runPreview ? '预演' : stepStateLabel(step.state),
     done: step.state === 'completed',
     live: step.state === 'running' || step.state === 'waiting_reply',
     gate: !!step.gate,
@@ -2133,11 +2131,14 @@ export default function OrchestrationPage() {
                     <strong>目标驱动编排</strong>
                     <small className="dt-grow">
                       {planExecute
-                        ? conversationId
+                        ? conversationId && !needsBinding
                           ? '真实执行 · 已绑定当前会话'
-                          : '真实执行 · 需要先打开会话'
-                        : '预演计划 · 不派发、不执行'}
+                          : '真实执行 · 请先绑定会话'
+                        : '预演模式'}
                     </small>
+                    <button type="button" className="btn" onClick={manageSpaces} disabled={!!planBusy}>
+                      <Boxes size={14} /> 管理空间
+                    </button>
                     {PLAN_SAMPLES.map(([label, text]) => (
                       <button
                         type="button"
@@ -2177,20 +2178,24 @@ export default function OrchestrationPage() {
                       placeholder="描述目标、交付物和约束，Matrix 会拆分任务、选择项目和执行者。"
                       maxLength={4000}
                     />
-                    <div className="dt-wrap af-tools">
+                    <div className="dt-wrap af-tools af-config">
                       <label className="af-space">
                         <Boxes size={15} />
                         <select
                           aria-label="协作空间"
-                          value={spaceId}
+                          value={currentSpace?.id ?? ''}
+                          title={currentSpace?.label}
+                          disabled={spacesLoading}
                           onChange={(event) => selectSpace(event.target.value)}
                         >
-                          {spaceOptions.length === 0 ? (
-                            <option value="">没有可用空间</option>
+                          {!currentSpace ? (
+                            <option value="" disabled>
+                              {spacesLoading ? '读取空间…' : spaceOptions.length ? '选择协作空间' : '没有可用空间'}
+                            </option>
                           ) : null}
                           {spaceOptions.map((space) => (
-                            <option key={space.id} value={space.id}>
-                              {space.name || space.id}
+                            <option key={space.id} value={space.id} disabled={space.conflict}>
+                              {space.label}
                             </option>
                           ))}
                         </select>
@@ -2231,18 +2236,41 @@ export default function OrchestrationPage() {
                           <Users size={15} />
                           <select
                             aria-label="指定执行者"
-                            value={workerTargetKey}
+                            value={missingWorker ? '' : workerTargetKey}
                             onChange={(event) => setWorkerTargetKey(event.target.value)}
                           >
-                            {targets.length === 0 ? <option value="">没有可用目标</option> : null}
+                            {missingWorker ? <option value="" disabled>请重新选择执行者</option> : null}
                             {targets.map((target) => (
-                              <option key={targetKeyOf(target)} value={targetKeyOf(target)}>
+                              <option key={targetKeyOf(target)} value={targetKeyOf(target)} title={target.id}>
                                 {target.name} · {target.kind}
                               </option>
                             ))}
                           </select>
                         </label>
                       ) : null}
+                    </div>
+                    {scopeMode === 'selected' && currentSpace ? (
+                      <div className="page-project-picker">
+                        <span>指定项目：</span>
+                        {planProjectOptions.length === 0 ? (
+                          <span className="warn">该空间没有可用项目</span>
+                        ) : (
+                          planProjectOptions.map((project) => (
+                            <label className="cat-check" key={project.id}>
+                              <input
+                                type="checkbox"
+                                checked={selectedProjectIds.includes(project.id)}
+                                onChange={(event) =>
+                                  togglePlanProject(project.id, event.target.checked)
+                                }
+                              />
+                              {project.name} <small>{project.code}</small>
+                            </label>
+                          ))
+                        )}
+                      </div>
+                    ) : null}
+                    <div className="dt-wrap af-tools af-launch">
                       <label className="af-gate">
                         <Shield size={15} />
                         <select
@@ -2267,8 +2295,8 @@ export default function OrchestrationPage() {
                             if (formError) setFormError('')
                           }}
                         >
-                          <option value="preview">预演计划（不执行）</option>
-                          <option value="execute">真实执行（受控调度器）</option>
+                          <option value="preview">仅预演</option>
+                          <option value="execute">真实执行</option>
                         </select>
                       </label>
                       <button
@@ -2277,11 +2305,14 @@ export default function OrchestrationPage() {
                         data-dt="planFlow"
                         disabled={
                           !goal.trim() ||
-                          spaceOptions.length === 0 ||
+                          spacesLoading ||
                           !planProjectsAvailable ||
+                          missingWorker ||
+                          missingProjectIds.length > 0 ||
+                          (scopeMode === 'selected' && !selectedProjectIds.length) ||
                           !!planBusy ||
                           !workflowsEnabled ||
-                          (planExecute && !conversationId)
+                          (planExecute && (!conversationId || needsBinding))
                         }
                         title={
                           planExecute && !conversationId
@@ -2297,12 +2328,16 @@ export default function OrchestrationPage() {
                         ) : (
                           <Play size={14} />
                         )}
-                        {planExecute ? '创建并派发真实运行' : '生成规则预演计划（不执行）'}
+                        {planExecute ? '创建并派发真实运行' : '生成预演计划'}
                       </button>
                     </div>
-                    {planExecute && !conversationId ? (
+                    {planExecute && (!conversationId || needsBinding) ? (
                       <div className="af-notice" role="status">
-                        真实执行需要先打开或新建一个会话，并确保会话已关联所选项目；受控调度器不会自动扩展项目范围。
+                        {!conversationId
+                          ? '真实执行需要先打开已关联所选项目的会话。'
+                          : fixedCheckout
+                            ? '当前会话使用独立的本地或派生工作树。请换用绑定到所选空间的会话。'
+                            : '请在管理空间中将当前会话绑定到所选空间的最新版本。'}
                       </div>
                     ) : null}
                     {planExecute ? (
@@ -2313,45 +2348,34 @@ export default function OrchestrationPage() {
                         审批门仍需人工批准，不会自动扩大项目范围。
                       </small>
                     ) : null}
-                    {scopeMode === 'selected' ? (
-                      <div className="page-project-picker">
-                        <span>指定项目：</span>
-                        {planProjectOptions.length === 0 ? (
-                          <span className="warn">该空间没有可用项目</span>
-                        ) : (
-                          planProjectOptions.map((project) => (
-                            <label className="cat-check" key={project.id}>
-                              <input
-                                type="checkbox"
-                                checked={selectedProjectIds.includes(project.id)}
-                                onChange={(event) =>
-                                  togglePlanProject(project.id, event.target.checked)
-                                }
-                              />
-                              {project.name} <small>{project.code}</small>
-                            </label>
-                          ))
-                        )}
-                      </div>
-                    ) : null}
                   </div>
                   {!workflowsEnabled ? (
                     <div className="af-notice" role="status">
                       当前后端未开启编排能力，暂时不能创建或运行编排计划。
                     </div>
                   ) : null}
-                  {spaceOptions.length === 0 ? (
+                  {spacesError ? (
+                    <div className="af-notice" role="alert">
+                      {spacesError} <button type="button" className="link" onClick={refreshSpaces}>重试</button>
+                    </div>
+                  ) : null}
+                  {staleSpace ? (
+                    <div className="af-notice" role="alert">
+                      {liveSpace
+                        ? '空间版本或成员已变化，请重新选择空间并核对项目。'
+                        : '原空间已不可用，请重新选择或创建空间。'}
+                    </div>
+                  ) : !spacesLoading && !currentSpace && !spacesError ? (
                     <div className="af-notice" role="status">
-                      {spacesError
-                        ? `读取空间失败：${spacesError}。`
-                        : '还没有可用的协作空间。'}
-                      <button
-                        type="button"
-                        className="link"
-                        onClick={() => actions.openPage('spaces')}
-                      >
-                        管理空间
-                      </button>
+                      {spaceOptions.length ? '请选择协作空间。' : '先在管理空间中创建协作空间，目标与已选项目会自动带回。'}
+                    </div>
+                  ) : null}
+                  {missingProjectIds.length ? (
+                    <div className="af-notice" role="alert">
+                      空间未包含 {missingProjectIds.map((id) => projects.find((p) => p.id === id)?.code ?? id).join('、')}。
+                      <button type="button" className="link" onClick={() => {
+                        setSelectedProjectIds(selectedProjectIds.filter((id) => !missingProjectIds.includes(id)))
+                      }}>移出本次预演</button>
                     </div>
                   ) : null}
                   {spaceOptions.length > 0 && currentSpace && !planProjectsAvailable ? (
@@ -2359,7 +2383,7 @@ export default function OrchestrationPage() {
                       当前空间没有关联项目，无法创建编排计划。请先为空间关联项目，或切换到其他空间。
                     </div>
                   ) : null}
-                  {formError ? (
+                  {formError && !staleSpace && !spacesLoading ? (
                     <p className="page-notice page-notice--error" role="alert">
                       {formError}
                     </p>
@@ -2502,7 +2526,7 @@ export default function OrchestrationPage() {
                         <div className="dt-blank">
                           <Workflow size={24} />
                           <span>
-                            还没有选中的运行。填写上方目标后选择「生成规则预演计划（不执行）」或「创建并派发真实运行」，或从右侧选择最近运行。
+                            {recentRuns.length ? '选择一条运行记录，查看各步的进展与结果。' : '生成计划后，可在这里核对每个项目的任务和负责人。'}
                           </span>
                         </div>
                       ) : null}
@@ -2536,14 +2560,15 @@ export default function OrchestrationPage() {
                           >
                             <div className="dt-stack dt-grow">
                               <b data-dt-state={runStateLabel(run.state)}>
-                                {runStateLabel(run.state)} · {doneCount}/{steps.length}
+                                {runPreview ? `预演计划 · ${steps.length} 个步骤 · 已派发 ${run.dispatchCount ?? 0}`
+                                  : `${runStateLabel(run.state)} · ${doneCount}/${steps.length}`}
                               </b>
                               <small>
                                 {run.runId}
                                 {run.workflowId
                                   ? ` · 定义 ${run.workflowId} v${run.definitionVersion ?? '—'}`
                                   : ''}
-                                {run.spaceId ? ` · 空间 ${run.spaceId}` : ''}
+                                {run.spaceId ? ` · ${runSpace?.name || run.spaceId}${run.spaceVersion ? ' v' + run.spaceVersion : ''}` : ''}
                                 {` · 修订 ${run.revision}`}
                                 {!showCompactComposer ? ` · ${currentRunMode}` : ''}
                               </small>
@@ -2560,11 +2585,11 @@ export default function OrchestrationPage() {
                                   导入手动工作流编辑器
                                 </button>
                               ) : null}
-                              {run.conversationId ? (
+                              {sourceConversationId ? (
                                 <button
                                   type="button"
                                   className="btn"
-                                  onClick={() => actions.openConversation(run.conversationId!)}
+                                  onClick={() => actions.openConversation(sourceConversationId)}
                                 >
                                   <MessageSquare size={15} />
                                   原会话
@@ -2640,11 +2665,8 @@ export default function OrchestrationPage() {
                           </div>
 
                           {runPreview ? (
-                            <p className="page-notice page-notice--warn" role="status">
-                              规则规划预演（未真实派发或执行）：
-                              {runPreviewReason ||
-                                '规则编排尚未接入受控任务调度器，步骤仅用于查看，不会产生真实执行结果。'}
-                              点击「导入手动工作流编辑器」核对目标、项目与执行者并保存定义后，再点击运行走真实审批流程。
+                            <p className="page-notice" role="status" title={run.previewReason ?? undefined}>
+                              预演只生成计划。导入后可调整项目、执行者和步骤，再保存为手动工作流。
                             </p>
                           ) : null}
 
@@ -2687,20 +2709,17 @@ export default function OrchestrationPage() {
                                     <b className="dt-grow">
                                       {selectedStep.title || selectedStep.stepId}
                                     </b>
-                                    <small data-dt-state={stepStateLabel(selectedStep.state)}>
-                                      {stepStateLabel(selectedStep.state)}
+                                    <small data-dt-state={runPreview ? '预演' : stepStateLabel(selectedStep.state)}>
+                                      {runPreview ? '预演' : stepStateLabel(selectedStep.state)}
                                     </small>
                                   </div>
                                   <div className="dt-head">
-                                    <small className="dt-grow">
-                                      {selectedStep.gate ? '决策门' : 'Worker'} ·{' '}
+                                    <small className="dt-grow" title={selectedStep.workerId}>
+                                      {selectedStep.gate ? '决策门' : '执行者'} ·{' '}
                                       {selectedStep.owner
                                         ? targetNameOf(selectedStep.owner)
                                         : selectedStep.workerId || '执行者'}{' '}
                                       · {projectTextOf(selectedStep.projectId)}
-                                      {selectedStep.workerId
-                                        ? ` · ${selectedStep.workerId}`
-                                        : ''}
                                     </small>
                                   </div>
 
@@ -2836,11 +2855,7 @@ export default function OrchestrationPage() {
                                   </div>
                                   <div className="ow-worker-dock">
 
-                                  {runPreview ? (
-                                    <small className="page-step-hint">
-                                      预演计划未派发此步骤；受控调度器不会被调用来伪造运行或完成状态。
-                                    </small>
-                                  ) : pausedHint ? (
+                                  {runPreview ? null : pausedHint ? (
                                     <small className="page-step-hint">
                                       运行已暂停，请先点击「继续」后再处理此步骤。
                                     </small>
@@ -3142,9 +3157,10 @@ export default function OrchestrationPage() {
                                 disabled={defBusy === 'create'}
                               >
                                 <option value="">不绑定空间</option>
+                                {defSpaceId && !currentDefSpace ? <option value={defSpaceId} disabled>空间已不可用</option> : null}
                                 {spaceOptions.map((space) => (
-                                  <option key={space.id} value={space.id}>
-                                    {space.name || space.id}
+                                  <option key={space.id} value={space.id} disabled={space.conflict || space.version != null}>
+                                    {space.label}{space.version != null ? ' · 请在目标编排中使用' : ''}
                                   </option>
                                 ))}
                               </select>

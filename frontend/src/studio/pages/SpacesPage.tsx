@@ -30,7 +30,8 @@ import {
   type P1StudioSpace,
   type P1TargetKey,
 } from '../../features/studio/p1/p1Api'
-import { useActiveProjection, useStudio, useStudioActions } from '../store'
+import { useActiveProjection, useStudio, useStudioActions, useStudioStore } from '../store'
+import { studioPlanSpace } from './workflowSpaces'
 import { errorText, isDraftKey, targetKeyOf } from '../types'
 import { LoadingLine, PageDialog, Pill, formatDateTime, pageWrite, useIdempotencyKey } from './ui'
 import { SettingsNav, useCompactSettingsNav } from './settings/SettingsNav'
@@ -111,6 +112,8 @@ function errorConversationIds(error: unknown): string[] {
 
 export default function SpacesPage() {
   const actions = useStudioActions()
+  const store = useStudioStore()
+  const workflow = store.workflowDraft
   const projects = useStudio((s) => s.projects)
   const targets = useStudio((s) => s.targets)
   const legacyFromStore = useStudio((s) => s.spaces)
@@ -120,6 +123,8 @@ export default function SpacesPage() {
   const projection = useActiveProjection()
   const conversationId = activeTab && !isDraftKey(activeTab) ? activeTab : null
   const boundSpaceId = projection?.conversation.spaceId ?? null
+  const boundVersion = projection?.studio?.boundSpaceVersion
+  const fixedCheckout = projection?.studio?.checkouts?.some((checkout) => checkout.rootKind === 'linked')
   const canBind = capabilities?.features?.spaceBinding !== false
   const forkEnabled = capabilities?.features?.fork === true
   const defaultTreeMode: TreeMode = forkEnabled ? 'space' : 'base'
@@ -137,7 +142,7 @@ export default function SpacesPage() {
   const [spaces, setSpaces] = useState<P1StudioSpace[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(workflow?.space?.id ?? null)
   const [view, setView] = useState<'detail' | 'create' | 'edit'>('detail')
   const [editIntent, setEditIntent] = useState<'edit' | 'members'>('edit')
   const [legacySpaces, setLegacySpaces] = useState<P1LegacySpace[]>([])
@@ -161,7 +166,7 @@ export default function SpacesPage() {
   const keys = useIdempotencyKey('p1-space')
 
   const [bindBusy, setBindBusy] = useState('')
-  const [bindError, setBindError] = useState('')
+  const [bindError, setBindError] = useState<{ message: string; unbind: boolean } | null>(null)
   const bindKeys = useIdempotencyKey('space-bind')
   const [forkBusy, setForkBusy] = useState(false)
   const [forkError, setForkError] = useState('')
@@ -264,6 +269,9 @@ export default function SpacesPage() {
     [spaces, selectedId],
   )
 
+  const selectedBound = Boolean(selected && boundSpaceId === selected.id)
+  const outdatedBinding = selectedBound && boundVersion != null && boundVersion !== selected?.version
+  const bindBlocked = !canBind || !conversationId || !!fixedCheckout || !!bindBusy
   const boundSpaceName = boundSpaceId
     ? spaces.find((space) => space.id === boundSpaceId)?.name ??
       legacyList.find((space) => space.id === boundSpaceId)?.name ??
@@ -305,8 +313,8 @@ export default function SpacesPage() {
     ? '当前版本未开放派生会话。'
     : !conversationId
       ? '请先打开一个会话。'
-      : boundSpaceId !== selected?.id
-        ? '先将当前会话绑定到所选空间。'
+      : !selectedBound || outdatedBinding
+        ? '先将当前会话绑定到所选空间的最新版本。'
         : !forkSeq
           ? '当前会话没有可派生的已完成公开记录。'
           : ''
@@ -330,16 +338,31 @@ export default function SpacesPage() {
     }`
   }
 
+  const returnToPlan = (space?: P1StudioSpace) => {
+    if (!workflow || store.workflowDraft !== workflow || store.getState().page !== 'spaces') return
+    if (space) {
+      store.workflowDraft = { ...workflow, space: studioPlanSpace(space) }
+    }
+    actions.openPage('orchestration')
+  }
+
+  const close = () => {
+    if (createBusy) return
+    if (workflow) returnToPlan()
+    else actions.closePage()
+  }
+
   const openCreate = () => {
     returnFocusKeyRef.current = 'create'
-    setSelectedProjectIds([])
+    const requested = workflow?.scopeMode === 'selected' ? workflow.selectedProjectIds : workflow?.space?.projectIds
+    setSelectedProjectIds(projects.filter((p) => requested?.includes(p.id)).map((p) => p.id))
     setTargetByProject({})
     setTreeByProject({})
     setCoordinatorKey('')
     setName('')
     setCreateError('')
     setCreateFailed(false)
-    setBindError('')
+    setBindError(null)
     setForkError('')
     setRemoveConfirm(false)
     setRemoveError('')
@@ -368,7 +391,7 @@ export default function SpacesPage() {
     setCoordinatorKey(selected.coordinator ? targetKeyOf(selected.coordinator) : '')
     setCreateError('')
     setCreateFailed(false)
-    setBindError('')
+    setBindError(null)
     setForkError('')
     setRemoveConfirm(false)
     setRemoveError('')
@@ -481,6 +504,7 @@ export default function SpacesPage() {
         returnFocusKeyRef.current = editIntent === 'members' ? 'manage' : 'edit'
         setView('detail')
         actions.showToast('协作空间已更新', `${item.name} · v${item.version}`, 'ok')
+        if (workflow) returnToPlan(item)
         return
       }
       const body: P1CreateSpaceBody = {
@@ -494,6 +518,11 @@ export default function SpacesPage() {
       const item = result.item
       setSpaces((current) => [item, ...current.filter((space) => space.id !== item.id)])
       storeDir(dirValue)
+      if (workflow) {
+        actions.showToast('协作空间已创建', item.name + ' · 请核对预演范围', 'ok')
+        returnToPlan(item)
+        return
+      }
       await actions.refreshProjects()
       setSelectedId(item.id)
       returnFocusKeyRef.current = 'edit'
@@ -544,12 +573,9 @@ export default function SpacesPage() {
 
   async function bindSpace(space: P1StudioSpace | null) {
     if (bindBusy) return
-    if (!conversationId) {
-      setBindError('当前没有活动会话，请先打开或新建一个会话。')
-      return
-    }
+    if (!conversationId) return
     setBindBusy(space ? space.id : 'unbind')
-    setBindError('')
+    setBindError(null)
     try {
       const fresh = (await actions.refreshProjection(conversationId)) ?? projection
       if (!fresh) throw new Error('无法读取当前会话，请刷新后重试。')
@@ -571,9 +597,11 @@ export default function SpacesPage() {
           : '当前会话已恢复原有项目选择',
         'ok',
       )
+      if (space && workflow) returnToPlan(space)
     } catch (caught) {
       const message = errorText(caught)
-      setBindError(message)
+      setBindError({ message, unbind: !space })
+      if ((caught as { status?: number }).status === 409) void loadSpaces(true)
       actions.showToast('绑定失败', message, 'error')
       void actions.refreshProjection(conversationId)
     } finally {
@@ -915,7 +943,7 @@ export default function SpacesPage() {
                 : '重试创建'
               : editing
                 ? '保存更改'
-                : '创建空间'}
+                : workflow ? '创建空间并返回编排' : '创建空间'}
         </button>
       </div>
     </form>
@@ -961,7 +989,7 @@ export default function SpacesPage() {
   }, [compact, collapsed, view])
 
   return (
-    <PageDialog className="preferences" title="协作空间">
+    <PageDialog className="preferences" title="协作空间" onRequestClose={close}>
       <div className="modal-body">
         <div className={`prefs-shell ${collapsed ? 'short-nav' : ''}`}>
           <SettingsNav
@@ -969,7 +997,7 @@ export default function SpacesPage() {
             ariaLabel="设置分类"
             collapsed={collapsed}
             onCollapsedChange={setCollapsed}
-            onBack={actions.closePage}
+            onBack={close}
             onSelect={(item) => {
               if (item.key === 'spaces') {
                 setView('detail')
@@ -983,6 +1011,19 @@ export default function SpacesPage() {
 
           <div className="prefs-main" ref={mainRef}>
             <div id="prefContent" data-page="spaces">
+              {workflow ? (
+                <div className="row studio-plan-return">
+                  <button type="button" className="btn" disabled={createBusy} onClick={close}>
+                    <ArrowLeft size={15} /> 返回编排
+                  </button>
+                  <span className="flex ellipsis" title={workflow.goal}>{workflow.goal || '编排草稿'}</span>
+                  {view === 'detail' && selected ? (
+                    <button type="button" className="btn primary" onClick={() => returnToPlan(selected)}>
+                      用此空间预演
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
               {view === 'create' || view === 'edit' ? (
                 renderForm()
               ) : (
@@ -1010,7 +1051,7 @@ export default function SpacesPage() {
                           onChange={(event) => {
                             setSelectedId(event.target.value)
                             setFocusProjectId(null)
-                            setBindError('')
+                            setBindError(null)
                             setForkError('')
                             setLastFork(null)
                             setRemoveConfirm(false)
@@ -1092,9 +1133,9 @@ export default function SpacesPage() {
                         </div>
                       </div>
 
-                      {!canBind ? (
+                      {!canBind || fixedCheckout ? (
                         <p className="page-notice page-notice--warn">
-                          当前版本未开放空间绑定。
+                          {fixedCheckout ? '当前会话已固定到本地工作树。请选择其他会话绑定空间。' : '当前版本未开放空间绑定。'}
                         </p>
                       ) : null}
 
@@ -1108,7 +1149,7 @@ export default function SpacesPage() {
                               {conversationCode ? <small> · {conversationCode}</small> : null}
                               <small className="studio-space-binding-meta">
                                 {boundSpaceId
-                                  ? `已绑定「${boundSpaceName ?? boundSpaceId}」`
+                                  ? `已绑定「${boundSpaceName ?? boundSpaceId}」${boundVersion ? ` v${boundVersion}` : ''}`
                                   : '未绑定协作空间'}
                                 {projection ? ` · 修订 ${projection.conversation.revision}` : ''}
                                 {` · 所选空间「${selected.name}」v${selected.version}`}
@@ -1119,73 +1160,35 @@ export default function SpacesPage() {
                           )}
                         </span>
                         <div className="row studio-space-binding-actions">
-                          {boundSpaceId === selected.id ? (
+                          {selectedBound ? (
                             <>
-                              <Pill tone="ok">当前已绑定</Pill>
+                              <Pill tone={outdatedBinding ? 'info' : 'ok'}>
+                                {outdatedBinding ? '空间已更新' : '当前已绑定'}
+                              </Pill>
                               <button
                                 type="button"
                                 className="btn"
                                 onClick={() => void bindSpace(null)}
-                                disabled={!conversationId || !canBind || !!bindBusy}
-                                title={
-                                  !canBind
-                                    ? '当前版本未开放空间绑定'
-                                    : !conversationId
-                                      ? '请先打开或新建一个会话'
-                                      : '退出当前空间绑定'
-                                }
+                                disabled={bindBlocked}
                               >
-                                {bindBusy === 'unbind' ? (
-                                  <Loader2 className="page-spin" size={14} />
-                                ) : (
-                                  <Unlink size={14} />
-                                )}
+                                {bindBusy === 'unbind' ? <Loader2 className="page-spin" size={14} /> : <Unlink size={14} />}
                                 退出绑定
                               </button>
                             </>
-                          ) : boundSpaceId ? (
-                            <>
-                              <Pill tone="info">已绑定其他空间</Pill>
-                              <button
-                                type="button"
-                                className="btn primary"
-                                onClick={() => void bindSpace(selected)}
-                                disabled={!conversationId || !canBind || !!bindBusy}
-                                title="切换到所选协作空间"
-                              >
-                                {bindBusy === selected.id ? (
-                                  <Loader2 className="page-spin" size={14} />
-                                ) : (
-                                  <Link2 size={14} />
-                                )}
-                                改绑到所选空间
-                              </button>
-                            </>
                           ) : (
-                            <>
-                              <Pill tone="muted">未绑定</Pill>
-                              <button
-                                type="button"
-                                className="btn primary"
-                                onClick={() => void bindSpace(selected)}
-                                disabled={!conversationId || !canBind || !!bindBusy}
-                                title={
-                                  !canBind
-                                    ? '当前版本未开放空间绑定'
-                                    : !conversationId
-                                      ? '请先打开或新建一个会话'
-                                      : '将当前会话绑定到此空间'
-                                }
-                              >
-                                {bindBusy === selected.id ? (
-                                  <Loader2 className="page-spin" size={14} />
-                                ) : (
-                                  <Link2 size={14} />
-                                )}
-                                绑定当前会话
-                              </button>
-                            </>
+                            <Pill tone={boundSpaceId ? 'info' : 'muted'}>{boundSpaceId ? '已绑定其他空间' : '未绑定'}</Pill>
                           )}
+                          {!selectedBound || outdatedBinding ? (
+                            <button
+                              type="button"
+                              className="btn primary"
+                              onClick={() => void bindSpace(selected)}
+                              disabled={bindBlocked}
+                            >
+                              {bindBusy === selected.id ? <Loader2 className="page-spin" size={14} /> : <Link2 size={14} />}
+                              {outdatedBinding ? '更新绑定至 v' + selected.version : boundSpaceId ? '改绑到所选空间' : '绑定当前会话'}
+                            </button>
+                          ) : null}
                         </div>
                       </div>
                       <div
@@ -1196,13 +1199,13 @@ export default function SpacesPage() {
                         {bindError ? (
                           <>
                             <CircleAlert size={14} aria-hidden="true" />
-                            <span>{bindError}</span>
+                            <span>{bindError.message}</span>
                             {conversationId && canBind ? (
                               <button
                                 type="button"
                                 className="btn"
                                 onClick={() =>
-                                  void bindSpace(boundSpaceId === selected.id ? null : selected)
+                                  void bindSpace(bindError.unbind ? null : selected)
                                 }
                                 disabled={!!bindBusy}
                               >

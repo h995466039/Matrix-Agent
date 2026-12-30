@@ -19,6 +19,7 @@ import {
 import type { GenerationRow, TurnRow } from './rows.js'
 import { withStudioIdempotency } from './http.js'
 import { ensureStudioSpaceSchema, type StudioForkWorktree } from './spaces.js'
+import { forkCheckouts, linkedCheckout } from './conversation-worktree.js'
 
 /**
  * Conversation branch/fork for ordinary Studio reply conversations.
@@ -920,7 +921,9 @@ export function branchStudioConversation(
   for (const turn of copiedTurns) turnIdMap.set(turn.id, makeId('TURN'))
   for (const generation of copiedGenerations) generationIdMap.set(generation.id, makeId('GEN'))
   for (const member of members) memberIdMap.set(member.id, makeId('MEM'))
-  const mappedWorktrees: StudioForkWorktree[] = (options.worktrees ?? []).map((entry) => ({
+  const checkouts = options.worktrees ?? forkCheckouts(db, conversationId)
+  const linked = options.worktrees ? undefined : linkedCheckout(db, conversationId)
+  const mappedWorktrees: StudioForkWorktree[] = checkouts.map((entry) => ({
     projectId: entry.projectId,
     memberId: memberIdMap.get(entry.memberId) ?? entry.memberId,
     worktreePath: entry.worktreePath,
@@ -1150,6 +1153,12 @@ export function branchStudioConversation(
       )
     }
 
+    if (linked) {
+      db.prepare(
+        `INSERT INTO studio_conversation_worktrees(conversation_id, project_id, worktree_path, branch, base_commit)
+         VALUES (?, ?, ?, ?, ?)`,
+      ).run(newId, linked.projectId, linked.path, linked.branch, linked.head)
+    }
     if (tableExists(db, 'studio_forks')) {
       db.prepare(
         `INSERT INTO studio_forks(conversation_id, parent_id, through_seq, worktrees_json, created_at)

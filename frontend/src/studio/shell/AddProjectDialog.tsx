@@ -6,13 +6,14 @@ import { errorText } from '../types'
 
 interface AddProjectDialogProps {
   onClose: () => void
+  onRegistered?: (projectId: string) => void
 }
 
 /**
  * Real project registration dialog opened from the project switcher / sidebar.
  * Matches the prototype's "add project" entry without faking a successful row.
  */
-export default function AddProjectDialog({ onClose }: AddProjectDialogProps) {
+export default function AddProjectDialog({ onClose, onRegistered }: AddProjectDialogProps) {
   const actions = useStudioActions()
   const dialogRef = useRef<HTMLDialogElement | null>(null)
   const codeRef = useRef<HTMLInputElement | null>(null)
@@ -71,9 +72,10 @@ export default function AddProjectDialog({ onClose }: AddProjectDialogProps) {
         path: nextPath,
         allowedHarnesses: ['PI', 'DSH', 'OPENCODE'],
       })
-      await actions.refreshProjects()
+      await actions.refreshProjects(project)
       actions.showToast('项目已添加', `${project.name || project.code} · ${project.code}`, 'ok')
       onClose()
+      onRegistered?.(project.id)
     } catch (cause) {
       const details = cause instanceof ApiClientError ? cause.details : null
       if (details && typeof details === 'object' && 'code' in details) {

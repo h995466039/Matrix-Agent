@@ -5,6 +5,7 @@ import { nowIso, sha256 } from '../util.js'
 import { ok, parseWith } from '../routes/helpers.js'
 import type { StudioRef } from '../types/studio.js'
 import type { RelayServices } from '../routes/types.js'
+import { STUDIO_SESSION_PERMISSION_MODES } from './session-permission.js'
 import { REASONING_EFFORT_MAX_LENGTH, REASONING_EFFORT_PATTERN } from './reasoning.js'
 
 const targetKeySchema = z
@@ -67,8 +68,11 @@ const studioInputSchema = z
   })
   .strict()
 
+const permissionModeSchema = z.enum(STUDIO_SESSION_PERMISSION_MODES)
+
 const createConversationSchema = z
   .object({
+    initialPermission: permissionModeSchema.optional(),
     title: z.string().trim().min(1).max(200).optional(),
     projectIds: z.array(z.string().trim().min(1).max(128)).min(1).max(20).optional(),
     space: z
@@ -99,7 +103,7 @@ const attachProjectsSchema = z
 
 const sessionPermissionSchema = z
   .object({
-    mode: z.enum(['ask', 'accept_edits', 'approve_for_me', 'full_access']),
+    mode: permissionModeSchema,
   })
   .strict()
 
@@ -298,6 +302,13 @@ export function registerStudioRoutes(
   app.post(`${prefix}/studio/conversations`, async (request, reply) => {
     return withStudioIdempotency(request, reply, services, 201, () => {
       const body = parseWith(createConversationSchema, request.body)
+      if (body.initialPermission && request.relayAuth?.role === 'agent') {
+        throw new ApiError(
+          403, 'FORBIDDEN' as ErrorCode,
+          '受限的 Agent Token 不能指定新会话权限。',
+          'A restricted agent token cannot override the initial session permission.',
+        )
+      }
       return studio.createConversation(body)
     })
   })

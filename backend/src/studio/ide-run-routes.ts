@@ -51,6 +51,7 @@ import type { RelayServices } from '../routes/types.js'
 import { countTestCases, parseTestCases } from '../test-parser.js'
 import { isInside, makeId, nowIso, parseJson, sha256 } from '../util.js'
 import { requireStudioConversationRow, withStudioIdempotency } from './http.js'
+import { conversationProject } from './conversation-worktree.js'
 import {
   IDE_DEBUG_LIMITATIONS,
   StudioIdeDebugManager,
@@ -1108,7 +1109,8 @@ async function resolveControlledRoot(
       requireWritable: options.requireWritableConversation === true,
     })
   }
-  const rawWorktreeId = input.worktreeId?.trim() || ''
+  const rawWorktreeId = input.worktreeId?.trim() ||
+    (conversationId ? conversationProject(db, conversationId, projectId).worktreeId : '')
   if (!rawWorktreeId || rawWorktreeId === 'main') {
     return {
       project,

@@ -10,6 +10,7 @@ import { ApiError, invalidState, notFound } from '../errors.js'
 import { isInside, makeId, nowIso } from '../util.js'
 import { terminateProcessTree } from '../process.js'
 import { requireStudioConversationRow } from './http.js'
+import { checkWorkspaceLocation, conversationProject, requireMemberProject } from './conversation-worktree.js'
 import {
   readGitWorktreeList,
   worktreeIdForPath,
@@ -47,6 +48,8 @@ export interface TerminalScope {
 }
 
 export interface CreateTerminalInput {
+  useProjectRoot?: boolean
+  expectedLocationId?: string
   scope?: TerminalScope
   projectId?: string
   worktreeId?: string
@@ -1642,8 +1645,11 @@ export class StudioTerminalRuntime {
     const worktreeId = scopeWorktreeId ?? input.worktreeId ?? null
     const spaceId = input.scope?.spaceId ?? null
 
+    if (input.useProjectRoot && worktreeId) {
+      throw validationError('请只选择一个工作树。', 'Specify either useProjectRoot or a worktreeId.')
+    }
     if (!projectId) {
-      if (worktreeId) {
+      if (worktreeId || input.useProjectRoot) {
         throw validationError(
           '绑定工作树时必须指定 projectId。',
           'projectId is required when binding a worktree.',
@@ -1679,22 +1685,10 @@ export class StudioTerminalRuntime {
       }
     }
 
-    const project = this.db
-      .prepare('SELECT id, code, name, path, worktree_root FROM projects WHERE id = ?')
-      .get(projectId) as unknown as ProjectRow | undefined
-    if (!project) throw notFound('项目', projectId)
-    const member = this.db
-      .prepare('SELECT 1 AS ok FROM work_conversation_members WHERE work_conversation_id = ? AND project_id = ?')
-      .get(conversationId, projectId) as { ok: number } | undefined
-    if (!member) {
-      throw new ApiError(
-        422,
-        'TARGET_SCOPE_MISMATCH',
-        `项目 ${projectId} 不在会话 ${conversationId} 的范围内。`,
-        `Project ${projectId} is outside conversation ${conversationId}.`,
-        { conversationId, projectId },
-      )
-    }
+    const { project } = requireMemberProject(this.db, conversationId, projectId)
+    const checkout = worktreeId || input.useProjectRoot ? null : conversationProject(this.db, conversationId, projectId)
+    if (checkout) checkWorkspaceLocation(checkout, input.expectedLocationId)
+    const selectedId = worktreeId ?? (checkout?.rootKind === 'project_root' ? null : checkout?.worktreeId)
 
     let projectRoot: string
     try {
@@ -1712,16 +1706,17 @@ export class StudioTerminalRuntime {
 
     let baseRoot = projectRoot
     let boundWorktreeId: string | null = null
-    if (worktreeId) {
+    if (selectedId) {
       const resolved = await this.resolveControlledWorktree(
         conversationId,
         projectId,
-        worktreeId,
+        selectedId,
         project,
         projectRoot,
       )
       baseRoot = resolved.root
-      boundWorktreeId = worktreeId
+      boundWorktreeId = selectedId
+      if (checkout) checkWorkspaceLocation(conversationProject(this.db, conversationId, projectId), checkout.locationId)
     }
     const scope: TerminalScope = {
       conversationId,

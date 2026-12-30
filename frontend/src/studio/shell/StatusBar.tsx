@@ -1,6 +1,7 @@
-import { useMemo } from 'react'
-import { Folder, Funnel, GitBranch, Inbox, Moon, Shield, Sun, X } from 'lucide-react'
-import { useStudio, useStudioActions } from '../store'
+import { useMemo, useSyncExternalStore } from 'react'
+import { FilePenLine, Folder, Funnel, GitBranch, Inbox, Moon, Shield, Sun, X } from 'lucide-react'
+import { useStudio, useStudioActions, useStudioStore } from '../store'
+import { rootKindLabel } from '../ide/editorBuffers'
 import { isDraftKey, type StudioFontScale } from '../types'
 import { collectPending, pendingTotal } from './pending'
 import { modLabel, preserveComposerFocus, resolveScope } from './utils'
@@ -16,6 +17,8 @@ const FONT_SCALE_LABEL: Record<StudioFontScale, string> = {
 }
 
 export default function StatusBar() {
+  const { editorBuffers } = useStudioStore()
+  const dirtyCount = useSyncExternalStore(editorBuffers.subscribe, editorBuffers.getDirtyCount)
   const activeTab = useStudio((state) => state.activeTab)
   const projections = useStudio((state) => state.projections)
   const conversations = useStudio((state) => state.conversations)
@@ -62,6 +65,24 @@ export default function StatusBar() {
 
   const workspace = useMemo(() => {
     if (!projection) return null
+    const checkouts = projection.studio?.checkouts
+    if (checkouts) {
+      const rows = scope.projectIds.flatMap((id) => {
+        const location = checkouts.find((item) => item.projectId === id)
+        if (!location) return []
+        const code = projection.members.find((member) => member.projectId === id)?.projectCode ?? id
+        const branch = location.branch || rootKindLabel(location.rootKind)
+        return [{ code, branch, title: [code, rootKindLabel(location.rootKind), location.branch].filter(Boolean).join(' · ') }]
+      })
+      const first = rows[0]
+      if (!first) return null
+      return {
+        label: rows.length === 1 ? first.branch : rows.map((row) => `${row.code} · ${row.branch}`).join(' / '),
+        projectCode: rows.length === 1 ? first.code : null,
+        detail: true,
+        title: rows.map((row) => row.title).join('\n'),
+      }
+    }
     const activeIds = new Set(projection.activeAttemptIds)
     const attempt =
       projection.attempts.find((item) => activeIds.has(item.id)) ??
@@ -98,7 +119,7 @@ export default function StatusBar() {
       detail: Boolean(branch || worktree),
       title,
     }
-  }, [projection, projects])
+  }, [projection, projects, scope.projectIds])
 
   const access = useMemo(() => {
     if (!projection) return null
@@ -114,8 +135,10 @@ export default function StatusBar() {
       return { label, title }
     })
     return {
-      label: rows.map((row) => row.label).join(' / '),
-      title: rows.map((row) => row.title).join('\n'),
+      label: permissions.every((permission) => permission.access === 'read')
+        ? '工程任务 · 只读'
+        : '工程授权 · ' + rows.map((row) => row.label).join(' / '),
+      title: '工程方案的写入授权范围\n' + rows.map((row) => row.title).join('\n'),
     }
   }, [projection, projects])
 
@@ -160,7 +183,7 @@ export default function StatusBar() {
           </span>
         )}
         {workspace && workspace.detail ? (
-          <span className="row studio-tree" title={workspace.title}>
+          <span className="studio-tree" title={workspace.title}>
             <GitBranch size={13} aria-hidden="true" />
             <span className="mono ellipsis">{workspace.label}</span>
             {workspace.projectCode ? <small>{workspace.projectCode}</small> : null}
@@ -182,6 +205,19 @@ export default function StatusBar() {
           <span className="studio-status-dot" aria-hidden="true" />
           {online ? '在线' : '离线'}
         </span>
+        {dirtyCount > 0 ? (
+          <button
+            type="button"
+            className="studio-unsaved"
+            aria-label={`查看 ${dirtyCount} 个未保存的文件`}
+            title={`查看未保存的文件 · ${modLabel('K')}`}
+            onMouseDown={preserveComposerFocus}
+            onClick={() => actions.setQuickSwitchOpen(true)}
+          >
+            <FilePenLine size={13} aria-hidden="true" />
+            未保存 <b>{dirtyCount}</b>
+          </button>
+        ) : null}
         <button
           type="button"
           className="studio-pending"

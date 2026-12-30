@@ -28,6 +28,7 @@ import { ok, parseWith } from '../routes/helpers.js'
 import type { RelayServices } from '../routes/types.js'
 import { nowIso, sha256 } from '../util.js'
 import { requireStudioConversationRow, withStudioIdempotency } from './http.js'
+import { checkWorkspaceLocation, conversationProject, type WorkspaceProject } from './conversation-worktree.js'
 import { StudioLockService } from './locks.js'
 
 export const WORKSPACE_LIMITS = {
@@ -144,10 +145,12 @@ interface WorkspaceInfo {
   projectName: string
   branch: string
   rootLabel: string
-  rootKind: 'project_root'
+  rootKind: WorkspaceProject['rootKind']
+  worktreeId: string
+  locationId?: string
 }
 
-interface ProjectRow {
+interface ProjectRow extends Partial<Pick<WorkspaceProject, 'rootKind' | 'worktreeId' | 'locationId'>> {
   id: string
   code: string
   name: string
@@ -309,9 +312,12 @@ function decodeUtf8Text(data: Buffer, relativePath: string): string {
 
 const projectIdSchema = z.string().trim().min(1).max(128)
 
+const locationSchema = z.string().trim().regex(/^[0-9a-f]{64}$/).optional()
+
 const treeQuerySchema = z
   .object({
     projectId: projectIdSchema,
+    expectedLocationId: locationSchema,
     path: z.string().max(WORKSPACE_LIMITS.maxPathLength).optional(),
   })
   .strict()
@@ -319,6 +325,7 @@ const treeQuerySchema = z
 const fileQuerySchema = z
   .object({
     projectId: projectIdSchema,
+    expectedLocationId: locationSchema,
     path: z.string().min(1).max(WORKSPACE_LIMITS.maxPathLength),
   })
   .strict()
@@ -326,6 +333,7 @@ const fileQuerySchema = z
 const searchQuerySchema = z
   .object({
     projectId: projectIdSchema,
+    expectedLocationId: locationSchema,
     q: z.string().trim().min(1).max(120),
     limit: z.coerce.number().int().min(1).max(WORKSPACE_LIMITS.maxSearchResults).optional(),
   })
@@ -341,6 +349,7 @@ const projectSearchQuerySchema = z
 const saveFileSchema = z
   .object({
     projectId: projectIdSchema,
+    expectedLocationId: locationSchema,
     path: z.string().min(1).max(WORKSPACE_LIMITS.maxPathLength),
     content: z.string(),
     expectedSha256: z
@@ -358,6 +367,7 @@ const sha256Schema = z
 const createEntrySchema = z
   .object({
     projectId: projectIdSchema,
+    expectedLocationId: locationSchema,
     path: z.string().min(1).max(WORKSPACE_LIMITS.maxPathLength),
     kind: z.enum(['file', 'directory']),
     content: z.string().optional(),
@@ -367,6 +377,7 @@ const createEntrySchema = z
 const renameEntrySchema = z
   .object({
     projectId: projectIdSchema,
+    expectedLocationId: locationSchema,
     path: z.string().min(1).max(WORKSPACE_LIMITS.maxPathLength),
     newPath: z.string().min(1).max(WORKSPACE_LIMITS.maxPathLength),
     expectedSha256: sha256Schema.optional(),
@@ -376,6 +387,7 @@ const renameEntrySchema = z
 const deleteEntrySchema = z
   .object({
     projectId: projectIdSchema,
+    expectedLocationId: locationSchema,
     path: z.string().min(1).max(WORKSPACE_LIMITS.maxPathLength),
     expectedSha256: sha256Schema.optional(),
     recursive: z.boolean().optional(),
@@ -403,23 +415,10 @@ export class StudioWorkspaceService {
     return project
   }
 
-  private requireProject(conversationId: string, projectId: string): ProjectRow {
+  private requireProject(conversationId: string, projectId: string, expectedLocationId?: string): WorkspaceProject {
     requireStudioConversationRow(this.db, conversationId)
-    const project = this.findProject(projectId)
-    const member = this.db
-      .prepare(
-        'SELECT 1 AS ok FROM work_conversation_members WHERE work_conversation_id = ? AND project_id = ?',
-      )
-      .get(conversationId, projectId) as { ok: number } | undefined
-    if (!member) {
-      throw new ApiError(
-        422,
-        'TARGET_SCOPE_MISMATCH',
-        `项目 ${projectId} 不在会话 ${conversationId} 的范围内。`,
-        `Project ${projectId} is outside conversation ${conversationId}.`,
-        { conversationId, projectId },
-      )
-    }
+    const project = conversationProject(this.db, conversationId, projectId)
+    checkWorkspaceLocation(project, expectedLocationId)
     return project
   }
 
@@ -475,7 +474,9 @@ export class StudioWorkspaceService {
       projectName: project.name,
       branch: project.branch ?? '',
       rootLabel: path.basename(rootReal),
-      rootKind: 'project_root',
+      rootKind: project.rootKind ?? 'project_root',
+      worktreeId: project.worktreeId ?? 'main',
+      locationId: project.locationId,
     }
   }
 
@@ -629,8 +630,8 @@ export class StudioWorkspaceService {
     }
   }
 
-  listTree(conversationId: string, projectId: string, rawPath = '') {
-    const project = this.requireProject(conversationId, projectId)
+  listTree(conversationId: string, projectId: string, rawPath = '', expectedLocationId?: string) {
+    const project = this.requireProject(conversationId, projectId, expectedLocationId)
     const rootReal = this.resolveRoot(project)
     const node = this.resolveNode(rootReal, rawPath, 'directory')
     let dirents: fs.Dirent[]
@@ -649,7 +650,7 @@ export class StudioWorkspaceService {
       const name = dirent.name
       const lowerName = name.toLowerCase()
       if (dirent.isSymbolicLink()) continue
-      if (dirent.isDirectory() && PROTECTED_DIRS.has(lowerName)) continue
+      if (PROTECTED_DIRS.has(lowerName)) continue
       if (dirent.isFile() && isSensitiveBasename(lowerName)) continue
       const childFull = path.join(node.fullPath, name)
       let entryStat: fs.Stats
@@ -687,8 +688,8 @@ export class StudioWorkspaceService {
     }
   }
 
-  readFile(conversationId: string, projectId: string, rawPath: string) {
-    const project = this.requireProject(conversationId, projectId)
+  readFile(conversationId: string, projectId: string, rawPath: string, expectedLocationId?: string) {
+    const project = this.requireProject(conversationId, projectId, expectedLocationId)
     const rootReal = this.resolveRoot(project)
     const parsed = parseWorkspacePath(rawPath)
     const node = this.resolveNode(rootReal, parsed.path, 'file')
@@ -824,8 +825,8 @@ export class StudioWorkspaceService {
     }
   }
 
-  searchFiles(conversationId: string, projectId: string, query: string, rawLimit?: number) {
-    const project = this.requireProject(conversationId, projectId)
+  searchFiles(conversationId: string, projectId: string, query: string, rawLimit?: number, expectedLocationId?: string) {
+    const project = this.requireProject(conversationId, projectId, expectedLocationId)
     const rootReal = this.resolveRoot(project)
     const result = this.scanWorkspaceMatches(project, rootReal, query, rawLimit, {
       includeDirectories: false,
@@ -1001,22 +1002,23 @@ export class StudioWorkspaceService {
 
   private async withWritableWorkspace<T>(
     conversationId: string,
-    projectId: string,
-    task: (project: ProjectRow, rootReal: string) => T | Promise<T>,
+    input: { projectId: string; expectedLocationId?: string },
+    task: (project: WorkspaceProject, rootReal: string) => T | Promise<T>,
   ): Promise<T> {
-    const conversation = requireStudioConversationRow(this.db, conversationId)
-    if (conversation.state !== 'active' && conversation.state !== 'paused') {
-      throw new ApiError(
-        409,
-        'CONVERSATION_READ_ONLY',
-        `会话 ${conversationId} 当前状态为 ${conversation.state}，只读时不能修改工作树文件。`,
-        `Conversation ${conversationId} is ${conversation.state} and cannot modify workspace entries.`,
-        { conversationId, state: conversation.state },
-      )
-    }
-    const project = this.requireProject(conversationId, projectId)
-    const rootReal = this.resolveRoot(project)
-    return this.serializePerProject(project.id, async () => {
+    return this.serializePerProject(input.projectId, async () => {
+      const conversation = requireStudioConversationRow(this.db, conversationId)
+      if (conversation.state !== 'active' && conversation.state !== 'paused') {
+        throw new ApiError(
+          409,
+          'CONVERSATION_READ_ONLY',
+          `会话 ${conversationId} 当前状态为 ${conversation.state}，只读时不能修改工作树文件。`,
+          `Conversation ${conversationId} is ${conversation.state} and cannot modify workspace entries.`,
+          { conversationId, state: conversation.state },
+        )
+      }
+      const project = conversationProject(this.db, conversationId, input.projectId)
+      checkWorkspaceLocation(project, input.expectedLocationId)
+      const rootReal = this.resolveRoot(project)
       const holderId = `editor-${randomUUID()}`
       let locked = false
       try {
@@ -1261,7 +1263,7 @@ export class StudioWorkspaceService {
     const fileData =
       input.kind === 'file' ? this.encodeWorkspaceText(parsed.path, input.content ?? '') : null
 
-    return this.withWritableWorkspace(conversationId, input.projectId, (project, rootReal) => {
+    return this.withWritableWorkspace(conversationId, input, (project, rootReal) => {
       const parentSegments = parsed.segments.slice(0, -1)
       const parentPath = parentSegments.join('/')
       const parentNode = this.resolveNode(rootReal, parentPath, 'directory')
@@ -1358,7 +1360,7 @@ export class StudioWorkspaceService {
     this.assertNonSensitiveEntryPath(parsedTarget.path, parsedTarget.segments)
     const expectedSha256 = input.expectedSha256?.toLowerCase()
 
-    return this.withWritableWorkspace(conversationId, input.projectId, (project, rootReal) => {
+    return this.withWritableWorkspace(conversationId, input, (project, rootReal) => {
       const source = this.resolveNode(rootReal, parsedSource.path, 'entry')
       const sourceIsDirectory = source.stat.isDirectory()
       if (sourceIsDirectory) {
@@ -1424,7 +1426,7 @@ export class StudioWorkspaceService {
     this.assertNonSensitiveEntryPath(parsed.path, parsed.segments)
     const expectedSha256 = input.expectedSha256?.toLowerCase()
 
-    return this.withWritableWorkspace(conversationId, input.projectId, (project, rootReal) => {
+    return this.withWritableWorkspace(conversationId, input, (project, rootReal) => {
       const node = this.resolveNode(rootReal, parsed.path, 'entry')
       const isDirectory = node.stat.isDirectory()
       const deletedAt = nowIso()
@@ -1495,75 +1497,40 @@ export class StudioWorkspaceService {
   }
 
   async saveFile(conversationId: string, input: SaveWorkspaceFileInput) {
-    const conversation = requireStudioConversationRow(this.db, conversationId)
-    if (conversation.state !== 'active' && conversation.state !== 'paused') {
-      throw new ApiError(
-        409,
-        'CONVERSATION_READ_ONLY',
-        `会话 ${conversationId} 当前状态为 ${conversation.state}，只读时不能保存文件。`,
-        `Conversation ${conversationId} is ${conversation.state} and cannot save files.`,
-        { conversationId, state: conversation.state },
-      )
-    }
-    const project = this.requireProject(conversationId, input.projectId)
-    const parsed = parseWorkspacePath(input.path)
-    this.assertEditablePath(parsed.path)
-    if (input.content.includes('\0')) {
-      throw unsupportedFile(
-        'binary_file',
-        parsed.path,
-        '保存内容包含 NUL 字节，编辑器只接受文本文件。',
-        'The saved content contains a NUL byte; only text files are accepted.',
-      )
-    }
-    const data = Buffer.from(input.content, 'utf8')
-    if (data.length > WORKSPACE_LIMITS.maxFileBytes) {
-      throw fileTooLarge(parsed.path, data.length)
-    }
-    const expectedSha256 = input.expectedSha256.toLowerCase()
-    const rootReal = this.resolveRoot(project)
-
-    return this.serializePerProject(project.id, () => {
-      const holderId = `editor-${randomUUID()}`
-      let locked = false
-      try {
-        // Shared project write lock: conflicts with active agent/run/Git
-        // writers and other conversations editing the same project.
-        this.locks.acquire({
-          projectId: project.id,
-          conversationId,
-          holderKind: 'editor',
-          holderId,
-          leaseMs: 15_000,
-        })
-        locked = true
-        const node = this.resolveNode(rootReal, parsed.path, 'file')
-        const currentData = this.readBounded(node)
-        const currentSha = sha256(currentData)
-        if (currentSha !== expectedSha256) {
-          throw this.conflictError(node.path, expectedSha256, currentSha, 'sha256_mismatch')
-        }
-        this.atomicWrite(rootReal, node, data, expectedSha256, node.stat)
-        const savedAt = nowIso()
-        const savedSha = sha256(data)
-        return {
-          workspace: this.workspaceInfo(project, rootReal),
-          path: node.path,
-          encoding: 'utf8' as const,
-          sha256: savedSha,
-          size: data.length,
-          bytes: data.length,
-          modifiedAt: savedAt,
-          savedAt,
-        }
-      } finally {
-        if (locked) {
-          try {
-            this.locks.release(project.id, holderId)
-          } catch {
-            // lease expiry will clean the row up; never mask the save result
-          }
-        }
+    return this.withWritableWorkspace(conversationId, input, (project, rootReal) => {
+      const parsed = parseWorkspacePath(input.path)
+      this.assertEditablePath(parsed.path)
+      if (input.content.includes('\0')) {
+        throw unsupportedFile(
+          'binary_file',
+          parsed.path,
+          '保存内容包含 NUL 字节，编辑器只接受文本文件。',
+          'The saved content contains a NUL byte; only text files are accepted.',
+        )
+      }
+      const data = Buffer.from(input.content, 'utf8')
+      if (data.length > WORKSPACE_LIMITS.maxFileBytes) {
+        throw fileTooLarge(parsed.path, data.length)
+      }
+      const expectedSha256 = input.expectedSha256.toLowerCase()
+      const node = this.resolveNode(rootReal, parsed.path, 'file')
+      const currentData = this.readBounded(node)
+      const currentSha = sha256(currentData)
+      if (currentSha !== expectedSha256) {
+        throw this.conflictError(node.path, expectedSha256, currentSha, 'sha256_mismatch')
+      }
+      this.atomicWrite(rootReal, node, data, expectedSha256, node.stat)
+      const savedAt = nowIso()
+      const savedSha = sha256(data)
+      return {
+        workspace: this.workspaceInfo(project, rootReal),
+        path: node.path,
+        encoding: 'utf8' as const,
+        sha256: savedSha,
+        size: data.length,
+        bytes: data.length,
+        modifiedAt: savedAt,
+        savedAt,
       }
     })
   }
@@ -1581,21 +1548,21 @@ export function registerStudioWorkspaceRoutes(
     const { id } = request.params as { id: string }
     const query = parseWith(treeQuerySchema, request.query)
     reply.header('Cache-Control', 'no-store')
-    return ok(workspace.listTree(id, query.projectId, query.path ?? ''))
+    return ok(workspace.listTree(id, query.projectId, query.path ?? '', query.expectedLocationId))
   })
 
   app.get(`${prefix}/studio/conversations/:id/workspace/file`, async (request, reply) => {
     const { id } = request.params as { id: string }
     const query = parseWith(fileQuerySchema, request.query)
     reply.header('Cache-Control', 'no-store')
-    return ok(workspace.readFile(id, query.projectId, query.path))
+    return ok(workspace.readFile(id, query.projectId, query.path, query.expectedLocationId))
   })
 
   app.get(`${prefix}/studio/conversations/:id/workspace/search`, async (request, reply) => {
     const { id } = request.params as { id: string }
     const query = parseWith(searchQuerySchema, request.query)
     reply.header('Cache-Control', 'no-store')
-    return ok(workspace.searchFiles(id, query.projectId, query.q, query.limit))
+    return ok(workspace.searchFiles(id, query.projectId, query.q, query.limit, query.expectedLocationId))
   })
 
   // No-conversation project search for the new-session Composer `@` menu. It

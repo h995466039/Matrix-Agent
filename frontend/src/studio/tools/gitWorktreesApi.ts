@@ -2,6 +2,7 @@
  * Uses the shared P2 request/write helpers so auth and Idempotency-Key match
  * the rest of the Studio workbench. Never call these from model tools. */
 
+import type { StudioSessionPermissionMode } from '../../types'
 import { request, write } from '../../features/studio/p2/p2Api'
 
 export interface StudioWorktreeItem {
@@ -23,12 +24,16 @@ export interface StudioWorktreeItem {
   activeAttempts: number
   activeTerminals: number
   conversationIds: string[]
+  linkedConversationId?: string
+  canStartConversation: boolean
   canDelete: boolean
   requiresForce: boolean
   deleteBlockedReason: string | null
 }
 
 export interface StudioWorktreeList {
+  conversationWorktreeId?: string
+  conversationLocationId?: string
   projectId: string
   projectRoot: string
   worktreeRoot: string
@@ -40,6 +45,7 @@ export interface CreateStudioWorktreeBody {
   branch?: string
   base?: string
   conversationId?: string
+  expectedLocationId?: string
 }
 
 export interface DeleteStudioWorktreeBody {
@@ -71,6 +77,14 @@ export function createProjectWorktree(
     worktreesBase(projectId),
     body,
   )
+}
+
+export function startWorktreeConversation(
+  projectId: string,
+  worktreeId: string,
+  body: { expectedHead: string; expectedBranch: string; initialPermission?: StudioSessionPermissionMode },
+): Promise<{ conversation: { id: string } }> {
+  return write('POST', `${worktreesBase(projectId)}/${enc(worktreeId)}/conversations`, body)
 }
 
 export function deleteProjectWorktree(

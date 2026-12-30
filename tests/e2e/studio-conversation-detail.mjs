@@ -264,6 +264,17 @@ async function main() {
     null,
     { timeout: 10_000 },
   )
+  // Inspecting the engineering plan and returning should keep the exact point
+  // the reader was at, including the unread boundary for the follow-up.
+  const parkedTop = await page.locator('#thread').evaluate((node) => node.scrollTop)
+  const parkedUnseen = await jump.getAttribute('data-unseen')
+  await page.getByRole('button', { name: '计划 · 步骤与授权' }).click()
+  await page.locator('#thread [data-view="plan"]').waitFor()
+  await page.getByRole('button', { name: '对话 · 时间线' }).click()
+  await page.locator('.conv-unseen-sep').waitFor()
+  assert.equal(await jump.getAttribute('data-unseen'), parkedUnseen)
+  assert.ok(Math.abs(await page.locator('#thread').evaluate((node) => node.scrollTop) - parkedTop) < 3)
+
   const beforeJump = await page.evaluate(() => {
     const thread = document.querySelector('#thread')
     return { top: thread.scrollTop, sh: thread.scrollHeight, ch: thread.clientHeight }

@@ -54,6 +54,7 @@ export interface StudioToolApprovalItem {
   permissionMode: StudioSessionPermissionMode
   approvalRequired: boolean
   summary: string
+  checkoutLabel?: string
   argsPreview: string
   generationId: string
   createdAt: string
@@ -61,6 +62,7 @@ export interface StudioToolApprovalItem {
 }
 export interface StudioToolCallPayload {
   callId: string
+  generationId?: string
   name: string
   tool: string
   title: string
@@ -70,6 +72,7 @@ export interface StudioToolCallPayload {
   approvalRequired: boolean
   decision: 'approved' | 'denied' | 'auto' | null
   summary: string
+  checkoutLabel?: string
   argsPreview: string
   resultPreview?: string
   error?: { code: string; message: string }
@@ -387,6 +390,15 @@ export interface StudioGroupRoomItem extends StudioGroupView {
   updatedAt: string
 }
 
+/** A view-only snapshot. Mutations re-resolve membership, location and revision. */
+export interface StudioCheckout {
+  projectId: string
+  rootKind: 'project_root' | 'space' | 'fork' | 'linked' | 'unavailable'
+  branch: string
+  worktreeId?: string
+  locationId?: string
+}
+
 export interface StudioView {
   protocol: 1
   activeGeneration: StudioGeneration | null
@@ -398,6 +410,8 @@ export interface StudioView {
   canRegenerate: boolean
   canStopGeneration: boolean
   sessionPermission: StudioSessionPermissionState
+  checkouts?: StudioCheckout[]
+  boundSpaceVersion?: number | null
   pendingReasons: Array<'authorize' | 'decision' | 'failure' | 'recovery' | 'delivery'>
   permissions: Array<{
     projectId: string

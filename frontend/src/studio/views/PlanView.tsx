@@ -30,6 +30,7 @@ import {
 } from '../../features/studio/p1/p1Api'
 import { EmptyCard, ProgressBar, ProjectChip, SectionCard, ToneBadge } from './SharedBits'
 import { FailureNote } from '../failurePresentation'
+import { restoredConversationTurn } from '../conversation/targetPolicy'
 import { prefersReducedMotion } from '../shell/motion'
 import { useStudio, useStudioActions } from '../store'
 import { requestRecoveryFocus } from './reviewFocus'
@@ -60,6 +61,7 @@ export interface PlanViewProps {
   projection: ConversationProjection | null
   conversationId: string | null
   onChanged: () => void
+  onOpenReply: (itemId: string) => void
 }
 
 function chipTone(index: number): 'blue' | 'lilac' | 'green' {
@@ -114,7 +116,7 @@ function revealActionTarget(target: HTMLElement | null) {
   target.focus({ preventScroll: true })
 }
 
-export default function PlanView({ projection, conversationId, onChanged }: PlanViewProps) {
+export default function PlanView({ projection, conversationId, onChanged, onOpenReply }: PlanViewProps) {
   const runner = useActionRunner(onChanged)
   const actions = useStudioActions()
   const activeTab = useStudio((state) => state.activeTab)
@@ -154,10 +156,10 @@ export default function PlanView({ projection, conversationId, onChanged }: Plan
   const startPlanDraft = () => {
     if (!activeTab) return
     const prompt = '请先调查当前项目，并制定包含写入范围和验收标准的实施与测试计划。'
-    const body = activeDraftBody.trim()
+    const body = activeDraftBody.trimEnd()
     actions.setConversationView('chat', activeTab)
     actions.updateDraft(activeTab, {
-      body: body ? `${body}\n\n${prompt}` : prompt,
+      body: !body ? prompt : body.endsWith(prompt) ? activeDraftBody : `${activeDraftBody}\n\n${prompt}`,
       intent: 'plan',
     })
     window.requestAnimationFrame(() => {
@@ -183,8 +185,33 @@ export default function PlanView({ projection, conversationId, onChanged }: Plan
   const busy = runner.busy !== null
 
   if (!plan) {
-    const investigating = projection.phase === 'investigate'
-    const directAnswer = projection.phase === 'direct-answer'
+    const lastTurn = restoredConversationTurn(projection)
+    const replyPlan = lastTurn.intent === 'plan' && lastTurn.route === 'reply'
+    if (replyPlan) {
+      const turnId = projection.studio?.latestTurnId
+      const reply = projection.items.findLast((item) =>
+        item.sourceType === 'studio_reply' && (!turnId || item.payload?.turnId === turnId),
+      )
+      const openReply = () => {
+        if (reply) onOpenReply(reply.id)
+        else actions.setConversationView('chat', conversationId)
+      }
+      return (
+        <div className="ev-root" data-view="plan">
+          <EmptyCard
+            icon={<ListChecks size={20} />}
+            title="本轮使用了对话计划"
+            hint="文字计划会显示在对话中。要审阅写入范围并授权，请在项目中选择支持工程任务的执行者。"
+          >
+            <button type="button" className="ev-btn ev-btn--primary" onClick={openReply}>
+              回到这轮对话 <ArrowRight size={14} aria-hidden="true" />
+            </button>
+          </EmptyCard>
+        </div>
+      )
+    }
+    const directAnswer = projection.phase === 'direct-answer' || lastTurn.route === 'reply'
+    const investigating = !directAnswer && projection.phase === 'investigate'
     const title = investigating
       ? `正在调查 ${projection.members.length} 个项目`
       : directAnswer
@@ -193,12 +220,12 @@ export default function PlanView({ projection, conversationId, onChanged }: Plan
     const hint = investigating
       ? '调查完成后，这里会显示带写入范围与验收标准的执行方案。'
       : directAnswer
-        ? '需要改动项目时，先起草一份工程方案，再核对写入范围并授权。'
-        : '发送一条包含修改目标的请求后，方案会显示在这里。'
+        ? '起草计划会把请求填入输入框。选择支持工程任务的执行者后，可在这里审阅方案和授权。'
+        : '工程任务生成方案后，可在这里核对写入范围和验收标准。'
     return (
       <div className="ev-root" data-view="plan">
         <EmptyCard icon={<Sparkles size={20} />} title={title} hint={hint}>
-          {directAnswer ? (
+          {directAnswer && !readOnly ? (
             <button
               type="button"
               className="ev-btn ev-btn--primary ev-plan-empty-action"

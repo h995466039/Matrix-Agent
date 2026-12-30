@@ -9,9 +9,16 @@ import './styles/wallpaper.css'
 import './styles/nav-refresh.css'
 
 const REDUCED_MOTION_KEY = 'matrix.studio.reducedMotion'
-const BOOT_HOLD_MS = 1350
-const BOOT_REDUCED_HOLD_MS = 180
-const BOOT_EXIT_MS = 360
+const BOOT_HOLD_MS = 240
+const BOOT_EXIT_MS = 120
+
+function prefersReducedMotion(): boolean {
+  if (typeof document === 'undefined') return false
+  return (
+    document.documentElement.dataset.motion === 'reduced' ||
+    Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
+  )
+}
 
 /**
  * Prototype `applyAppearance()` sets `data-reduce-motion` on <html> from the
@@ -60,53 +67,40 @@ syncReducedMotion()
 
 function StudioGate() {
   const booted = useStudio((s) => s.booted)
+  const booting = useStudio((s) => s.booting)
   const bootError = useStudio((s) => s.bootError)
   const actions = useStudioActions()
-  const [minimumElapsed, setMinimumElapsed] = useState(false)
-  const [bootVisible, setBootVisible] = useState(true)
-  const [leaving, setLeaving] = useState(false)
+  const [hold, setHold] = useState<'waiting' | 'elapsed' | 'skipped'>('waiting')
+  const [finished, setFinished] = useState(false)
+  const skip = prefersReducedMotion() || hold === 'skipped'
+  const leaving = booted && !bootError && hold === 'elapsed' && !skip
 
   useEffect(() => {
-    const reduced =
-      document.documentElement.dataset.motion === 'reduced' ||
-      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
-    const timer = window.setTimeout(
-      () => setMinimumElapsed(true),
-      reduced ? BOOT_REDUCED_HOLD_MS : BOOT_HOLD_MS,
-    )
+    if (skip || hold !== 'waiting') return
+    const timer = window.setTimeout(() => setHold('elapsed'), BOOT_HOLD_MS)
     return () => window.clearTimeout(timer)
-  }, [])
+  }, [hold, skip])
 
   useEffect(() => {
-    if (!booted || bootError || !minimumElapsed || !bootVisible || leaving) return
-    setLeaving(true)
-  }, [bootError, bootVisible, booted, leaving, minimumElapsed])
-
-  useEffect(() => {
+    if (skip && booted) {
+      setFinished(true)
+      return
+    }
     if (!leaving) return
-    const timer = window.setTimeout(() => setBootVisible(false), BOOT_EXIT_MS)
+    const timer = window.setTimeout(() => setFinished(true), BOOT_EXIT_MS)
     return () => window.clearTimeout(timer)
-  }, [leaving])
+  }, [booted, leaving, skip])
 
-  if (!booted || bootError) {
-    return (
-      <StudioBootScreen
-        error={bootError}
-        onRetry={actions.boot}
-        onSkip={() => setMinimumElapsed(true)}
-      />
-    )
-  }
-  if (bootVisible) {
-    return (
-      <StudioBootScreen
-        leaving={leaving}
-        onRetry={actions.boot}
-        onSkip={() => setMinimumElapsed(true)}
-      />
-    )
-  }
-  return <StudioShell />
+  if (booted && !bootError && (finished || skip)) return <StudioShell />
+  return (
+    <StudioBootScreen
+      error={bootError}
+      phase={booting ? 'connecting' : 'restoring'}
+      leaving={leaving}
+      onRetry={actions.boot}
+      onSkip={hold === 'skipped' ? undefined : () => setHold('skipped')}
+    />
+  )
 }
 
 export default function StudioRoot() {

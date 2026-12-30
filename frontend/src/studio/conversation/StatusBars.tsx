@@ -7,6 +7,7 @@ import {
   HelpCircle,
   RefreshCw,
   RotateCcw,
+  ShieldAlert,
   Square,
 } from 'lucide-react'
 import type { ConversationProjection, StudioGenerationState } from '../../types'
@@ -33,9 +34,10 @@ const REGENERABLE_STATES: StudioGenerationState[] = [
 export interface GenerationBarProps {
   projection: ConversationProjection | null
   tabKey: string | null
+  attention?: { approvals: number; failedTools: number; locate: () => void }
 }
 
-export function GenerationBar({ projection, tabKey }: GenerationBarProps) {
+export function GenerationBar({ projection, tabKey, attention }: GenerationBarProps) {
   const actions = useStudioActions()
   const [pending, setPending] = useState<'stop' | 'regen' | null>(null)
   const [completedHidden, setCompletedHidden] = useState(false)
@@ -45,30 +47,39 @@ export function GenerationBar({ projection, tabKey }: GenerationBarProps) {
   const generation = active ?? latest
   const trackedId = generation?.id ?? null
   const trackedState = active ? active.state : latest?.state ?? null
+  const canAutoHideCompleted =
+    trackedState === 'completed' && !active && !attention
   useEffect(() => {
     setCompletedHidden(false)
-    if (!trackedId || trackedState !== 'completed') return
+    if (!trackedId || !canAutoHideCompleted) return
     // The reply action row keeps regenerate/copy available; auto-collapse the
     // redundant completed status row after a short confirmation window.
     const timer = window.setTimeout(() => setCompletedHidden(true), 5000)
     return () => window.clearTimeout(timer)
-  }, [trackedId, trackedState])
+  }, [trackedId, trackedState, canAutoHideCompleted])
   if (!projection || !generation || !tabKey || tabKey.startsWith('draft:')) return null
 
   const readOnly = isReadOnlyProjection(projection)
   const state: StudioGenerationState = active ? active.state : latest?.state ?? 'unknown'
-  if (completedHidden && state === 'completed' && !active) return null
+  const approvalCount = attention?.approvals ?? 0
+  const awaiting = approvalCount > 0
+  const failedTools = attention?.failedTools ?? 0
+  const needsReview = failedTools > 0 && !awaiting
+  if (completedHidden && canAutoHideCompleted) return null
   const activeLike = NON_TERMINAL_STATES.includes(state)
-  const label = GEN_STATE_LABEL[state] ?? state
+  let label = state === 'completed' ? '回复已完成' : GEN_STATE_LABEL[state] ?? state
+  if (awaiting) label = approvalCount + ' 项待审批'
+  else if (needsReview) label = failedTools + ' 项工具调用失败'
   const errorMessage = generation.error?.message?.trim() ?? ''
   const canStop = activeLike && !readOnly
   const canRegenerate =
     !active &&
+    !needsReview &&
     !readOnly &&
     Boolean(studio?.canRegenerate) &&
     REGENERABLE_STATES.includes(state)
   const duration =
-    state === 'completed' && generation.usage?.generationMs != null
+    state === 'completed' && !needsReview && generation.usage?.generationMs != null
       ? formatDuration(generation.usage.generationMs)
       : ''
   const retryLabel = state === 'failed' || state === 'interrupted' ? '重试' : '重新生成'
@@ -90,14 +101,20 @@ export function GenerationBar({ projection, tabKey }: GenerationBarProps) {
   return (
     <div
       className={`conv-genbar${activeLike ? ' conv-genbar--active' : ''}${
-        state === 'completed' ? ' conv-genbar--success' : ''
+        state === 'completed' && !attention ? ' conv-genbar--success' : ''
       }${state === 'stopped' ? ' conv-genbar--quiet' : ''}${isFailure ? ' conv-genbar--failure' : ''}`}
       role="status"
       aria-live="polite"
       title={errorMessage && isFailure ? errorMessage : undefined}
+      data-approval={awaiting || undefined}
+      data-tool-failure={needsReview || undefined}
     >
       <div className="conv-genbar-main">
-        {activeLike ? (
+        {awaiting ? (
+          <ShieldAlert size={14} aria-hidden="true" />
+        ) : needsReview ? (
+          <AlertTriangle size={14} aria-hidden="true" />
+        ) : activeLike ? (
           <span className="spinner" aria-hidden="true" />
         ) : state === 'completed' ? (
           <CheckCircle2 size={14} className="ok" aria-hidden="true" />
@@ -109,10 +126,15 @@ export function GenerationBar({ projection, tabKey }: GenerationBarProps) {
           <AlertTriangle size={14} className="conv-genbar-icon--warn" aria-hidden="true" />
         )}
         <strong>{label}</strong>
-        {isFailure ? <span className="conv-genbar-hint">详情见下方消息</span> : null}
+        {isFailure && !attention ? <span className="conv-genbar-hint">{errorMessage}</span> : null}
         {duration ? <span className="conv-genbar-meta">用时 {duration}</span> : null}
       </div>
       <div className="conv-genbar-actions">
+        {attention ? (
+          <button type="button" className="conv-locate" onMouseDown={(event) => event.preventDefault()} onClick={attention.locate}>
+            {awaiting ? '定位审批' : '查看错误'}
+          </button>
+        ) : null}
         {canStop ? (
           <button
             type="button"
@@ -131,7 +153,7 @@ export function GenerationBar({ projection, tabKey }: GenerationBarProps) {
             type="button"
             disabled={pending !== null}
             title={`${retryLabel} · 按原问题和当前快照重新生成最新回答`}
-            aria-label={`${retryLabel}（重新生成）`}
+            aria-label={retryLabel === '重试' ? '重试（重新生成）' : '重新生成'}
             onClick={() => void run('regen')}
           >
             <RotateCcw size={12} aria-hidden="true" />

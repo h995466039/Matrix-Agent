@@ -6,7 +6,7 @@
 //   npm run build && node tests/e2e/studio-worktrees.mjs
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -345,6 +345,119 @@ try {
   await waitFor(async () => (await worktreeSelect.inputValue()) === '', 'worktree selection reset on project switch')
   assert.equal(await worktreeSelect.inputValue(), '')
   assert.ok((await worktreeSelect.locator('option').first().innerText()).includes('主工作区'))
+
+  // Start in a draft. The first checkout must be explicit, and neither opening
+  // it nor reloading should send the draft or write to the registered root.
+  const branch = 'feature/draft-start'
+  const draft = '检查新工作树中的说明文件'
+  const readme = (directory) => readFileSync(join(directory, 'README.md'), 'utf8')
+  const before = readme(project2.path)
+  await page.locator('#repoList [data-action="new"][data-name="WTR2"]').click()
+  await page.locator('.new-thread .conv-perm-chip').click()
+  await page.locator('.conv-perm-dd [data-permission-mode="accept_edits"]').click()
+  await page.locator('#message').fill(draft)
+  await page.locator('.conv-compose input[type="file"]').setInputFiles({
+    name: 'requirements.md',
+    mimeType: 'text/markdown',
+    buffer: Buffer.from('# 需求\n检查新工作树中的说明文件'),
+  })
+  await page.getByRole('button', { name: '移除附件 requirements.md' }).waitFor()
+  await page.locator('#benchRail [data-rail-tab="git"]').click()
+  await worktreeCard.getByLabel('工作树新分支名称').fill(branch)
+  await worktreeCard.getByRole('button', { name: '创建本地工作树' }).click()
+  const newTree = worktreeCard.locator('.mt-wt-row').filter({ hasText: branch })
+  const checkoutPath = await newTree.locator('.mt-wt-path code').innerText()
+  assert.equal(git(checkoutPath, ['branch', '--show-current']), branch)
+  const start = page.waitForResponse((response) =>
+    response.request().method() === 'POST' && response.url().includes(`/projects/${project2.id}/worktrees/`) &&
+    response.url().endsWith('/conversations'),
+  )
+  await newTree.getByRole('button', { name: '在此树开始会话' }).click()
+  const started = await (await start).json()
+  assert.equal(started.data.receipt, null)
+  const startedId = started.data.conversation.id
+  await newTree.getByText('当前会话').waitFor()
+  assert.ok(await newTree.locator('.mt-mini--danger').isDisabled())
+  assert.equal(await page.locator('#message').inputValue(), draft)
+  const copiedFile = page.locator('.conv-ref--attachment').filter({ hasText: 'requirements.md' })
+  assert.equal(await copiedFile.getAttribute('data-attachment-state'), 'local')
+  await copiedFile.getByRole('button', { name: '移除附件 requirements.md' }).click()
+  await copiedFile.waitFor({ state: 'detached' })
+  assert.equal(await page.locator('.conv-perm-chip').getAttribute('data-permission-mode'), 'accept_edits')
+  assert.ok((await page.locator('#status .studio-tree').innerText()).includes(branch))
+
+  await page.locator('#hBench [data-bench-tab="editor"]').click()
+  await page.locator('#hBench').getByText('README.md', { exact: true }).first().click()
+  const editor = page.locator('.monaco-editor:visible .view-lines').first()
+  await editor.click({ position: { x: 8, y: 8 } })
+  await page.keyboard.press('Control+End')
+  await page.keyboard.insertText('会话独立修改')
+  await page.locator('.ide-tab.is-dirty').waitFor()
+  await page.locator('#bar .title-tab.current [data-action="close-tab"]').click()
+  assert.equal(readme(checkoutPath), before)
+  // Native close requests must offer the exact dirty file, even on a closed tab.
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('relay-desktop-close-requested'))
+  })
+  const closeConfirm = page.locator('#studio-close-confirm[open]')
+  const unsavedFile = closeConfirm
+    .getByRole('button', { name: /继续编辑/ })
+    .filter({ hasText: 'README.md' })
+    .filter({ hasText: branch })
+  await unsavedFile.waitFor({ state: 'visible' })
+  assert.equal(await page.locator('#toast').isVisible(), false)
+  await unsavedFile.click()
+  await closeConfirm.waitFor({ state: 'detached' })
+  await page.locator('.ide-tab.is-dirty').waitFor({ state: 'visible' })
+  await waitFor(
+    async () => (await editor.innerText()).includes('会话独立修改'),
+    'dirty editor restored from close confirmation',
+  )
+  assert.equal(readme(checkoutPath), before)
+  await page.locator('#bar .title-tab.current [data-action="close-tab"]').click()
+  await page.locator('#status .studio-unsaved').click()
+  await page
+    .locator('#matches [role="option"]')
+    .filter({ hasText: 'README.md' })
+    .filter({ hasText: branch })
+    .first()
+    .click()
+  await waitFor(
+    async () => (await editor.innerText()).includes('会话独立修改'),
+    'restored dirty editor text',
+  )
+  await editor.click({ position: { x: 8, y: 8 } })
+  await page.keyboard.press('Control+s')
+  await page.locator('.ide-tab.is-dirty').waitFor({ state: 'detached' })
+  await page.locator('#status .studio-unsaved').waitFor({ state: 'detached' })
+  assert.equal(readme(checkoutPath), before + '会话独立修改')
+  assert.equal(readme(project2.path), before)
+
+  await page.locator('#hBench [data-bench-tab="terminal"]').click()
+  await tw.locator('.tw-context').filter({ hasText: branch }).waitFor()
+  const launched = page.waitForResponse((response) =>
+    response.url().endsWith(`/studio/conversations/${startedId}/terminals`) && response.request().method() === 'POST',
+  )
+  await tw.getByRole('button', { name: '启动终端' }).click()
+  assert.equal((await (await launched).json()).data.cwd, checkoutPath)
+  await tw.getByRole('button', { name: '关闭终端', exact: true }).click()
+  await tw.locator('.tw-statusline').waitFor({ state: 'detached' })
+  await page.keyboard.press('Control+k')
+  const query = page.getByRole('combobox', { name: '快速切换' })
+  await query.fill('工作树')
+  await page.locator('#matches [role="option"]').first().filter({ hasText: '本地工作树' }).waitFor()
+  await query.press('Enter')
+  const heading = worktreeCard.getByRole('heading', { name: '本地工作树', exact: true })
+  await heading.waitFor()
+  await waitFor(() => heading.evaluate((element) => {
+    const box = element.getBoundingClientRect()
+    const viewport = element.closest('.mt-scroll').getBoundingClientRect()
+    return box.top >= viewport.top - 1 && box.bottom <= viewport.bottom + 1
+  }), 'worktrees section scrolled into view')
+  await newTree.getByText('当前会话').waitFor()
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await newTree.getByText('当前会话').waitFor()
+  assert.equal(await page.locator('#message').inputValue(), draft)
 
   // Narrow 390px + reduced-motion: card remains visible and usable.
   const narrow = await browser.newContext({

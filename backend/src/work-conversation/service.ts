@@ -29,6 +29,7 @@ import { CoordinatorBusyError, CoordinatorEngine } from '../coordinator-runtime/
 import { parseV5Routing } from '../coordinator-runtime/protocol.js'
 import type { RouteAdvice, SystemOneService } from '../system-one/service.js'
 import { requireTarget } from '../studio/catalog.js'
+import { resolveConversationCheckout, snapshotConversationWorktree, type ScopedWorktree } from '../studio/conversation-worktree.js'
 import { resolveStudioModel, isSupportedOpenAIProtocol } from '../studio/provider-runtime.js'
 import {
   FixtureReplyAdapter,
@@ -734,7 +735,7 @@ export class WorkConversationService {
       (ids) => this.listMemberRows(conversationId, ids),
       (member) => {
         const project = this.projectRow(member.project_id)
-        const worktree = this.scopedWorktreeFor(conversation, project)
+        const worktree = snapshotConversationWorktree(this.db, conversation, project)
         return sha256(JSON.stringify({
           path: project.path,
           root: project.worktree_root,
@@ -10347,15 +10348,9 @@ export class WorkConversationService {
     }
     if (this.activeTakeoverForProject(conversationId, member.project_id)) return false
     const project = this.projectRow(member.project_id)
-    let scopedWorktree: {
-      origin: 'fork' | 'space'
-      worktreePath: string
-      branch: string
-      baseCommit: string
-    } | null = null
+    let scopedWorktree: ScopedWorktree | null = null
     try {
-      scopedWorktree = this.scopedWorktreeFor(conversation, project)
-      if (scopedWorktree) this.assertScopedWorktreeUsable(conversationId, project, scopedWorktree)
+      scopedWorktree = resolveConversationCheckout(this.db, conversation, project, this.env.worktreesRoot).worktree
     } catch (error) {
       this.failPlanStep(
         conversationId,
@@ -11316,154 +11311,6 @@ export class WorkConversationService {
     return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
   }
 
-  private scopedWorktreeFor(
-    conversation: Pick<ConversationRow, 'id' | 'space_id'>,
-    project: ProjectRow,
-  ): {
-    origin: 'fork' | 'space'
-    worktreePath: string
-    branch: string
-    baseCommit: string
-  } | null {
-    if (this.tableExists('studio_forks')) {
-      const fork = this.db
-        .prepare('SELECT worktrees_json FROM studio_forks WHERE conversation_id = ?')
-        .get(conversation.id) as { worktrees_json: string } | undefined
-      if (fork) {
-        const entries = parseJson<
-          Array<{
-            projectId?: unknown
-            worktreePath?: unknown
-            branch?: unknown
-            baseCommit?: unknown
-          }>
-        >(fork.worktrees_json, [])
-        if (Array.isArray(entries) && entries.length > 0) {
-          const entry = entries.find((item) => item && item.projectId === project.id)
-          const worktreePath =
-            typeof entry?.worktreePath === 'string' ? entry.worktreePath.trim() : ''
-          const branch = typeof entry?.branch === 'string' ? entry.branch.trim() : ''
-          const baseCommit = typeof entry?.baseCommit === 'string' ? entry.baseCommit.trim() : ''
-          if (!entry || !worktreePath || !branch) {
-            throw new ApiError(
-              409,
-              'INVALID_STATE_TRANSITION',
-              `派生会话 ${conversation.id} 缺少项目 ${project.code} 的独立工作树记录；不能回退到主工作树执行。`,
-              `Forked conversation ${conversation.id} is missing its independent worktree for project ${project.code}; refusing to fall back to the main worktree.`,
-              {
-                reason: 'STUDIO_FORK_WORKTREE_MISSING',
-                conversationId: conversation.id,
-                projectId: project.id,
-                worktrees: entries.length,
-              },
-            )
-          }
-          return {
-            origin: 'fork',
-            worktreePath,
-            branch,
-            baseCommit: baseCommit || project.last_commit,
-          }
-        }
-      }
-    }
-    if (
-      conversation.space_id &&
-      this.tableExists('studio_space_members') &&
-      this.tableExists('studio_space_worktrees')
-    ) {
-      const spaceMember = this.db
-        .prepare('SELECT tree_mode FROM studio_space_members WHERE space_id = ? AND project_id = ?')
-        .get(conversation.space_id, project.id) as { tree_mode: string } | undefined
-      if (spaceMember?.tree_mode === 'space') {
-        const row = this.db
-          .prepare(
-            `SELECT worktree_path, branch, base_commit FROM studio_space_worktrees
-             WHERE space_id = ? AND project_id = ?`,
-          )
-          .get(conversation.space_id, project.id) as
-          | { worktree_path: string; branch: string; base_commit: string }
-          | undefined
-        if (!row || !row.worktree_path || !row.branch) {
-          throw new ApiError(
-            409,
-            'INVALID_STATE_TRANSITION',
-            `空间 ${conversation.space_id} 的项目 ${project.code} 配置为独立工作树，但工作树记录缺失；请编辑空间以重建工作树。`,
-            `Space ${conversation.space_id} configures project ${project.code} as treeMode="space" but its worktree record is missing; edit the space to recreate it.`,
-            {
-              reason: 'STUDIO_SPACE_WORKTREE_MISSING',
-              conversationId: conversation.id,
-              spaceId: conversation.space_id,
-              projectId: project.id,
-            },
-          )
-        }
-        return {
-          origin: 'space',
-          worktreePath: row.worktree_path,
-          branch: row.branch,
-          baseCommit: row.base_commit || project.last_commit,
-        }
-      }
-    }
-    return null
-  }
-
-  private assertScopedWorktreeUsable(
-    conversationId: string,
-    project: ProjectRow,
-    scoped: { origin: 'fork' | 'space'; worktreePath: string; branch: string; baseCommit: string },
-  ): void {
-    const isFork = scoped.origin === 'fork'
-    const reason = isFork ? 'STUDIO_FORK_WORKTREE_MISSING' : 'STUDIO_SPACE_WORKTREE_MISSING'
-    const missingMessage = isFork
-      ? `派生会话 ${conversationId} 的独立工作树缺失或无效：${scoped.worktreePath}`
-      : `空间独立工作树缺失或无效：${scoped.worktreePath}`
-    const missingMessageEn = isFork
-      ? `The independent fork worktree for conversation ${conversationId} is missing or invalid: ${scoped.worktreePath}`
-      : `The independent space worktree is missing or invalid: ${scoped.worktreePath}`
-    const fail = (extra: Record<string, unknown> = {}): never => {
-      throw new ApiError(409, 'INVALID_STATE_TRANSITION', missingMessage, missingMessageEn, {
-        reason,
-        conversationId,
-        projectId: project.id,
-        worktreePath: scoped.worktreePath,
-        branch: scoped.branch,
-        ...extra,
-      })
-    }
-    let stat: fs.Stats
-    try {
-      stat = fs.lstatSync(scoped.worktreePath)
-    } catch {
-      fail({ reason: 'missing' })
-    }
-    if (stat!.isSymbolicLink() || !stat!.isDirectory()) fail({ reason: 'not_directory' })
-    if (!fs.existsSync(path.join(scoped.worktreePath, '.git'))) fail({ reason: 'not_git_worktree' })
-    let real: string
-    let projectReal: string
-    try {
-      real = fs.realpathSync.native(path.resolve(scoped.worktreePath))
-      projectReal = fs.realpathSync.native(path.resolve(project.path))
-    } catch {
-      fail({ reason: 'unresolvable' })
-      return
-    }
-    if (this.sameFsPath(real, projectReal) || isInside(projectReal, real)) {
-      fail({ reason: 'project_root_overlap' })
-    }
-    const rootRaw = project.worktree_root?.trim() || this.env.worktreesRoot
-    let rootReal = path.resolve(rootRaw)
-    try {
-      rootReal = fs.realpathSync.native(rootReal)
-    } catch {
-      // Keep resolved root when it does not exist yet.
-    }
-    if (!isInside(rootReal, real) || this.sameFsPath(rootReal, real)) {
-      fail({ reason: 'outside_worktree_root', worktreeRoot: rootReal })
-    }
-  }
-
   private collectPublicContext(
     conversationId: string,
     excludeInputId: string,
@@ -11700,15 +11547,9 @@ export class WorkConversationService {
       const members = this.scopeForInput(conversationId, inputId)
       if (!members.some((member) => member.id === memberRow.id)) throw projectScopeMismatch()
       const project = this.projectRow(memberRow.project_id)
-      let scopedWorktree: {
-        origin: 'fork' | 'space'
-        worktreePath: string
-        branch: string
-        baseCommit: string
-      } | null = null
+      let scopedWorktree: ScopedWorktree | null = null
       try {
-        scopedWorktree = this.scopedWorktreeFor(conversation, project)
-        if (scopedWorktree) this.assertScopedWorktreeUsable(conversationId, project, scopedWorktree)
+        scopedWorktree = resolveConversationCheckout(this.db, conversation, project, this.env.worktreesRoot).worktree
       } catch (error) {
         this.releaseClaim(inputId, token)
         this.rejectInputWithReceipt(inputId, error instanceof Error ? error.message : String(error))

@@ -378,6 +378,7 @@ export function parseStudioToolCallPayload(value: unknown): StudioToolCallPayloa
 
   return {
     callId,
+    ...(typeof value.generationId === 'string' ? { generationId: value.generationId } : {}),
     name,
     tool,
     title,
@@ -387,6 +388,7 @@ export function parseStudioToolCallPayload(value: unknown): StudioToolCallPayloa
     approvalRequired,
     decision,
     summary,
+    ...(typeof value.checkoutLabel === 'string' ? { checkoutLabel: value.checkoutLabel } : {}),
     argsPreview,
     ...(resultPreview !== undefined ? { resultPreview } : {}),
     ...(error ? { error } : {}),

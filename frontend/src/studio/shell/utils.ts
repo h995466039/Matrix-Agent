@@ -113,6 +113,30 @@ export interface ScopeInfo {
   projectNames: string[]
 }
 
+export function resolveScopeProjectIds(input: {
+  activeTab: string | null
+  draft: DraftState | null
+  projection: ConversationProjection | null
+  primaryProjectId?: string | null
+}): string[] {
+  const { activeTab, draft, projection, primaryProjectId } = input
+  const ids: string[] = []
+  const push = (id: string | null | undefined) => {
+    if (id && !ids.includes(id)) ids.push(id)
+  }
+  const restored = !draft && projection ? restoredConversationTurn(projection) : null
+  if (draft && (isDraftKey(activeTab ?? '') || draft.projectScopeKnown !== false)) {
+    draft.projectIds.forEach(push)
+  } else if (restored?.projectScopeKnown) {
+    restored.projectIds.forEach(push)
+  } else if (projection) {
+    projection.members.forEach((member) => push(member.projectId))
+  } else if (primaryProjectId) {
+    push(primaryProjectId)
+  }
+  return ids
+}
+
 export function resolveScope(input: {
   activeTab: string | null
   projections: Record<string, ConversationProjection>
@@ -129,21 +153,12 @@ export function resolveScope(input: {
     : undefined
   const conversation = projection?.conversation ?? listItem?.conversation ?? null
   const space = conversation?.spaceId ? spaces.find((item) => item.id === conversation.spaceId) ?? null : null
-
-  const ids: string[] = []
-  const push = (id: string | null | undefined) => {
-    if (id && !ids.includes(id)) ids.push(id)
-  }
-  const restored = !draft && projection ? restoredConversationTurn(projection) : null
-  if (draft && (isDraftKey(activeTab) || draft.projectScopeKnown !== false)) {
-    draft.projectIds.forEach(push)
-  } else if (restored?.projectScopeKnown) {
-    restored.projectIds.forEach(push)
-  } else if (projection) {
-    projection.members.forEach((member) => push(member.projectId))
-  } else if (conversation) {
-    push(conversation.primaryProjectId)
-  }
+  const ids = resolveScopeProjectIds({
+    activeTab,
+    draft,
+    projection,
+    primaryProjectId: conversation?.primaryProjectId,
+  })
 
   const projectNames = ids
     .map((id) => {

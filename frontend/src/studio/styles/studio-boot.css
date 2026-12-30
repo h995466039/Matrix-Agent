@@ -646,30 +646,6 @@
     animation: studio-boot-core 2.1s ease-in-out infinite;
   }
 
-  .studio-boot__phases li {
-    animation: studio-boot-phase 1.05s var(--ease) both;
-  }
-
-  .studio-boot__phases li:nth-child(2) {
-    animation-delay: 0.32s;
-  }
-
-  .studio-boot__phases li:nth-child(3) {
-    animation-delay: 0.64s;
-  }
-
-  .studio-boot__phases li > i {
-    animation: studio-boot-phase-line 0.7s var(--ease) both;
-  }
-
-  .studio-boot__phases li:nth-child(2) > i {
-    animation-delay: 0.58s;
-  }
-
-  .studio-boot__phases li:nth-child(3) > i {
-    animation-delay: 0.94s;
-  }
-
   .studio-boot__progress span {
     animation: studio-boot-progress 1.55s cubic-bezier(0.65, 0, 0.35, 1) infinite;
   }
@@ -679,43 +655,33 @@
   }
 
   .studio-boot:not(.is-error) .studio-boot__reactor {
-    animation: studio-boot-reactor-in 0.9s var(--ease) both;
+    animation: studio-boot-reactor-in 0.22s var(--ease) both;
   }
 
   .studio-boot:not(.is-error) .studio-boot__identity {
-    animation: studio-boot-identity-in 0.75s var(--ease) 0.16s both;
+    animation: studio-boot-identity-in 0.18s var(--ease) both;
   }
 
   .studio-boot:not(.is-error) .studio-boot__console {
-    animation: studio-boot-console-in 0.75s var(--ease) 0.24s both;
+    animation: studio-boot-console-in 0.16s var(--ease) both;
   }
 
   .studio-boot.is-leaving {
     pointer-events: none;
-    animation: studio-boot-leave 0.36s cubic-bezier(0.4, 0, 1, 1) both;
+    animation: studio-boot-leave 0.12s cubic-bezier(0.4, 0, 1, 1) both;
   }
 
   .studio-boot.is-leaving .studio-boot__reactor {
-    animation: studio-boot-reactor-leave 0.34s cubic-bezier(0.4, 0, 1, 1) both;
+    animation: studio-boot-reactor-leave 0.12s cubic-bezier(0.4, 0, 1, 1) both;
   }
 }
 
-:root[data-reduce-motion] .studio-boot__phases li {
+.studio-boot__phases li[aria-current='step'] {
   opacity: 1;
 }
 
-:root[data-reduce-motion] .studio-boot__phases li > i {
+.studio-boot__phases li[aria-current='step'] > i {
   transform: scaleX(1);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .studio-boot__phases li {
-    opacity: 1;
-  }
-
-  .studio-boot__phases li > i {
-    transform: scaleX(1);
-  }
 }
 
 @keyframes studio-boot-spin {
@@ -740,16 +706,6 @@
 @keyframes studio-boot-core {
   0%, 100% { box-shadow: 0 0 0 7px rgb(104 244 223 / 0.035), inset 0 0 24px rgb(104 244 223 / 0.12), 0 0 28px rgb(104 244 223 / 0.12); }
   50% { box-shadow: 0 0 0 11px rgb(104 244 223 / 0.02), inset 0 0 30px rgb(104 244 223 / 0.18), 0 0 42px rgb(104 244 223 / 0.22); }
-}
-
-@keyframes studio-boot-phase {
-  from { opacity: 0.18; transform: translateY(5px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-@keyframes studio-boot-phase-line {
-  from { transform: scaleX(0); }
-  to { transform: scaleX(1); }
 }
 
 @keyframes studio-boot-progress {

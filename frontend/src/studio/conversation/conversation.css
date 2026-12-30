@@ -1267,6 +1267,19 @@ button.conv-empty-starter:focus-visible {
   background: color-mix(in srgb, var(--accent) 5%, var(--panel));
 }
 
+.conv-genbar:is([data-approval], [data-tool-failure]),
+.conv-jump[data-kind='approval'] {
+  border-color: color-mix(in srgb, var(--warn) 42%, var(--line));
+  background: color-mix(in srgb, var(--warn) 6%, var(--panel));
+  color: var(--warn);
+}
+
+.conv-genbar:is([data-approval], [data-tool-failure]) .conv-genbar-main strong,
+.conv-genbar:is([data-approval], [data-tool-failure]) .conv-locate,
+.conv-jump[data-kind='approval'] svg {
+  color: var(--warn);
+}
+
 .conv-genbar-main {
   display: flex;
   flex-wrap: wrap;
@@ -2836,8 +2849,26 @@ button.conv-recent-item:hover:not(:disabled) {
 }
 
 .conv-pop--project .conv-pop-title {
-  padding: 8px 10px 5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 6px 5px 10px;
   font-size: 12px;
+}
+
+.conv-pop--project .conv-project-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 26px;
+  border-radius: 6px;
+  padding: 3px 6px;
+  color: var(--accent);
+  font-size: 12px;
+}
+
+.conv-pop--project .conv-project-add:hover {
+  background: var(--hover);
 }
 
 .conv-repo-foot {
@@ -3693,6 +3724,53 @@ button.conv-under-chip[aria-expanded='true'] {
     margin-left: 22px;
   }
 
+}
+
+.conv-queue.conv-followup--collapsed {
+  padding: 0 7px;
+}
+
+.conv-followup--collapsed .conv-followup-head {
+  flex-wrap: nowrap;
+  min-height: 36px;
+  padding: 3px 0;
+  border-top: 0;
+}
+
+.conv-followup--collapsed .conv-followup-title {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+.conv-followup-count {
+  flex: none;
+}
+
+.conv-followup-when {
+  color: var(--muted);
+}
+
+.conv-followup--collapsed .conv-followup-paused,
+.conv-followup--collapsed .conv-followup-body {
+  display: block;
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conv-followup--collapsed .conv-followup-body {
+  flex: 1 1 0;
+  margin-left: 4px;
+}
+
+.conv-followup--collapsed .conv-followup-head-actions {
+  gap: 1px;
+}
+
+.conv-followup--collapsed .conv-followup-icon {
+  width: 26px;
+  height: 26px;
 }
 
 /* ------------------------------------------ Popover / menu / notice motion */
@@ -6444,6 +6522,17 @@ dialog.conv-image-viewer::backdrop {
     block-size: auto;
     opacity: 1;
   }
+
+  /* A jump must measure the entire approval card, including its action row. */
+  .conv-process[data-state='awaiting']::details-content {
+    transition: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :is(.conv-process, .conv-thinking)::details-content {
+      transition: none;
+    }
+  }
 }
 
 /* Keep generation metrics present but quiet, so the answer stays the focus. */
@@ -8744,10 +8833,10 @@ button.ns-recent-item:hover .ns-recent-icon {
   color: var(--fg);
 }
 
+/* Keep the permission visible when the recipient has a long model name. */
 .conv-sendbar .conv-perm-dd {
   order: 2;
-  flex: 0 1 auto;
-  min-width: 0;
+  flex: none;
 }
 
 .conv-sendbar .conv-under-dd:not(.conv-perm-dd) {
@@ -10055,17 +10144,5 @@ button.conv-empty-starter:hover:not(:disabled) {
     grid-column: 2 / -1;
     grid-row: 2;
     max-width: 100%;
-  }
-}
-
-@container (max-width: 420px) {
-  .conv-sendbar .conv-perm-dd {
-    flex: 0 0 auto;
-  }
-
-  .conv-sendbar .conv-perm-dd > .conv-perm-chip {
-    min-width: 62px;
-    max-width: 72px;
-    justify-content: center;
   }
 }

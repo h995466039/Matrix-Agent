@@ -53,6 +53,13 @@ import {
 import { mapGenerationRow, type GenerationRow, type TurnRow } from './rows.js'
 import { validateSkillBindings } from './skills.js'
 import {
+  conversationCheckoutView,
+  conversationProject,
+  conversationSpaceBinding,
+  ensureConversationWorktreeSchema,
+  type VerifiedCheckout,
+} from './conversation-worktree.js'
+import {
   ensureStudioSessionPermissionSchema,
   getStudioDefaultSessionPermission,
   getStudioSessionPermission,
@@ -156,6 +163,7 @@ export class StudioService {
   constructor(private readonly deps: StudioServiceDeps) {
     this.logger = deps.logger ?? { info: () => {}, warn: () => {}, error: () => {} }
     ensureStudioSessionPermissionSchema(deps.db)
+    ensureConversationWorktreeSchema(deps.db)
     ensureStudioGroupSchema(deps.db)
     this.journal = new ConversationJournal(deps.db, deps.events)
     this.worker = new StudioGenerationWorker({
@@ -299,10 +307,11 @@ export class StudioService {
 
   async createConversation(payload: {
     title?: string
+    initialPermission?: StudioSessionPermissionMode
     projectIds?: string[]
     space?: { id: string; version: number }
     input?: StudioInput
-  }): Promise<{
+  }, checkout?: VerifiedCheckout): Promise<{
     conversation: WorkConversation
     members: ConversationMember[]
     receipt: StudioReceipt | null
@@ -340,12 +349,19 @@ export class StudioService {
       }
       for (const projectId of requestedProjectIds) this.requireProjectBrief(projectId)
     }
+    if (checkout && (payload.input || payload.space || requestedProjectIds.length !== 1 || requestedProjectIds[0] !== checkout.projectId)) {
+      throw new ApiError(422, 'TARGET_SCOPE_MISMATCH', '请选择该工作树所属的单个项目。',
+        'The new conversation must start with the project that owns this checkout.')
+    }
+    const initialSessionPermission = payload.initialPermission ?? getStudioDefaultSessionPermission(this.db).mode
+    if (!isStudioSessionPermissionMode(initialSessionPermission)) {
+      throw new ApiError(400, 'VALIDATION_ERROR', '无效的会话权限模式。', 'Invalid session permission mode.')
+    }
     if (payload.input?.route === 'task') {
-      return this.createConversationWithTask(payload, requestedProjectIds)
+      return this.createConversationWithTask(payload, requestedProjectIds, initialSessionPermission)
     }
     const now = nowIso()
     const conversationId = makeId('CNV')
-    const initialSessionPermission = getStudioDefaultSessionPermission(this.db).mode
     const title = payload.title
       ? cleanTitle(payload.title, 200)
       : payload.input?.body
@@ -387,6 +403,17 @@ export class StudioService {
           false,
         ).createdItems
       }
+      if (checkout) {
+        // Only the operator worktree route can supply a server-verified checkout.
+        this.db.prepare(
+          `INSERT INTO studio_conversation_worktrees(conversation_id, project_id, worktree_path, branch, base_commit)
+           VALUES (?, ?, ?, ?, ?)`,
+        ).run(conversationId, checkout.projectId, checkout.path, checkout.branch, checkout.head)
+        const location = conversationProject(this.db, conversationId, checkout.projectId)
+        if (location.rootKind !== 'linked' || location.branch !== checkout.branch) {
+          throw new ApiError(409, 'VERSION_CONFLICT', '工作树已变化，请刷新后重试。', 'The worktree has changed.')
+        }
+      }
       // The conversation and its project members now exist inside this
       // transaction, so first-input skill bindings get the exact same version,
       // enabled and project-scope checks as inputs on existing conversations.
@@ -414,6 +441,7 @@ export class StudioService {
   private async createConversationWithTask(
     payload: { title?: string; input?: StudioInput },
     initialProjectIds: string[],
+    initialSessionPermission: StudioSessionPermissionMode,
   ): Promise<{
     conversation: WorkConversation
     members: ConversationMember[]
@@ -444,7 +472,6 @@ export class StudioService {
     }
     const now = nowIso()
     const conversationId = makeId('CNV')
-    const initialSessionPermission = getStudioDefaultSessionPermission(this.db).mode
     const title = payload.title
       ? cleanTitle(payload.title, 200)
       : input.body.trim()
@@ -1172,6 +1199,7 @@ export class StudioService {
         payload: {
           projectId: project.id,
           projectCode: project.code,
+          projectName: project.name,
           purpose,
           access: 'read-only',
           source: 'studio',
@@ -2013,6 +2041,8 @@ export class StudioService {
       canStopGeneration: STUDIO_FEATURES.stop && !!active,
       sessionPermission: this.sessionPermissionState(conversationId),
       pendingReasons: this.studioPendingReasons(conversationId, activeMission, planContext),
+      boundSpaceVersion: conversationSpaceBinding(this.db, conversationId, row.space_id)?.space_version ?? null,
+      checkouts: members.map((member) => conversationCheckoutView(this.db, conversationId, member.project_id)),
       permissions: this.studioPermissions(members, planContext),
       planScope: this.studioPlanScope(planContext),
       group: getStudioGroupView(this.db, conversationId),

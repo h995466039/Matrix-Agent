@@ -62,6 +62,8 @@ export interface SessionToolCallContext {
   toolName: string
   /** Current conversation's bound space, when known. */
   spaceId: string | null
+  /** Captured by the approval card, never supplied by the model. */
+  approvedLocationId?: string
 }
 
 export interface SessionToolExecutor {

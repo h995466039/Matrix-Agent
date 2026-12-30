@@ -288,6 +288,12 @@ export default function FleetPage() {
       filters.needsAttention ||
       filters.includeArchived,
   )
+  const firstRunEmpty =
+    loaded &&
+    !error &&
+    !hasActiveFilters &&
+    data.workspaces.length === 0 &&
+    filtered.workspaces.length === 0
 
   useLayoutEffect(() => {
     if (!restorePendingRef.current || !loaded || loading) return
@@ -560,7 +566,7 @@ export default function FleetPage() {
                     工作区
                   </button>
                 ) : null}
-                {workspacesEnabled ? (
+                {workspacesEnabled && !firstRunEmpty ? (
                   <button
                     type="button"
                     className="btn primary"
@@ -592,6 +598,7 @@ export default function FleetPage() {
               ref={scrollRef}
               onScroll={handleFleetScroll}
             >
+              {!firstRunEmpty ? (
               <div
                 className="cf-toolbar cf-filters"
                 data-stuck={filtersStuck ? 'true' : undefined}
@@ -692,7 +699,9 @@ export default function FleetPage() {
                   </span>
                 ) : null}
               </div>
+              ) : null}
 
+              {!firstRunEmpty ? (
               <div className="cf-stats cf-fleet-stats">
                 <CfStat label="工作区" value={filtered.totals.workspaces} hint={`总计 ${data.workspaces.length} 个`} />
                 <CfStat label="活跃 Agent" value={filtered.totals.activeAgents} hint="非终态会话" />
@@ -704,6 +713,7 @@ export default function FleetPage() {
                   hint={attentionCount > 0 ? '已优先排列' : '暂无'}
                 />
               </div>
+              ) : null}
 
               {error ? (
                 <div className="cf-inline-alert" role="alert">
@@ -719,11 +729,11 @@ export default function FleetPage() {
               {loaded && filtered.workspaces.length === 0 && !error ? (
                 <CfEmpty
                   icon={<Boxes size={26} aria-hidden="true" />}
-                  title={hasActiveFilters ? '没有符合筛选条件的工作区' : '舰队中还没有工作区'}
+                  title={hasActiveFilters ? '没有符合筛选条件的工作区' : '还没有工作区'}
                   description={
                     hasActiveFilters
                       ? '尝试放宽时间范围、清除项目/Agent/状态筛选，或取消“只看需要关注”。'
-                      : '创建第一个工作区并启动 Agent 会话后，这里会显示工作树、Agent 状态与协作 Run 的实时总览。'
+                      : '创建第一个工作区，开始管理 Agent 会话与协作 Run。'
                   }
                   action={
                     hasActiveFilters ? (

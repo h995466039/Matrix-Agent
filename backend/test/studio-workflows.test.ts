@@ -84,7 +84,7 @@ async function setupStudio(context: { after: (fn: () => Promise<void> | void) =>
     payload: { name: '编排空间', brief: 'Tests', projectIds: [orders.id, pay.id] },
   })
   assert.equal(spaceResponse.statusCode, 201, spaceResponse.body)
-  const space = spaceResponse.json().data.space as { id: string; projectIds: string[] }
+  const space = spaceResponse.json().data.space as { id: string; name: string; projectIds: string[] }
   const conversationResponse = await post(instance.app, '/api/v1/studio/conversations', {})
   assert.equal(conversationResponse.statusCode, 201, conversationResponse.body)
   const conversationId = conversationResponse.json().data.conversation.id as string
@@ -347,6 +347,24 @@ test('workflow plans preview without dispatch, require a conversation for execut
   })
   assert.equal(badWorker.statusCode, 422, badWorker.body)
 
+  const draftPreview = await post(app, '/api/v1/studio/workflow-plans', {
+    conversationId: null,
+    goal: '先在草稿中预演',
+    spaceId: space.id,
+    scope: { mode: 'all' },
+    workers: { mode: 'auto' },
+    approval: 'before_summary',
+    execute: false,
+  })
+  assert.equal(draftPreview.statusCode, 202, draftPreview.body)
+  const draftRun = await runDetail(app, draftPreview.json().data.runId)
+  assert.equal(draftRun.conversationId, null)
+  assert.equal(draftRun.dispatchCount, 0)
+  assert.equal(draftRun.preview, true)
+  const after = services.db.prepare('SELECT COUNT(*) AS count FROM work_conversations').get() as { count: number }
+  assert.equal(after.count, conversationCountBefore)
+
+  // Keep the original API behavior when the conversation field is omitted.
   const autoConversation = await post(app, '/api/v1/studio/workflow-plans', {
     goal: '无会话目标',
     spaceId: space.id,
@@ -3109,4 +3127,59 @@ test('automation runtime counts pending retries and supports idempotent single-r
   assert.equal(invalid.statusCode, 409, invalid.body)
   assert.equal(invalid.json().error.code, 'INVALID_STATE_TRANSITION')
   assert.equal(invalid.json().error.details.state, 'precheck_failed')
+})
+
+test('workflow plans use Studio space ids, freeze previews and require a current binding to execute', async context => {
+  const { app, services, root, space, orders, pay, conversationId } = await setupStudio(
+    context,
+    'relay-workflow-studio-space-',
+  )
+  const created = await post(app, '/api/v1/studio/spaces', {
+    name: space.name,
+    exchangeParentDir: path.join(root, 'studio-exchange'),
+    members: [orders, pay].map(({ id }) => ({ projectId: id, target: AGENT, treeMode: 'base' })),
+  })
+  assert.equal(created.statusCode, 201, created.body)
+  const studio = created.json().data.item
+  assert.notEqual(studio.id, space.id)
+  assert.equal(studio.name, space.name)
+  const plan = (overrides: Record<string, unknown> = {}) => post(app, '/api/v1/studio/workflow-plans', {
+    conversationId,
+    goal: '预演两项目编排',
+    spaceId: studio.id,
+    spaceVersion: studio.version,
+    scope: { mode: 'all' },
+    workers: { mode: 'auto' },
+    approval: 'before_summary',
+    execute: false,
+    ...overrides,
+  })
+  const result = await plan()
+  assert.equal(result.statusCode, 202, result.body)
+  const preview = result.json().data
+  assert.equal(preview.state, 'previewed')
+  assert.equal(preview.dispatched, false)
+  const web = await registerRepo(app, root, 'WEB')
+  const outside = await plan({ scope: { mode: 'selected', projectIds: [web.id] } })
+  assert.equal(outside.statusCode, 422, outside.body)
+  assert.equal(outside.json().error.code, 'TARGET_SCOPE_MISMATCH')
+
+  const updated = await patch(app, `/api/v1/studio/spaces/${studio.id}`, {
+    expectedVersion: studio.version,
+    name: '新版空间',
+  })
+  assert.equal(updated.statusCode, 200, updated.body)
+  const frozen = await runDetail(app, preview.runId)
+  assert.equal(frozen.spaceId, studio.id)
+  assert.equal(frozen.spaceVersion, studio.version)
+  assert.deepEqual(frozen.scope.projectIds, [orders.id, pay.id])
+  assert.equal(frozen.dispatchCount, 0)
+  const stale = await plan()
+  assert.equal(stale.statusCode, 409, stale.body)
+  assert.equal(stale.json().error.code, 'VERSION_CONFLICT')
+  const unbound = await plan({ execute: true, spaceVersion: updated.json().data.item.version })
+  assert.equal(unbound.statusCode, 422, unbound.body)
+  assert.match(unbound.json().error.message, /绑定/)
+  const runs = services.db.prepare('SELECT id FROM studio_workflow_runs').all() as Array<{ id: string }>
+  assert.deepEqual(runs.map((run) => run.id), [preview.runId])
 })

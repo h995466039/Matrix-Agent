@@ -36,18 +36,15 @@ const statusQuerySchema = z
 const diagnosticsBodySchema = z
   .object({
     projectId: projectIdSchema,
+    expectedLocationId: z.string().trim().regex(/^[0-9a-f]{64}$/).optional(),
     path: z.string().min(1).max(1_024),
     content: contentSchema,
     language: lspLanguageSchema.optional(),
   })
   .strict()
 
-const requestBodySchema = z
-  .object({
-    projectId: projectIdSchema,
-    path: z.string().min(1).max(1_024),
-    content: contentSchema,
-    language: lspLanguageSchema.optional(),
+const requestBodySchema = diagnosticsBodySchema
+  .extend({
     method: z.enum(['completion', 'hover', 'definition']),
     position: z
       .object({
@@ -93,6 +90,7 @@ export function registerStudioLspRoutes(
     reply.header('Cache-Control', 'no-store')
     const input: StudioLspDiagnosticsInput = {
       projectId: body.projectId,
+      expectedLocationId: body.expectedLocationId,
       path: body.path,
       content: body.content,
       ...(body.language ? { language: body.language } : {}),
@@ -107,6 +105,7 @@ export function registerStudioLspRoutes(
     reply.header('Cache-Control', 'no-store')
     const input: StudioLspRequestInput = {
       projectId: body.projectId,
+      expectedLocationId: body.expectedLocationId,
       path: body.path,
       content: body.content,
       ...(body.language ? { language: body.language } : {}),

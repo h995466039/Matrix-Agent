@@ -829,6 +829,12 @@ export function contentDraftKeys(
   )
 }
 
+export function closedDraftKeys(drafts: Record<string, DraftState>): string[] {
+  return contentDraftKeys(drafts)
+    .filter((key) => drafts[key].closedAt)
+    .toSorted((a, b) => drafts[b].closedAt! - drafts[a].closedAt!)
+}
+
 export interface LastConversationTarget {
   kind: string
   id: string

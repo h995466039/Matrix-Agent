@@ -3,6 +3,7 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
@@ -10,6 +11,8 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpToLine,
+  ChevronDown,
+  ChevronUp,
   Clock3,
   Pencil,
   Play,
@@ -150,6 +153,7 @@ export interface FollowUpQueueApi {
   finishEdit: (save: boolean) => void
   move: (id: string, direction: 'up' | 'down') => void
   sendNow: (id: string) => void
+  pause: () => void
   resume: () => void
   clear: () => void
   activeGenerationId: string | null
@@ -301,6 +305,10 @@ export function useFollowUpQueue(input: {
 
   const activeGenerationId = activeReplyGenerationId(projection)
 
+  const pause = useCallback(() => {
+    applyQueue((state) => state.pendingSend || state.editing ? state : pauseFollowUpQueue(state, 'manual'))
+  }, [applyQueue])
+
   const resume = useCallback(() => {
     const current = getSnapshot()
     if (!current.items.length) return
@@ -431,6 +439,7 @@ export function useFollowUpQueue(input: {
     finishEdit,
     move,
     sendNow,
+    pause,
     resume,
     clear,
     activeGenerationId,
@@ -438,6 +447,7 @@ export function useFollowUpQueue(input: {
 }
 
 const PAUSE_REASON_LABEL: Record<string, string> = {
+  manual: '手动暂停',
   failed: '生成失败',
   stopped: '已停止生成',
   interrupted: '已中断',
@@ -457,6 +467,7 @@ export interface FollowUpQueueCardProps {
   onRemove: (id: string) => void
   onMove: (id: string, direction: 'up' | 'down') => void
   onSendNow: (id: string) => void
+  onPause: () => void
   onResume: () => void
   onClear: () => void
 }
@@ -471,14 +482,23 @@ export function FollowUpQueueCard({
   onRemove,
   onMove,
   onSendNow,
+  onPause,
   onResume,
   onClear,
 }: FollowUpQueueCardProps) {
   const draftBody = queue.editing?.body ?? ''
   const busy = sendingNow || Boolean(queue.editing)
   const cardRef = useRef<HTMLDivElement>(null)
-  if (queue.items.length === 0 && !queue.paused) return null
+  const [collapsed, setCollapsed] = useState(true)
+  const isEmpty = queue.items.length === 0 && !queue.paused
+  useEffect(() => {
+    if (isEmpty) setCollapsed(true)
+  }, [isEmpty])
+  if (isEmpty) return null
   const reasonLabel = PAUSE_REASON_LABEL[queue.pauseReason] ?? (queue.pauseReason || '已暂停')
+  const nextItem = queue.items[0]
+  const showCollapsed = collapsed && !queue.editing && !!nextItem
+  const ToggleIcon = showCollapsed ? ChevronDown : ChevronUp
 
   const focusEditButton = (id: string) => {
     window.requestAnimationFrame(() => {
@@ -521,54 +541,101 @@ export function FollowUpQueueCard({
     }
   }
 
+  const editButton = (item: QueuedFollowUp, index: number) => (
+    <button
+      type="button"
+      className="conv-followup-icon"
+      data-followup-action="edit"
+      onClick={() => {
+        setCollapsed(false)
+        onEdit(item.id, item.body)
+      }}
+      disabled={busy}
+      aria-label={`编辑排队消息 ${index + 1}`}
+      title="编辑"
+    >
+      <Pencil size={12} aria-hidden="true" />
+    </button>
+  )
+
+  const removeButton = (item: QueuedFollowUp, index: number) => (
+    <button
+      type="button"
+      className="conv-followup-icon conv-followup-remove"
+      onClick={() => onRemove(item.id)}
+      disabled={busy}
+      aria-label={`删除排队消息 ${index + 1}`}
+      title="删除"
+    >
+      <Trash2 size={12} aria-hidden="true" />
+    </button>
+  )
+
   return (
     <div
       ref={cardRef}
-      className={`conv-queue conv-followup${queue.paused ? ' conv-followup--paused' : ''}`}
+      className={`conv-queue conv-followup${showCollapsed ? ' conv-followup--collapsed' : ''}${queue.paused ? ' conv-followup--paused' : ''}`}
       role="group"
       aria-label={`排队跟进 ${queue.items.length} 条`}
       data-followup-queue="true"
     >
-      <div className="conv-followup-head">
+      <div
+        className={showCollapsed ? 'conv-followup-head conv-followup-row' : 'conv-followup-head'}
+        data-followup-item={showCollapsed ? nextItem.id : undefined}
+      >
         <span className="conv-followup-title" role="status">
           <Clock3 size={12} aria-hidden="true" />
-          排队跟进 · {queue.items.length} 条
+          <span className="conv-followup-count">排队跟进 · {queue.items.length} 条</span>
           {queue.editing ? (
             <em className="conv-followup-paused">
               {queue.paused ? '编辑中，队列已暂停' : '编辑中，保存后继续'}
             </em>
           ) : queue.paused ? (
             <em className="conv-followup-paused" title={reasonLabel}>
-              已暂停 · {reasonLabel}
+              {queue.pauseReason === 'manual' ? '已暂停' : '已暂停 · ' + reasonLabel}
             </em>
-          ) : generating ? ' · 生成后发送' : null}
+          ) : (
+            <span className="conv-followup-when">{sendingNow ? '发送中' : generating ? '生成后发送' : '等待发送'}</span>
+          )}
         </span>
+        {showCollapsed ? (
+          <span className="conv-followup-body" title={nextItem.body}>{nextItem.body || '（仅附件）'}</span>
+        ) : null}
         <span className="conv-followup-head-actions">
-          {queue.paused && queue.items.length > 0 && !readOnly ? (
-            <button
-              type="button"
-              className="conv-followup-btn conv-followup-resume"
-              onClick={onResume}
-              disabled={busy}
-              title="继续按顺序自动发送队列"
-            >
-              继续队列
-            </button>
+          {showCollapsed && !readOnly ? (
+            <>{editButton(nextItem, 0)}{removeButton(nextItem, 0)}</>
           ) : null}
-          {queue.items.length > 0 && !readOnly ? (
+          {!showCollapsed && nextItem && !readOnly ? (
+            <>
+              <button
+                type="button"
+                className={queue.paused ? 'conv-followup-btn conv-followup-resume' : 'conv-followup-btn'}
+                onClick={queue.paused ? onResume : onPause}
+                disabled={busy}
+                title={queue.paused ? '继续按顺序自动发送队列' : '暂停自动发送队列'}
+              >
+                {queue.paused ? '继续队列' : '暂停队列'}
+              </button>
+              <button type="button" className="conv-followup-btn" onClick={onClear} disabled={busy} title="清空排队消息">
+                清空
+              </button>
+            </>
+          ) : null}
+          {nextItem ? (
             <button
               type="button"
-              className="conv-followup-btn"
-              onClick={onClear}
-              disabled={busy}
-              title="清空排队消息"
+              className="conv-followup-icon conv-followup-toggle"
+              onClick={() => setCollapsed(!showCollapsed)}
+              disabled={Boolean(queue.editing)}
+              aria-expanded={!showCollapsed}
+              aria-label={showCollapsed ? '展开排队消息' : '收起排队消息'}
             >
-              清空
+              <ToggleIcon size={14} aria-hidden="true" />
             </button>
           ) : null}
         </span>
       </div>
-      {queue.items.map((item, index) => {
+      {!showCollapsed && queue.items.map((item, index) => {
         const editing = !readOnly && queue.editing?.id === item.id
         return (
           <div className="conv-followup-row" key={item.id} data-followup-item={item.id}>
@@ -636,17 +703,7 @@ export function FollowUpQueueCard({
                     >
                       <ArrowDown size={12} aria-hidden="true" />
                     </button>
-                    <button
-                      type="button"
-                      className="conv-followup-icon"
-                      data-followup-action="edit"
-                      onClick={() => onEdit(item.id, item.body)}
-                      disabled={Boolean(queue.editing)}
-                      aria-label={`编辑排队消息 ${index + 1}`}
-                      title="编辑"
-                    >
-                      <Pencil size={12} aria-hidden="true" />
-                    </button>
+                    {editButton(item, index)}
                     <button
                       type="button"
                       className="conv-followup-icon"
@@ -657,16 +714,7 @@ export function FollowUpQueueCard({
                     >
                       {generating ? <ArrowUpToLine size={14} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
                     </button>
-                    <button
-                      type="button"
-                      className="conv-followup-icon conv-followup-remove"
-                      onClick={() => onRemove(item.id)}
-                      disabled={busy}
-                      aria-label={`删除排队消息 ${index + 1}`}
-                      title="删除"
-                    >
-                      <Trash2 size={12} aria-hidden="true" />
-                    </button>
+                    {removeButton(item, index)}
                   </span>
                 ) : null}
               </>

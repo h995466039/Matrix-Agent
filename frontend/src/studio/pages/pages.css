@@ -469,6 +469,49 @@
 /* Orchestration */
 .page-orch .af-compose {
   margin-bottom: 16px;
+  container-type: inline-size;
+}
+
+.page-orch .af-editor .af-tools {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(114px, .85fr) minmax(128px, 1fr) minmax(0, 1.45fr);
+  gap: 8px 12px;
+  padding: 9px 12px;
+}
+
+.page-orch .af-config:not(:has(.af-team + .af-team)) .af-space {
+  grid-column: span 2;
+}
+
+.page-orch .af-editor .af-launch {
+  grid-template-columns: minmax(130px, 175px) minmax(130px, 175px) 1fr;
+  align-items: center;
+  border-top: 1px solid var(--line);
+}
+
+.page-orch .af-editor .af-tools label {
+  max-width: none;
+  min-width: 0;
+}
+
+.page-orch .af-tools select {
+  min-width: 0;
+  width: 100%;
+  text-overflow: ellipsis;
+}
+
+@container (max-width: 655px) {
+  .page-orch .af-editor .af-tools {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding-inline: 8px;
+    column-gap: 8px;
+  }
+
+  .page-orch .af-launch .btn {
+    grid-column: 1 / -1;
+    width: 100%;
+    justify-content: center;
+  }
 }
 .page-orch .af-compose-summary {
   display: flex;

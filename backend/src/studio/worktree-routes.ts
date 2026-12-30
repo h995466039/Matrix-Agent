@@ -4,6 +4,7 @@
  * Routes are intentionally human/UI-scoped under a project:
  *   GET    /studio/projects/:projectId/worktrees
  *   POST   /studio/projects/:projectId/worktrees        (+ Idempotency-Key, operator)
+ *   POST   /studio/projects/:projectId/worktrees/:id/conversations (+ Idempotency-Key, operator)
  *   DELETE /studio/projects/:projectId/worktrees/:id    (+ Idempotency-Key, operator)
  *
  * All Git invocations use argument arrays with shell disabled. Worktree
@@ -22,9 +23,12 @@ import { runCommandCapture } from '../process.js'
 import { ok, parseWith } from '../routes/helpers.js'
 import type { RelayServices } from '../routes/types.js'
 import { validateAndCreateWorktreeRoot } from '../safety.js'
-import { canonicalizeExisting, isInside, makeId, sha256 } from '../util.js'
+import { canonicalizeExisting, isInside, makeId } from '../util.js'
+import { checkWorkspaceLocation, conversationProject } from './conversation-worktree.js'
+import { canonicalizeLenient, normalizeComparable, sameWorktreePath, worktreeIdForPath } from './worktree-path.js'
 import { requireStudioConversationRow, withStudioIdempotency } from './http.js'
 import { StudioLockService } from './locks.js'
+import { STUDIO_SESSION_PERMISSION_MODES } from './session-permission.js'
 
 const GIT_ENV: NodeJS.ProcessEnv = {
   ...process.env,
@@ -82,12 +86,15 @@ export interface StudioWorktreeItem {
   activeAttempts: number
   activeTerminals: number
   conversationIds: string[]
+  linkedConversationId?: string
+  canStartConversation: boolean
   canDelete: boolean
   requiresForce: boolean
   deleteBlockedReason: string | null
 }
 
 interface WorktreeUsage {
+  owner: 'workspace' | 'fork' | 'conversation' | null
   activeRunIds: string[]
   activeAttemptIds: string[]
   activeTerminalIds: string[]
@@ -95,6 +102,8 @@ interface WorktreeUsage {
 }
 
 interface UsageSnapshot {
+  owners: Map<string, 'workspace' | 'fork'>
+  conversations: Map<string, string[]>
   runs: Array<{ id: string; state: string; worktree: string; conversationId: string | null }>
   attempts: Array<{
     id: string
@@ -126,22 +135,7 @@ function conflictError(
   return new ApiError(409, code, message, messageEn, details)
 }
 
-function normalizeComparable(value: string): string {
-  const resolved = path.resolve(value)
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
-}
-
-export function sameWorktreePath(left: string, right: string): boolean {
-  return normalizeComparable(left) === normalizeComparable(right)
-}
-
-function canonicalizeLenient(value: string): string {
-  try {
-    return fs.realpathSync.native(path.resolve(value))
-  } catch {
-    return path.resolve(value)
-  }
-}
+export { sameWorktreePath, worktreeIdForPath } from './worktree-path.js'
 
 function existingPath(value: string): { exists: boolean; realPath: string; isSymlink: boolean } {
   const resolved = path.resolve(value)
@@ -155,17 +149,6 @@ function existingPath(value: string): { exists: boolean; realPath: string; isSym
   } catch {
     return { exists: false, realPath: resolved, isSymlink: false }
   }
-}
-
-/**
- * Stable identifier for a linked worktree. `main` is reserved for the project
- * root worktree; linked ids are derived from the canonical path so the
- * terminal runtime can verify a submitted worktree id against the real
- * `git worktree list`.
- */
-export function worktreeIdForPath(pathValue: string): string {
-  const canonical = canonicalizeLenient(pathValue)
-  return `wt-${sha256(normalizeComparable(canonical)).slice(0, 16)}`
 }
 
 async function gitCapture(
@@ -198,10 +181,7 @@ function parseWorktreeListPorcelain(stdout: string, projectRoot: string): GitWor
       const rawComparable = normalizeComparable(rawPath)
       const canonicalComparable = normalizeComparable(status.realPath)
       const projectComparable = normalizeComparable(projectRoot)
-      const isMain =
-        entries.length === 0 ||
-        canonicalComparable === projectComparable ||
-        rawComparable === projectComparable
+      const isMain = canonicalComparable === projectComparable || rawComparable === projectComparable
       entries.push({
         path: rawPath,
         realPath: status.realPath,
@@ -253,6 +233,9 @@ function parseWorktreeListPorcelain(stdout: string, projectRoot: string): GitWor
     }
   }
   flush()
+  // Git lists the repository's primary checkout first. If another checkout was
+  // registered as this project, only the registered directory owns the main ID.
+  if (entries[0] && !entries[0].isMain) entries.shift()
   return entries
 }
 
@@ -508,7 +491,44 @@ function loadUsageSnapshot(db: RelayDatabase, projectId: string): UsageSnapshot 
   } catch {
     // studio_terminals is optional for this route module.
   }
-  return { runs, attempts, terminals }
+  const owners: UsageSnapshot['owners'] = new Map()
+  // These checkouts have lifecycle records outside Git. Deleting one through
+  // the generic worktree menu would strand the owning space or conversation.
+  if (tableExists(db, 'studio_space_worktrees')) {
+    const rows = db.prepare(
+      'SELECT worktree_path AS path FROM studio_space_worktrees WHERE project_id = ?',
+    ).all(projectId) as Array<{ path: string }>
+    for (const row of rows) owners.set(worktreeIdForPath(row.path), 'workspace')
+  }
+  if (tableExists(db, 'studio_workspace_worktrees')) {
+    const rows = db.prepare(
+      'SELECT path FROM studio_workspace_worktrees WHERE project_id = ? AND removed_at IS NULL',
+    ).all(projectId) as Array<{ path: string }>
+    for (const row of rows) owners.set(worktreeIdForPath(row.path), 'workspace')
+  }
+  if (tableExists(db, 'studio_forks')) {
+    const rows = db.prepare(
+      `SELECT json_extract(w.value, '$.worktreePath') AS path FROM studio_forks f,
+       json_each(CASE WHEN json_valid(f.worktrees_json) THEN f.worktrees_json ELSE '[]' END) w
+       WHERE w.type = 'object' AND json_extract(w.value, '$.projectId') = ?`,
+    ).all(projectId) as Array<{ path: string | null }>
+    for (const row of rows) if (typeof row.path === 'string' && row.path) owners.set(worktreeIdForPath(row.path), 'fork')
+  }
+  const conversations: UsageSnapshot['conversations'] = new Map()
+  if (tableExists(db, 'studio_conversation_worktrees')) {
+    const rows = db.prepare(
+      `SELECT w.worktree_path, w.conversation_id FROM studio_conversation_worktrees w
+       JOIN work_conversations c ON c.id = w.conversation_id
+       WHERE w.project_id = ? AND c.state NOT IN ('archived', 'canceled') ORDER BY c.updated_at DESC, c.id`,
+    ).all(projectId) as Array<{ worktree_path: string; conversation_id: string }>
+    for (const row of rows) {
+      const id = worktreeIdForPath(row.worktree_path)
+      const ids = conversations.get(id) ?? []
+      ids.push(row.conversation_id)
+      conversations.set(id, ids)
+    }
+  }
+  return { runs, attempts, terminals, owners, conversations }
 }
 
 function usageForWorktree(
@@ -524,7 +544,8 @@ function usageForWorktree(
   const activeRunIds: string[] = []
   const activeAttemptIds: string[] = []
   const activeTerminalIds: string[] = []
-  const conversationIds = new Set<string>()
+  const linked = snapshot.conversations.get(worktreeId)
+  const conversationIds = new Set(linked)
   for (const run of snapshot.runs) {
     if (!matchesPath(run.worktree)) continue
     if (run.conversationId) conversationIds.add(run.conversationId)
@@ -539,6 +560,7 @@ function usageForWorktree(
     if (!isMain && terminal.worktreeId === worktreeId) activeTerminalIds.push(terminal.id)
   }
   return {
+    owner: snapshot.owners.get(worktreeId) ?? (linked ? 'conversation' : null),
     activeRunIds,
     activeAttemptIds,
     activeTerminalIds,
@@ -590,6 +612,8 @@ async function inspectDirty(worktreePath: string): Promise<{ dirty: boolean; cou
 }
 
 export interface WorktreeListResult {
+  conversationWorktreeId?: string
+  conversationLocationId?: string
   projectId: string
   projectRoot: string
   worktreeRoot: string
@@ -602,8 +626,15 @@ const createWorktreeSchema = z
     branch: z.string().max(200).optional(),
     base: z.string().max(200).optional(),
     conversationId: z.string().trim().min(1).max(128).optional(),
+    expectedLocationId: z.string().trim().regex(/^[0-9a-f]{64}$/).optional(),
   })
   .strict()
+
+const startConversationSchema = z.object({
+  expectedHead: z.string().trim().min(1).max(128),
+  expectedBranch: z.string().trim().min(1).max(255),
+  initialPermission: z.enum(STUDIO_SESSION_PERMISSION_MODES).optional(),
+}).strict()
 
 const deleteWorktreeSchema = z
   .object({
@@ -621,11 +652,13 @@ const listWorktreeQuerySchema = z
 
 export class StudioWorktreeService {
   private readonly locks: StudioLockService
+  private readonly studio: RelayServices['studio']
   private readonly queues = new Map<string, Promise<void>>()
   private readonly env: { worktreesRoot: string; allowedWorktreeRoots: string[] }
 
   constructor(private readonly db: RelayDatabase, services: RelayServices) {
     this.locks = new StudioLockService(db)
+    this.studio = services.studio
     this.env = readEnv(services)
   }
 
@@ -662,10 +695,11 @@ export class StudioWorktreeService {
       const dirtyInfo = entry.exists && !entry.bare ? await inspectDirty(entry.realPath) : { dirty: false, count: 0 }
       const usage = usageForWorktree(snapshot, entry.realPath, id, isMain)
       const inUse =
+        usage.owner !== null ||
         usage.activeRunIds.length > 0 ||
         usage.activeAttemptIds.length > 0 ||
         usage.activeTerminalIds.length > 0
-      const canDelete =
+      const available =
         !isMain &&
         managed &&
         entry.exists &&
@@ -679,6 +713,9 @@ export class StudioWorktreeService {
       else if (!entry.exists) deleteBlockedReason = '工作树目录不存在或不是真实目录。'
       else if (entry.prunable) deleteBlockedReason = '工作树记录已失效，可通过 git worktree prune 清理。'
       else if (entry.locked) deleteBlockedReason = '工作树已被 Git 锁定，拒绝删除。'
+      else if (usage.owner === 'workspace') deleteBlockedReason = '工作树属于工作区或协作空间，请在所属空间中管理。'
+      else if (usage.owner === 'fork') deleteBlockedReason = '工作树属于派生会话，需保留会话的独立目录。'
+      else if (usage.owner === 'conversation') deleteBlockedReason = '该工作树已关联会话。请先归档或取消会话。'
       else if (inUse) deleteBlockedReason = '有活动运行、尝试或终端正在使用该工作树，拒绝删除。'
       items.push({
         id,
@@ -699,7 +736,9 @@ export class StudioWorktreeService {
         activeAttempts: usage.activeAttemptIds.length,
         activeTerminals: usage.activeTerminalIds.length,
         conversationIds: usage.conversationIds,
-        canDelete,
+        linkedConversationId: snapshot.conversations.get(id)?.[0],
+        canStartConversation: available && !entry.detached && !!entry.branch && !!entry.head,
+        canDelete: available,
         requiresForce: dirtyInfo.dirty,
         deleteBlockedReason,
       })
@@ -716,9 +755,12 @@ export class StudioWorktreeService {
     if (conversationId) assertConversationMember(this.db, conversationId, projectId)
     const entries = await readGitWorktreeList(projectRoot)
     const { rootReal, items } = await this.describeItems(project, projectRoot, entries)
+    const checkout = conversationId ? conversationProject(this.db, conversationId, projectId) : null
     return {
       projectId: project.id,
       projectRoot,
+      conversationWorktreeId: checkout?.worktreeId,
+      conversationLocationId: checkout?.locationId,
       worktreeRoot: rootReal,
       items,
     }
@@ -803,7 +845,9 @@ export class StudioWorktreeService {
             value: branch,
           })
         }
-        const resolvedBase = await gitCapture(projectRoot, [
+        const checkout = conversationId ? conversationProject(this.db, conversationId, projectId) : null
+        if (checkout) checkWorkspaceLocation(checkout, input.expectedLocationId)
+        const resolvedBase = await gitCapture(checkout?.path ?? projectRoot, [
           'rev-parse',
           '--verify',
           '--quiet',
@@ -917,6 +961,38 @@ export class StudioWorktreeService {
     }
   }
 
+  async startConversation(projectId: string, id: string, input: z.infer<typeof startConversationSchema>) {
+    return this.runExclusive(projectId, async () => {
+      const { project, projectRoot } = resolveProject(this.db, projectId)
+      const holderId = makeId('WT')
+      this.locks.acquire({ projectId, conversationId: 'studio-worktree:' + projectId, holderKind: 'worktree-start', holderId })
+      try {
+        const entries = await readGitWorktreeList(projectRoot)
+        const entry = entries.find((item) => !item.isMain && worktreeIdForPath(item.realPath) === id)
+        if (!entry) throw notFound('独立工作树', id)
+        const { items } = await this.describeItems(project, projectRoot, [entry])
+        const checkout = items[0]!
+        if (!checkout.canStartConversation || !checkout.branch || !checkout.head) {
+          throw conflictError(checkout.inUse ? 'RESOURCE_IN_USE' : 'INVALID_STATE_TRANSITION',
+            '请选择空闲、受控且已检出分支的本地工作树。',
+            'Select an available managed worktree with a checked-out branch.',
+            { worktreeId: id, conversationId: checkout.linkedConversationId })
+        }
+        if (checkout.head !== input.expectedHead || checkout.branch !== input.expectedBranch) {
+          throw versionConflict('工作树的分支或提交已变化，请刷新后确认。', 'The worktree branch or HEAD changed.',
+            { worktreeId: id, branch: checkout.branch, head: checkout.head })
+        }
+        return await this.studio.createConversation({
+          title: `${project.code} · ${checkout.branch}`,
+          projectIds: [projectId],
+          initialPermission: input.initialPermission,
+        }, { projectId, path: checkout.path, branch: checkout.branch, head: checkout.head })
+      } finally {
+        this.locks.release(projectId, holderId)
+      }
+    })
+  }
+
   async remove(
     projectId: string,
     worktreeId: string,
@@ -1015,6 +1091,14 @@ export class StudioWorktreeService {
         }
         const snapshot = loadUsageSnapshot(this.db, project.id)
         const usage = usageForWorktree(snapshot, target, worktreeId, false)
+        if (usage.owner) {
+          throw conflictError(
+            'RESOURCE_IN_USE',
+            '该工作树已关联工作区、协作空间或会话，请在所属位置管理。',
+            'This worktree is owned by a workspace, space or conversation.',
+            { worktreeId, owner: usage.owner },
+          )
+        }
         if (
           usage.activeRunIds.length > 0 ||
           usage.activeAttemptIds.length > 0 ||
@@ -1086,8 +1170,8 @@ function requireOperator(request: FastifyRequest): void {
   throw new ApiError(
     403,
     'PATH_NOT_ALLOWED',
-    '仅本地操作员可以创建或删除本地工作树。',
-    'Only the local operator can create or delete local worktrees.',
+    '仅本地操作员可以创建、关联或删除本地工作树。',
+    'Only the local operator can create, link or delete local worktrees.',
   )
 }
 
@@ -1112,6 +1196,14 @@ export function registerStudioWorktreeRoutes(
     return withStudioIdempotency(request, reply, services.db, 201, () => {
       const body = parseWith(createWorktreeSchema, request.body ?? {})
       return service.create(projectId, body)
+    })
+  })
+
+  app.post(`${base}/:id/conversations`, async (request, reply) => {
+    requireOperator(request)
+    const { projectId, id } = request.params as { projectId: string; id: string }
+    return withStudioIdempotency(request, reply, services.db, 201, () => {
+      return service.startConversation(projectId, id, parseWith(startConversationSchema, request.body))
     })
   })
 

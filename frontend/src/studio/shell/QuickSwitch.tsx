@@ -14,6 +14,7 @@ import {
   Clock,
   Cpu,
   Folder,
+  FolderGit2,
   Inbox,
   Layers,
   LibraryBig,
@@ -21,15 +22,19 @@ import {
   MessageSquare,
   Moon,
   PenLine,
+  Plus,
+  Radar,
   Search,
   Settings,
   Sparkles,
   SquarePen,
   Sun,
+  Users,
   Workflow,
 } from 'lucide-react'
-import { useStudio, useStudioActions } from '../store'
-import type { StudioTarget } from '../../types'
+import { useStudio, useStudioActions, useStudioStore } from '../store'
+import { closedDraftKeys } from '../conversation/targetPolicy'
+import type { StudioCapabilities, StudioTarget } from '../../types'
 import {
   errorText,
   findTarget,
@@ -76,12 +81,18 @@ interface RemoteSearchState {
   error: string
 }
 
+interface QuickSwitchProps {
+  onAddProject: () => void
+  dirtyCount: number
+}
+
 const PAGE_ITEMS: Array<{
   page: StudioPage
   name: string
   detail: string
   aliases: string[]
   mark: ReactNode
+  enabled?: (features: StudioCapabilities['features'] | undefined) => boolean
 }> = [
   {
     page: 'spaces',
@@ -112,6 +123,38 @@ const PAGE_ITEMS: Array<{
     mark: <LibraryBig size={17} aria-hidden="true" />,
   },
   {
+    page: 'fleet',
+    name: '运行总览',
+    detail: 'Fleet · Agent 舰队运行状态',
+    aliases: ['fleet', '运行总览'],
+    enabled: (features) => features?.fleet === true,
+    mark: <Radar size={17} aria-hidden="true" />,
+  },
+  {
+    page: 'agents',
+    name: 'Agent 会话',
+    detail: 'Agents · Agent 会话管理',
+    aliases: ['agents', 'agent 会话', 'agent会话'],
+    enabled: (features) => features?.agentCatalog === true && features?.agentSessions === true,
+    mark: <Bot size={17} aria-hidden="true" />,
+  },
+  {
+    page: 'collab',
+    name: '多 Agent 协作',
+    detail: 'Collab · 多 Agent 协作',
+    aliases: ['collab', '多 Agent 协作'],
+    enabled: (features) => features?.collab === true,
+    mark: <Users size={17} aria-hidden="true" />,
+  },
+  {
+    page: 'workspaces',
+    name: '工作区',
+    detail: 'Workspaces · 工作树与浏览器',
+    aliases: ['workspaces', 'workspace', '工作区'],
+    enabled: (features) => features?.workspaces !== false,
+    mark: <FolderGit2 size={17} aria-hidden="true" />,
+  },
+  {
     page: 'settings',
     name: '设置',
     detail: 'Settings · 外观、快捷键与连接',
@@ -129,6 +172,7 @@ function scoreItem(
   item: Pick<QuickItem, 'name' | 'aliases' | 'group' | 'detail' | 'status'>,
 ): number {
   if (!term) {
+    if (item.group === '未保存的文件') return 3
     if (item.group === '最近会话') return 2
     return item.group === '操作' ? 1 : 0
   }
@@ -206,7 +250,8 @@ function buildRemoteQuickItem(
   }
 }
 
-export default function QuickSwitch() {
+export default function QuickSwitch({ onAddProject, dirtyCount }: QuickSwitchProps) {
+  const store = useStudioStore()
   const conversations = useStudio((state) => state.conversations)
   const projections = useStudio((state) => state.projections)
   const drafts = useStudio((state) => state.drafts)
@@ -215,6 +260,8 @@ export default function QuickSwitch() {
   const spaces = useStudio((state) => state.spaces)
   const targets = useStudio((state) => state.targets)
   const theme = useStudio((state) => state.theme)
+  const capabilities = useStudio((state) => state.capabilities)
+  const features = capabilities?.features
   const actions = useStudioActions()
 
   const dialogRef = useRef<HTMLDialogElement | null>(null)
@@ -235,8 +282,25 @@ export default function QuickSwitch() {
     const items: QuickItem[] = []
     const seenConversations = new Set<string>()
 
-    // Open drafts behave like recent conversations.
-    for (const key of tabs.toReversed()) {
+    if (dirtyCount > 0) {
+      for (const { key, path, detail, buffer } of store.unsavedEditorFiles()) {
+        const { workspace } = buffer
+        items.push({
+          key,
+          dedupeKey: key,
+          group: '未保存的文件',
+          name: path,
+          detail,
+          status: '恢复编辑',
+          typeLabel: '文件',
+          aliases: ['未保存', 'unsaved', workspace.projectCode, workspace.branch],
+          mark: <PenLine size={16} aria-hidden="true" />,
+          run: () => store.revealEditorFile(buffer, path),
+        })
+      }
+    }
+
+    for (const key of [...tabs.toReversed(), ...closedDraftKeys(drafts)]) {
       if (!isDraftKey(key)) continue
       const draft = drafts[key]
       if (!draft) continue
@@ -248,12 +312,12 @@ export default function QuickSwitch() {
       items.push({
         key: `draft:${key}`,
         dedupeKey: `draft:${key}`,
-        group: '最近会话',
+        group: draft.closedAt ? '已收起的草稿' : '最近会话',
         name: draftTitle(key, draft, tabs),
         detail,
-        status: '草稿',
+        status: draft.closedAt ? '恢复草稿' : '草稿',
         typeLabel: '草稿',
-        aliases: projectNames,
+        aliases: [...projectNames, draft.body, ...draft.attachments.map((file) => file.name)],
         mark: <PenLine size={16} aria-hidden="true" />,
         run: () => actions.setActiveTab(key),
       })
@@ -371,7 +435,26 @@ export default function QuickSwitch() {
       })
     }
 
+    if (features?.git !== false) {
+      items.push({
+        key: 'action:worktrees',
+        dedupeKey: 'action:worktrees',
+        group: '操作',
+        name: '本地工作树',
+        detail: 'Git · 创建独立分支或打开关联会话',
+        status: '工作台',
+        typeLabel: '操作',
+        aliases: ['工作树', '独立工作树', '新建工作树', 'worktree', 'worktrees', 'git worktree'],
+        mark: <FolderGit2 size={17} aria-hidden="true" />,
+        run: () => {
+          actions.closePage()
+          actions.setBenchTab('git', 'worktrees')
+        },
+      })
+    }
+
     for (const page of PAGE_ITEMS) {
+      if (page.enabled && !page.enabled(features)) continue
       items.push({
         key: `page:${page.page}`,
         dedupeKey: `page:${page.page}`,
@@ -426,16 +509,28 @@ export default function QuickSwitch() {
         detail: '查看待决策、失败、恢复与交付阻塞',
         status: modLabel('I'),
         typeLabel: '操作',
-        aliases: ['pending', 'inbox', '待办', '待处理'],
+        aliases: ['pending', 'inbox', '待办', '待处理', '审批', 'approval'],
         mark: <Inbox size={16} aria-hidden="true" />,
         run: () => {
           actions.setPendingOpen(true)
         },
       },
+      {
+        key: 'action:add-project',
+        dedupeKey: 'action:add-project',
+        group: '操作',
+        name: '添加项目',
+        detail: '打开添加项目对话框',
+        status: '',
+        typeLabel: '操作',
+        aliases: ['添加仓库', 'add project', 'add-project', '新建项目'],
+        mark: <Plus size={16} aria-hidden="true" />,
+        run: onAddProject,
+      },
     )
 
     return items
-  }, [tabs, drafts, conversations, projections, projects, spaces, targets, theme, actions])
+  }, [tabs, drafts, conversations, projections, projects, spaces, targets, theme, features, actions, onAddProject, dirtyCount, store])
 
   const localGroups = useMemo(() => {
     const term = normalize(query)

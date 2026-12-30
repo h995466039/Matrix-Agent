@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
@@ -35,7 +36,8 @@ import {
   Sun,
   X,
 } from 'lucide-react'
-import { useStudio, useStudioActions } from '../store'
+import { useStudio, useStudioActions, useStudioStore } from '../store'
+import { closedDraftKeys } from '../conversation/targetPolicy'
 import { findTarget, formatShortTime, isDraftKey } from '../types'
 import {
   SESSION_STATUS_META,
@@ -181,6 +183,9 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
   const projections = useStudio((state) => state.projections)
   const conversations = useStudio((state) => state.conversations)
   const drafts = useStudio((state) => state.drafts)
+  const closedDrafts = useMemo(() => closedDraftKeys(drafts), [drafts])
+  const { editorBuffers } = useStudioStore()
+  useSyncExternalStore(editorBuffers.subscribe, editorBuffers.getDirtyCount)
   const targets = useStudio((state) => state.targets)
   const projects = useStudio((state) => state.projects)
   const spaces = useStudio((state) => state.spaces)
@@ -272,10 +277,7 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
       .filter(Boolean)
       .join(' + ') || '未选择'
 
-  /**
-   * Port of prototype `alignTabs()`: keep whole tabs visible, center the
-   * current one and only show the "更多" tab list when tabs actually overflow.
-   */
+  // Keep the active tab visible and make closed drafts reachable even without overflow.
   const alignTabs = useCallback(() => {
     const strip = tabsRef.current
     const center = centerRef.current
@@ -295,7 +297,7 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
       (node): node is HTMLElement => node instanceof HTMLElement,
     )
     const small = window.matchMedia('(max-width:670px)').matches
-    const overflow = tabNodes.length > 1 && (small || tabNodes.length * tabWidth > space)
+    const overflow = closedDrafts.length > 0 || (tabNodes.length > 1 && (small || tabNodes.length * tabWidth > space))
     more.hidden = !overflow
     const reserved = overflow ? (more.offsetWidth || 0) + gap : 0
     const visible = small ? 1 : Math.max(1, Math.floor((space - reserved) / tabWidth))
@@ -304,7 +306,7 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
     tabNodes.forEach((tab, index) => {
       tab.hidden = index < first || index >= first + visible
     })
-  }, [])
+  }, [closedDrafts.length])
 
   useLayoutEffect(() => {
     alignTabs()
@@ -449,6 +451,8 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
   }
 
   const tabMarker = (key: string) => {
+    const count = editorBuffers.getDirtyCount(key)
+    if (count) return <span className="dot tab-unsaved" title={`${count} 个文件未保存`} />
     if (key === activeTab) return <span className="dot" aria-hidden="true" />
     if (isDraftKey(key)) {
       return drafts[key]?.body.trim() ? (
@@ -570,6 +574,7 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
                   role="tab"
                   aria-selected={current}
                   aria-label={title}
+                  aria-description={editorBuffers.getDirtyCount(key) ? '编辑器中有未保存的文件' : undefined}
                   tabIndex={current ? 0 : -1}
                   aria-controls="desk"
                   data-action="tab"
@@ -606,10 +611,10 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
           aria-label="查看所有标签"
           aria-haspopup="menu"
           aria-expanded={menu === 'tabs'}
-          title="查看所有标签"
+          title={closedDrafts.length ? '查看所有标签与收起的草稿' : '查看所有标签'}
           onClick={() => setMenu(menu === 'tabs' ? null : 'tabs')}
         >
-          <span>更多</span>
+          <span>{closedDrafts.length ? `草稿 ${closedDrafts.length}` : '更多'}</span>
           <ChevronDown size={11} aria-hidden="true" />
         </button>
         <button
@@ -630,6 +635,19 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
             data-studio-menu
             onKeyDown={onMenuKeyDown}
           >
+            {closedDrafts.length ? <small className="studio-menu__scope">已收起的草稿</small> : null}
+            {closedDrafts.map((key) => (
+              <button key={key} type="button" role="menuitem" className="modal-row"
+                onClick={() => {
+                  setMenu(null)
+                  actions.setActiveTab(key)
+                }}>
+                <PenLine size={14} aria-hidden="true" />
+                <b className="ellipsis flex">{tabTitle(key, projections, conversations, drafts, tabs)}</b>
+                <small>恢复</small>
+              </button>
+            ))}
+            {closedDrafts.length ? <small className="studio-menu__scope">打开的标签</small> : null}
             {tabs.length === 0 ? (
               <small className="studio-empty">暂无打开的标签</small>
             ) : (

@@ -20,6 +20,7 @@ import type {
 } from '../types/studio.js'
 import { withStudioIdempotency, requireStudioConversationRow } from './http.js'
 import { seedStudioCatalog } from './catalog.js'
+import { conversationProject } from './conversation-worktree.js'
 import {
   computeRruleNextRunAt,
   deriveRruleDisplayAt,
@@ -210,7 +211,7 @@ const WORKFLOW_GRAPH_INVALID = 'WORKFLOW_GRAPH_INVALID' as ErrorCode
 const ACTIVE_RUN_STATES = ['planning', 'queued', 'running', 'paused', 'waiting_decision', 'waiting_reply'] as const
 const TERMINAL_RUN_STATES = new Set(['completed', 'stopped', 'failed', 'rejected', 'canceled'])
 const WORKFLOW_PREVIEW_REASON =
-  '目标驱动规则编排仅用于预演：不会真实派发或执行步骤，也不会产生真实执行结果。请将预演计划导入手动工作流编辑器，核对目标与项目并保存后，再由受控任务调度器运行。'
+  '本次预演仅生成计划，未派发任务。'
 const PRECHECK_MAX_OUTPUT_BYTES = 64 * 1024
 const PRECHECK_MIN_TIMEOUT_SEC = 1
 const PRECHECK_MAX_TIMEOUT_SEC = 3600
@@ -794,7 +795,7 @@ function mapWorkflowRunRow(row: WorkflowRunRow): Record<string, unknown> {
     runId: row.id,
     workflowId: row.workflow_id,
     definitionVersion: row.definition_version === null ? null : Number(row.definition_version),
-    conversationId: row.conversation_id,
+    conversationId: row.conversation_id || null,
     goal: row.goal,
     spaceId: row.space_id,
     spaceVersion: row.space_version === null ? null : Number(row.space_version),
@@ -1245,6 +1246,58 @@ function getSpace(db: RelayDatabase, spaceId: string): { id: string; projectIds:
   return { id: row.id, projectIds: Array.from(new Set(parseJson<string[]>(row.project_ids_json, []))) }
 }
 
+// Goal-driven runs store a space version. Reusable definitions and scheduled jobs
+// have no such snapshot, so they continue to use their original project lists.
+function getPlanSpace(db: RelayDatabase, id: string, expectedVersion?: number) {
+  const legacy = getSpace(db, id)
+  const studio = db.prepare(
+    "SELECT version, archived_at, COALESCE(kind, 'space') AS kind FROM studio_spaces WHERE id = ?",
+  ).get(id) as { version: number; archived_at: string | null; kind: string } | undefined
+  if (legacy && studio) {
+    throw scopeError('空间 ID 重复，请选择其他空间。', 'Ambiguous space identifier.', { spaceId: id })
+  }
+  if (legacy) return { ...legacy, version: expectedVersion ?? null, studio: false }
+  if (!studio || studio.archived_at || studio.kind !== 'space') throw notFound('协作空间', id)
+  if (expectedVersion !== undefined && expectedVersion !== studio.version) {
+    throw versionConflict('协作空间', id, expectedVersion, studio.version)
+  }
+  const rows = db.prepare(
+    'SELECT project_id FROM studio_space_members WHERE space_id = ? ORDER BY rowid',
+  ).all(id) as Array<{ project_id: string }>
+  return { id, projectIds: rows.map((row) => row.project_id), version: studio.version, studio: true }
+}
+
+function checkPlanBinding(
+  db: RelayDatabase,
+  space: ReturnType<typeof getPlanSpace>,
+  conversationId: string,
+  projectIds: string[],
+): void {
+  if (!space.studio) return
+  const bound = db.prepare(
+    `SELECT 1 FROM studio_conversation_spaces b
+     JOIN work_conversations c ON c.id = b.conversation_id AND c.space_id = b.space_id
+     WHERE b.conversation_id = ? AND b.space_id = ? AND b.space_version = ?`,
+  ).get(conversationId, space.id, space.version)
+  if (!bound) {
+    throw scopeError(
+      '请先将当前会话绑定到所选协作空间的最新版本，或改用预演。',
+      'Bind the conversation to the selected space version before execution.',
+      { spaceId: space.id, conversationId },
+    )
+  }
+  for (const projectId of projectIds) {
+    const { rootKind } = conversationProject(db, conversationId, projectId)
+    if (!space.projectIds.includes(projectId) || rootKind === 'fork' || rootKind === 'linked') {
+      throw scopeError(
+        '会话工作树与编排空间不一致，请重新确认项目范围。',
+        'The conversation checkout does not match the planning space.',
+        { spaceId: space.id, conversationId, projectId },
+      )
+    }
+  }
+}
+
 function getProjectRows(
   db: RelayDatabase,
   projectIds: string[],
@@ -1543,7 +1596,9 @@ const workersSchema = z
 
 const workflowPlanSchema = z
   .object({
-    conversationId: z.string().trim().min(1).max(128).optional(),
+    // An explicit null keeps a preview in the draft. Older callers omit the ID
+    // to request an empty conversation that can be opened from the resulting run.
+    conversationId: z.string().trim().min(1).max(128).nullable().optional(),
     goal: z.string().trim().min(1).max(4000),
     spaceId: z.string().trim().min(1).max(128),
     spaceVersion: z.coerce.number().int().positive().optional(),
@@ -2114,8 +2169,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       }
     }
 
-    const space = getSpace(this.db, body.spaceId)
-    if (!space) throw notFound('协作空间', body.spaceId)
+    const space = getPlanSpace(this.db, body.spaceId, body.spaceVersion)
     const spaceProjectIds = space.projectIds
     const requested = Array.from(new Set((body.scope.projectIds ?? []).map((id) => id.trim()).filter(Boolean)))
     if ((body.scope.mode === 'selected' || body.scope.mode === 'conversation') && requested.length === 0) {
@@ -2194,6 +2248,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       version: workerRow.version,
     }
     if (body.execute) {
+      checkPlanBinding(this.db, space, existingConversation!.id, projectIds)
       // Fail clearly before creating a run when real execution prerequisites
       // are missing or the target cannot be dispatched through the scheduler.
       const routes = targetRoutes(workerRow)
@@ -2334,7 +2389,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
               conversationId,
               body.goal,
               body.spaceId,
-              body.spaceVersion ?? null,
+              space.version,
               JSON.stringify(scopeStored),
               JSON.stringify(workersStored),
               body.approval,
@@ -2402,9 +2457,10 @@ CREATE TABLE IF NOT EXISTS studio_settings (
     const execute = 0
 
     const runId = makeId('WF')
-    let finalConversationId = existingConversationId ?? ''
-    this.db.transaction(() => {
-      finalConversationId = existingConversationId ?? this.createEmptyStudioConversation(body.goal)
+    const finalConversationId = this.db.transaction(() => {
+      const sourceId = existingConversationId === undefined
+        ? this.createEmptyStudioConversation(body.goal)
+        : existingConversationId
       this.db
         .prepare(
           `INSERT INTO studio_workflow_runs(
@@ -2415,10 +2471,11 @@ CREATE TABLE IF NOT EXISTS studio_settings (
         )
         .run(
           runId,
-          finalConversationId,
+          // Existing installations have a NOT NULL column without a foreign key.
+          sourceId ?? '',
           body.goal,
           body.spaceId,
-          body.spaceVersion ?? null,
+          space.version,
           JSON.stringify(scopeStored),
           JSON.stringify(workersStored),
           body.approval,
@@ -2433,6 +2490,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       for (const event of events) {
         appendRunEvent(this.db, runId, 1, event.kind, event.text, now, event.stepId ?? null, event.attemptId ?? null)
       }
+      return sourceId
     })
     this.emitRunUpdated(runId, 1, state, finalConversationId, { conversationId: finalConversationId })
     return {
@@ -2785,6 +2843,11 @@ CREATE TABLE IF NOT EXISTS studio_settings (
           }
     let receipt: StudioReceipt
     try {
+      // Steps can resume hours after preflight, after a rebind or a membership edit.
+      if (!row.workflow_id && row.space_id && step.projectId) {
+        const space = getPlanSpace(this.db, row.space_id, row.space_version ?? undefined)
+        checkPlanBinding(this.db, space, row.conversation_id, [step.projectId])
+      }
       const result = await studio.submitInput(row.conversation_id, {
         expectedConversationRevision: Number(conversation.revision),
         input,

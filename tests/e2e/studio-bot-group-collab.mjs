@@ -1,7 +1,8 @@
 // Deterministic browser E2E for Orca-aligned additions:
 // - rich Bot/Agent prompt presets and editable Agent role instructions;
 // - Bot group rooms with distinct members, sidebar entry and @ mention composer;
-// - multi-repo collaboration space manual coordinator and Bot/Agent repo owners.
+// - multi-repo collaboration space manual coordinator and Bot/Agent repo owners;
+// - draft to versioned collaboration space to workflow preview, without dispatch.
 //
 // Run after `npm run build`:
 //   node tests/e2e/studio-bot-group-collab.mjs
@@ -28,6 +29,59 @@ async function api(method, apiPath, body) {
   const payload = await response.json()
   assert.ok(response.ok && payload.ok, JSON.stringify(payload))
   return payload.data
+}
+
+async function verifyDraftPreview(page, orders, pay) {
+  const name = '订单退款预演'
+  const draft = '对齐订单和支付的退款字段'
+  const goalText = draft + '，只读核对'
+  const before = (await api('GET', '/conversations')).items.length
+  // A legacy space with the same display name must never capture the selection.
+  await api('POST', '/spaces', { name, projectIds: [orders.id] })
+  await page.goto('/#/conversations')
+  await page.locator('#hNav .create[data-action="new"]').click()
+  await page.locator('.conv-project-chip').click()
+  await page.locator('.conv-repo-batch').getByRole('button', { name: '全选' }).click()
+  await page.locator('.conv-repo-apply').click()
+  await page.locator('#message').fill(draft)
+  await page.locator('.flow-create').click()
+  const goal = page.locator('[name="afGoal"]')
+  const field = (label) => page.locator(`#panel select[aria-label="${label}"]`)
+  assert.equal(await goal.inputValue(), draft)
+  await goal.fill(goalText)
+  await field('审批方式').selectOption('before_summary')
+  await field('执行方式').selectOption('execute')
+  await page.getByRole('button', { name: '管理空间', exact: true }).click()
+  await page.locator('#panel').getByRole('button', { name: /新建空间/ }).first().click()
+  const form = page.locator('#panel .page-space-form')
+  await form.getByPlaceholder('为这个协作空间命名').fill(name)
+  await form.locator('input[placeholder*="spaces"]').fill(path.join(root, 'workflow-exchange'))
+  assert.equal(await form.locator('input[type="checkbox"]:checked').count(), 2)
+  const creating = page.waitForResponse((res) =>
+    res.url().endsWith('/studio/spaces') && res.request().method() === 'POST',
+  )
+  await form.locator('[type="submit"]').click()
+  const space = (await (await creating).json()).data.item
+  await page.locator(`#panel select[aria-label="协作空间"] option[value="${space.id}"]:checked`).waitFor({ state: 'attached' })
+  assert.equal(await goal.inputValue(), goalText)
+  assert.equal(await page.locator('#message').inputValue(), draft)
+  assert.equal(await field('审批方式').inputValue(), 'before_summary')
+  assert.equal(await field('执行方式').inputValue(), 'preview')
+  const planning = page.waitForResponse((res) =>
+    res.url().endsWith('/studio/workflow-plans') && res.request().method() === 'POST',
+  )
+  await page.locator('[data-dt="planFlow"]').click()
+  const plan = (await (await planning).json()).data
+  assert.equal(plan.dispatched, false)
+  const run = await api('GET', `/studio/workflow-runs/${plan.runId}`)
+  assert.equal(run.state, 'previewed')
+  assert.equal(run.dispatchCount, 0)
+  assert.equal(run.spaceId, space.id)
+  assert.equal(run.spaceVersion, space.version)
+  assert.equal(run.conversationId, null)
+  assert.equal(run.scope.mode, 'selected')
+  assert.deepEqual(new Set(run.scope.projectIds), new Set([orders.id, pay.id]))
+  assert.equal((await api('GET', '/conversations')).items.length, before)
 }
 
 async function main() {
@@ -252,6 +306,7 @@ async function main() {
   await coordinatorInfo.waitFor({ state: 'visible' })
   assert.match(await coordinatorInfo.innerText(), new RegExp(alphaBot.name))
 
+  await verifyDraftPreview(page, orders, pay)
   assert.deepEqual(errors, [])
   console.log(
     'STUDIO_BOT_GROUP_COLLAB_PASS',

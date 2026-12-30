@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
@@ -476,6 +477,8 @@ test('pending tool approvals list, global approve/deny decisions, idempotency an
   assert.equal(item.state, 'awaiting_approval')
   assert.equal(item.permissionMode, 'ask')
   assert.equal(item.approvalRequired, true)
+  assert.match(item.summary, /PEND · main/)
+  assert.equal(item.checkoutLabel, 'PEND · main')
   assert.match(item.summary, /approve-me\.txt/)
   assert.match(item.argsPreview, /approve-me\.txt/)
   assert.match(item.argsPreview, /approved-content/)
@@ -627,6 +630,35 @@ test('pending tool approvals list, global approve/deny decisions, idempotency an
   const listAfterDeny = await listPendingApprovals(app)
   assert.equal(listAfterDeny.statusCode, 200, listAfterDeny.body)
   assert.deepEqual(listAfterDeny.json().data, { items: [], total: 0 })
+
+  // The same commit and file contents on a different branch are still a new target.
+  const stale = gateway.callTool(session.token, 'create_entry', {
+    projectId,
+    path: 'wrong-branch.txt',
+    kind: 'file',
+    content: 'must stay on main',
+  })
+  const waiting = await waitForPendingCall(instance, conversationId)
+  execFileSync('git', ['switch', '-c', 'different-checkout'], { cwd: repo, stdio: 'pipe' })
+  const decision = await decidePendingApproval(app, waiting.id, { decision: 'approve' })
+  assert.equal(decision.statusCode, 200, decision.body)
+  const result = await stale
+  assert.equal(result.isError, true)
+  assert.match(result.content[0]!.text, /^\[VERSION_CONFLICT\]/)
+  assert.equal(fs.existsSync(path.join(repo, 'wrong-branch.txt')), false)
+
+  // Shell tools may echo the current id from git_status. The root id stays
+  // "main" even after the checked-out branch changes.
+  const command = gateway.callTool(session.token, 'run_command', {
+    projectId, worktreeId: 'main', command: 'git branch --show-current',
+  })
+  const commandRow = await waitForPendingCall(instance, conversationId)
+  const commandApproval = (await listPendingApprovals(app)).json().data.items[0]
+  execFileSync('git', ['switch', 'main'], { cwd: repo, stdio: 'pipe' })
+  await decidePendingApproval(app, commandRow.id, { decision: 'approve' })
+  const commandResult = await command
+  assert.match(commandResult.content[0]!.text, /^\[VERSION_CONFLICT\]/)
+  assert.equal(commandApproval.checkoutLabel, 'PEND · different-checkout')
 })
 
 test('tool approval endpoints reject agent tokens and allow operator and unauthenticated local operator access', async context => {

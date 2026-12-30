@@ -1593,6 +1593,7 @@ export type StudioInputPayload = Omit<StudioInput, 'skillBindings'> & {
 export function createStudioConversation(
   payload: {
     title?: string
+    initialPermission?: StudioSessionPermissionMode
     projectIds?: string[]
     space?: { id: string; version: number }
     input?: StudioInputPayload

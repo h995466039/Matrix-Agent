@@ -706,8 +706,27 @@
   box-shadow: none;
 }
 
+#status .studio-tree {
+  display: inline-flex;
+  align-items: center;
+  overflow: hidden;
+}
+
 #status .studio-tree .mono {
   max-width: 190px;
+}
+
+#status .studio-tree small {
+  max-width: 42%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 670px) {
+  #status .studio-tree small {
+    display: none;
+  }
 }
 
 #status .studio-version {
@@ -1096,7 +1115,7 @@ html[data-reduce-motion] .studio-spin {
   animation: none;
 }
 
-/* Close-window confirmation while generations / engineering attempts run. */
+/* Close-window confirmation for unsaved files and active tasks. */
 .studio-close-confirm {
   position: fixed;
   z-index: 40;
@@ -1139,6 +1158,7 @@ html[data-reduce-motion] .studio-spin {
 
 .studio-close-confirm .modal-body {
   padding: 17px 18px;
+  overflow: auto;
 }
 
 .studio-close-confirm .modal-body p {
@@ -1153,7 +1173,7 @@ html[data-reduce-motion] .studio-spin {
   margin: 0;
   padding: 0;
   list-style: none;
-  max-height: 180px;
+  max-height: min(45vh, 292px);
   overflow: auto;
 }
 
@@ -1180,6 +1200,41 @@ html[data-reduce-motion] .studio-spin {
   white-space: nowrap;
 }
 
+.studio-close-confirm__list .studio-close-confirm__file {
+  padding: 0;
+}
+
+.studio-close-confirm__file button {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  padding: 9px 10px;
+  text-align: left;
+  border-radius: inherit;
+}
+
+.studio-close-confirm__file button:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.studio-close-confirm__file strong,
+.studio-close-confirm__file span span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.studio-close-confirm__file svg {
+  color: var(--muted);
+}
+
+.studio-close-confirm__file button > span:last-child {
+  color: var(--blue);
+}
+
 .studio-close-confirm__list .studio-close-confirm__more {
   color: var(--muted);
   background: transparent;
@@ -1191,14 +1246,14 @@ html[data-reduce-motion] .studio-spin {
   border-top: 1px solid var(--line);
 }
 
-.studio-close-confirm__quit {
-  color: var(--warn);
-  border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+.studio-close-confirm .modal-actions .studio-close-confirm__quit {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
 }
 
-.studio-close-confirm__quit:hover:not(:disabled) {
-  color: var(--warn);
-  border-color: var(--warn);
+.studio-close-confirm .modal-actions .studio-close-confirm__quit:hover:not(:disabled) {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 6%, var(--panel));
 }
 
 html[data-reduce-motion] .studio-close-confirm[open] {
@@ -1260,6 +1315,14 @@ html[data-reduce-motion] .studio-close-confirm[open] {
 }
 
 /* Title-bar tab status indicator */
+#bar .tab-unsaved {
+  flex: 0 0 7px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+
 .title-tab-status {
   flex: none;
   display: inline-flex;

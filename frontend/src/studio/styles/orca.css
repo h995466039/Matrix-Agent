@@ -1104,7 +1104,7 @@ summary:active:not(:disabled) {
 .new-thread.conv-new::after {
   content: '';
   order: 5;
-  flex: 0 1 clamp(0px, 35vh - 176px, 16vh);
+  flex: 0 1 clamp(0px, 24vh - 120px, 8vh);
 }
 
 .new-thread.conv-new:has(.conv-refs, .conv-queue)::after {
@@ -1116,7 +1116,7 @@ summary:active:not(:disabled) {
   gap: 9px;
   margin-top: auto;
   margin-bottom: 0;
-  padding: 24px 12px clamp(20px, 3.5vh, 40px);
+  padding: 24px 12px clamp(18px, 2.8vh, 28px);
 }
 
 .new-thread.conv-new .brand-art > span {
@@ -1141,6 +1141,10 @@ summary:active:not(:disabled) {
 }
 
 .new-thread.conv-new .brand-sub {
+  max-width: min(100%, 540px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--muted);
   font-size: 14px;
 }
@@ -1155,9 +1159,9 @@ summary:active:not(:disabled) {
 
 /* Make the home column narrow and centered like Orca's composer. */
 #desk.conv-desk > .new-thread.conv-new > #bottom.conv-bottom {
-  order: 4;
+  order: 3;
   width: min(100%, 620px);
-  margin: 12px auto 8px;
+  margin: 0 auto 8px;
   padding-bottom: 0;
   max-height: none;
 }
@@ -1178,16 +1182,36 @@ summary:active:not(:disabled) {
   margin-top: 12px;
 }
 
+.new-thread.conv-new .conv-open-worktree {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.new-thread.conv-new .conv-open-worktree:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
 .new-thread.conv-new > .ns-context {
   order: 2;
-  margin-top: 0;
-  margin-bottom: 8px;
+  width: min(100%, 620px);
+  margin: 0 auto auto;
+  padding-bottom: clamp(20px, 4vh, 44px);
   gap: 4px;
 }
 
 .new-thread.conv-new .ns-starters {
   gap: 8px;
   justify-content: center;
+}
+
+.new-thread.conv-new .ns-starters[hidden] {
+  display: none;
 }
 
 .new-thread.conv-new button.ns-starter {
@@ -1210,10 +1234,19 @@ summary:active:not(:disabled) {
   color: light-dark(#007b69, #60ddc5);
 }
 
-.new-thread.conv-new button.ns-starter[data-applied='true'] {
-  color: var(--orca-highlight);
-  border-color: color-mix(in srgb, var(--orca-focus) 42%, var(--line));
-  background: var(--selected);
+@media (max-width: 500px) {
+  .new-thread.conv-new .ns-starters {
+    gap: 5px;
+  }
+
+  .new-thread.conv-new button.ns-starter {
+    padding-inline: 8px;
+    font-size: 12px;
+  }
+
+  .new-thread.conv-new button.ns-starter > svg {
+    display: none;
+  }
 }
 
 .new-thread.conv-new .ns-starters-status {
@@ -1224,10 +1257,14 @@ summary:active:not(:disabled) {
   clip-path: inset(50%);
 }
 
-.new-thread.conv-new > .quick-commands.start-actions {
-  order: 3;
+#desk .new-thread.conv-new > .quick-commands.start-actions {
+  order: 4;
+  width: min(100%, 620px);
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 3px 8px;
-  margin: 0 0 6px;
+  margin: 4px auto 6px;
+  overflow: visible;
 }
 
 .new-thread.conv-new > .quick-commands.start-actions button {
@@ -2731,12 +2768,14 @@ button.conv-under-chip.conv-mode {
 }
 
 @media (max-width: 520px) {
+  #status > .row:last-child .studio-unsaved,
   #status > .row:last-child .studio-pending {
     gap: 2px;
     padding-inline: 4px;
     font-size: 0;
   }
 
+  #status > .row:last-child .studio-unsaved b,
   #status > .row:last-child .studio-pending b {
     font-size: 11px;
   }

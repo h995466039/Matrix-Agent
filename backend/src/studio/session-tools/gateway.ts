@@ -3,6 +3,7 @@ import type { RelayDatabase } from '../../db.js'
 import { ApiError, type ErrorCode } from '../../errors.js'
 import { makeId, nowIso, parseJson, sha256 } from '../../util.js'
 import type { ConversationJournal } from '../../work-conversation/store.js'
+import { conversationCheckoutView } from '../conversation-worktree.js'
 import type {
   StudioSessionPermissionMode,
   StudioToolApprovalItem,
@@ -50,6 +51,10 @@ const TOOL_CATEGORIES: readonly StudioToolCallCategory[] = [
   'destructive',
 ]
 const TOOL_DECISIONS = new Set(['approved', 'denied', 'auto'])
+const CHECKOUT_ACTIONS = new Set([
+  'write_file', 'create_entry', 'rename_entry', 'delete_entry',
+  'git_action', 'git_worktree_create', 'run_command', 'terminal_open',
+])
 
 export interface McpToolCallResult {
   content: Array<{ type: 'text'; text: string }>
@@ -127,6 +132,7 @@ interface PendingToolCall {
   permissionMode: StudioSessionPermissionMode
   approvalRequired: boolean
   summary: string
+  checkoutLabel?: string
   argsPreview: string
   timer: NodeJS.Timeout | null
   settled: boolean
@@ -174,6 +180,7 @@ interface InsertCallInput {
 
 interface PayloadInput {
   callId: string
+  generationId: string
   name: string
   title: string
   category: StudioToolCallCategory
@@ -368,6 +375,7 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
       const title = sanitizeInlineText(row.title || name, MAX_TOOL_SUMMARY_CHARS)
       const payload = buildPayload({
         callId: row.id,
+        generationId: row.generation_id,
         name,
         title,
         category: normalizeCategory(row.category),
@@ -553,6 +561,7 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
     const category = normalizeCategory(definition.category)
     const permissionMode = session.permissionMode
     const approvalRequired = requiresApproval(permissionMode, category)
+    const checkout = approvalRequired ? this.approvalCheckout(session.conversationId, name, args) : undefined
     let summary = title
     try {
       const custom =
@@ -563,6 +572,7 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
     } catch {
       summary = title
     }
+    if (checkout) summary = sanitizeInlineText(`${checkout.label} · ${summary}`, MAX_TOOL_SUMMARY_CHARS)
     const state: StudioToolCallState = approvalRequired ? 'awaiting_approval' : 'running'
     const decision: 'auto' | null = approvalRequired ? null : 'auto'
 
@@ -591,6 +601,7 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
     })
     const initialPayload = buildPayload({
       callId,
+      generationId: session.generationId,
       name,
       title,
       category,
@@ -601,6 +612,7 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
       summary,
       argsPreview,
     })
+    if (checkout) initialPayload.checkoutLabel = checkout.label
     const itemId = this.writeJournalCall(
       session.conversationId,
       callId,
@@ -622,6 +634,7 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
         permissionMode,
         approvalRequired,
         summary,
+        checkoutLabel: checkout?.label,
         argsPreview,
       })
       if (outcome.kind === 'denied') {
@@ -655,6 +668,7 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
       summary,
       argsPreview,
       decision: resolvedDecision,
+      approvedLocationId: checkout?.locationId,
       ...(decidedAt ? { decidedAt } : {}),
       args,
       externalTool,
@@ -735,6 +749,7 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
         .run(sanitizedReason ?? null, now, now, callId)
       const payload = buildPayload({
         callId,
+        generationId: pending.session.generationId,
         name: pending.name,
         title: pending.title,
         category: pending.category,
@@ -776,6 +791,7 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
       )
     const payload = buildPayload({
       callId,
+      generationId: pending.session.generationId,
       name: pending.name,
       title: pending.title,
       category: pending.category,
@@ -838,9 +854,11 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
     return rows.map((row) => {
       const live = this.pendingCalls.get(row.id)
       let summary = live?.summary ?? ''
+      let checkoutLabel = live?.checkoutLabel
       let argsPreview = live?.argsPreview ?? ''
       if (!summary || !argsPreview) {
         const payload = this.readJournalCallPayload(row.cid, row.id)
+        if (typeof payload?.checkoutLabel === 'string') checkoutLabel = payload.checkoutLabel
         if (!summary && typeof payload?.summary === 'string' && payload.summary.trim()) {
           summary = payload.summary
         }
@@ -872,6 +890,7 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
         permissionMode: normalizePermissionMode(row.permission_mode),
         approvalRequired: Boolean(row.approval_required),
         summary: summary || row.title,
+        ...(checkoutLabel ? { checkoutLabel } : {}),
         argsPreview: argsPreview || row.args_json,
         generationId: row.generation_id,
         createdAt: row.created_at,
@@ -912,22 +931,12 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
     return session
   }
 
-  private waitForApproval(input: {
-    callId: string
-    session: ToolSession
-    createdMs: number
-    name: string
-    title: string
-    category: StudioToolCallCategory
-    permissionMode: StudioSessionPermissionMode
-    approvalRequired: boolean
-    summary: string
-    argsPreview: string
-  }): Promise<ApprovalOutcome> {
+  private waitForApproval(input: Omit<PendingToolCall, 'timer' | 'settled' | 'resolve'>): Promise<ApprovalOutcome> {
     const session = input.session
     if (session.closed) {
       this.recordCanceledCall({
         callId: input.callId,
+        generationId: session.generationId,
         cid: session.conversationId,
         name: input.name,
         title: input.title,
@@ -974,6 +983,7 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
     if (kind === 'timeout') {
       this.recordCanceledCall({
         callId: pending.callId,
+        generationId: pending.session.generationId,
         cid: pending.session.conversationId,
         name: pending.name,
         title: pending.title,
@@ -992,6 +1002,7 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
     }
     this.recordCanceledCall({
       callId: pending.callId,
+      generationId: pending.session.generationId,
       cid: pending.session.conversationId,
       name: pending.name,
       title: pending.title,
@@ -1010,6 +1021,7 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
 
   private recordCanceledCall(input: {
     callId: string
+    generationId: string
     cid: string
     name: string
     title: string
@@ -1048,6 +1060,7 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
         )
       const payload = buildPayload({
         callId: input.callId,
+        generationId: input.generationId,
         name: input.name,
         title: input.title,
         category: input.category,
@@ -1113,6 +1126,7 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
       })
       const payload = buildPayload({
         callId,
+        generationId: session.generationId,
         name: safeName,
         title,
         category: 'execute',
@@ -1146,12 +1160,16 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
     summary: string
     argsPreview: string
     decision: 'approved' | 'auto'
+    approvedLocationId?: string | null
     decidedAt?: string
     args: Record<string, unknown>
     externalTool?: boolean
   }): Promise<McpToolCallResult> {
     const startedMs = Date.now()
     try {
+      if (input.approvedLocationId === null) {
+        throw new ToolExecutionError('TOOL_SCOPE_DENIED', '发起审批时无法确定工作树，请核对会话项目后重试。')
+      }
       const spaceId = this.lookupSpaceId(input.session.conversationId)
       const context: SessionToolCallContext = {
         conversationId: input.session.conversationId,
@@ -1162,6 +1180,7 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
         callId: input.callId,
         toolName: input.name,
         spaceId,
+        ...(input.approvedLocationId ? { approvedLocationId: input.approvedLocationId } : {}),
       }
       const result = await this.runExecution(() => {
         if (input.externalTool) {
@@ -1198,6 +1217,7 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
         .run(resultPreview, durationMs, now, now, input.callId)
       const payload = buildPayload({
         callId: input.callId,
+        generationId: input.session.generationId,
         name: input.name,
         title: input.title,
         category: input.category,
@@ -1244,6 +1264,7 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
           )
         const payload = buildPayload({
           callId: input.callId,
+          generationId: input.session.generationId,
           name: input.name,
           title: input.title,
           category: input.category,
@@ -1292,6 +1313,30 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
       if (active) this.activeExecutions.delete(active)
     }
     return Promise.race([execution, guard]).finally(cleanup)
+  }
+
+  // Resolve the same single active member as ToolRuntime. A request may wait for
+  // minutes, so the executor must also check the location when it actually writes.
+  private approvalCheckout(conversationId: string, name: string, args: Record<string, unknown>) {
+    if (!CHECKOUT_ACTIONS.has(name)) return undefined
+    const requested = typeof args.projectId === 'string' ? args.projectId.trim() : ''
+    const members = this.db.prepare(
+      `SELECT p.id, p.code FROM work_conversation_members m JOIN projects p ON p.id = m.project_id
+       WHERE m.work_conversation_id = ? AND m.state = 'active' AND (? = '' OR p.id = ?) LIMIT 2`,
+    ).all(conversationId, requested, requested) as { id: string; code: string }[]
+    if (members.length !== 1) return { label: '项目未确定', locationId: null }
+    const member = members[0]!
+    const checkout = conversationCheckoutView(this.db, conversationId, member.id)
+    // Echoing the id reported by git_status still targets this conversation.
+    // A different explicit shell location uses the controlled worktree resolver.
+    const explicitId = typeof args.worktreeId === 'string' ? args.worktreeId.trim() : ''
+    if ((name === 'terminal_open' || name === 'run_command') && explicitId && explicitId !== checkout.worktreeId) {
+      return { label: sanitizeInlineText(member.code + ' · ' + explicitId, 160), locationId: undefined }
+    }
+    return {
+      label: `${member.code} · ${checkout.branch || '工作树不可用'}`,
+      locationId: checkout.locationId ?? null,
+    }
   }
 
   private lookupSpaceId(conversationId: string): string | null {
@@ -1444,6 +1489,7 @@ function errorResult(text: string): McpToolCallResult {
 function buildPayload(input: PayloadInput): StudioToolCallPayload {
   const payload: StudioToolCallPayload = {
     callId: input.callId,
+    generationId: input.generationId,
     name: input.name,
     tool: `studio_${input.name}`,
     title: input.title,

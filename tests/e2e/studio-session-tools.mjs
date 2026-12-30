@@ -425,6 +425,7 @@ try {
   )
   const pending390 = page.locator('.conv-toolcall[data-tool-state="awaiting_approval"]').last()
   await pending390.waitFor({ state: 'visible', timeout: 30_000 })
+  assert.match(await pending390.locator('.approval-file-preview').innerText(), /MAIN · main/)
 
   await page.setViewportSize({ width: 390, height: 844 })
   await setTheme(page, 'light')

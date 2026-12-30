@@ -28,18 +28,21 @@ export default function ApprovalPreview({
   name,
   preview,
   conversationId,
+  checkoutLabel,
   summary,
   children,
 }: {
   name: string
   preview: string
   conversationId: string
+  checkoutLabel?: string
   summary: ReactNode
   children?: ReactNode
 }) {
   const file = useMemo(() => readFilePreview(name, preview), [name, preview])
   const projectLabel = useStudio((state) => {
     if (!file) return null
+    if (checkoutLabel) return checkoutLabel
     const members = state.projections[conversationId]?.members
     const id = file.projectId || (members?.length === 1 ? members[0]?.projectId : null)
     if (!id) return null

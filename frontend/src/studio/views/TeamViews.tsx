@@ -270,11 +270,11 @@ function ItemKindIcon({ kind }: { kind: string }) {
 export function LensTabs({
   lens,
   projectCount,
-  agentCount,
+  runningCount,
 }: {
   lens: StudioLens
   projectCount: number
-  agentCount: number
+  runningCount: number
 }) {
   const actions = useStudioActions()
   const storeLens = useStudio((state) => state.lens)
@@ -302,7 +302,7 @@ export function LensTabs({
       </div>
       {projectCount > 0 ? (
         <small className="ev-lenses-count">
-          {projectCount} 个项目 · {agentCount} 个智能体
+          {projectCount} 个项目 · {runningCount} 个执行中
         </small>
       ) : null}
     </div>
@@ -324,7 +324,7 @@ export default function TeamView({ view, lens, projection, conversationId, onCha
   const nodes = projection ? projectNodes(projection, lookup) : []
   const cid = conversationId ?? projection?.conversation.id ?? null
   const activeLens: StudioLens = lens || (view === 'swarm' ? 'swarm' : 'star')
-  const agentCount = projection ? projection.members.length + (projection.members.length > 1 ? 1 : 0) : 0
+  const runningCount = projection ? new Set(projection.activeAttemptIds ?? []).size : 0
 
   useEffect(() => {
     clearTeamSelection(cid ?? undefined)
@@ -339,7 +339,7 @@ export default function TeamView({ view, lens, projection, conversationId, onCha
 
   return (
     <div className="ev-root ev-team-root" data-view={view} data-lens={activeLens}>
-      <LensTabs lens={activeLens} projectCount={nodes.length} agentCount={agentCount} />
+      <LensTabs lens={activeLens} projectCount={nodes.length} runningCount={runningCount} />
       {!projection || !cid ? (
         <EmptyCard
           icon={<Network size={20} />}
@@ -1341,7 +1341,7 @@ function ListLens({
                   </header>
                   <div className="ev-member-meta">
                     <span>{memberSteps.length} 个步骤</span>
-                    <span>状态 · {memberStateLabel(node.state)}</span>
+                    <span>成员状态 · {memberStateLabel(node.state)}</span>
                     {binding ? <span>harness · {binding.harness}</span> : <span>尚无绑定</span>}
                   </div>
                   {binding ? (

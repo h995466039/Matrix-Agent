@@ -9,6 +9,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react'
+import type { StudioToolApprovalItem } from '../../types'
 import { useStudio, useStudioActions } from '../store'
 import {
   SETTINGS_NAV_WIDTH_MIN as NAV_MIN,
@@ -136,6 +137,7 @@ export default function StudioShell() {
   const benchTab = useStudio((state) => state.benchTab)
   const quickSwitchOpen = useStudio((state) => state.quickSwitchOpen)
   const pendingOpen = useStudio((state) => state.pendingOpen)
+  const [approvalTarget, setApprovalTarget] = useState<StudioToolApprovalItem | null>(null)
   const navWidth = useStudio((state) => state.navWidth)
   const benchWidth = useStudio((state) => state.benchWidth)
   const fontScale = useStudio((state) => state.fontScale)
@@ -148,6 +150,7 @@ export default function StudioShell() {
   const actions = useStudioActions()
   const {
     tasks: activeTasks,
+    dirtyCount,
     closePromptOpen,
     cancelClosePrompt,
     confirmClosePrompt,
@@ -213,7 +216,8 @@ export default function StudioShell() {
   })
 
   const navSlot = effNav
-  const toolsSlot = benchDocked ? effBench : compact ? TOOLS_SLOT_COMPACT : TOOLS_SLOT_DESKTOP
+  // A narrow dock must not squeeze the operation and filter values out of the title bar.
+  const toolsSlot = compact ? TOOLS_SLOT_COMPACT : Math.max(TOOLS_SLOT_DESKTOP, benchDocked ? effBench : 0)
 
   const dragValueFor = (drag: DragState, clientX: number): number => {
     const delta = Math.round(clientX - drag.startX)
@@ -373,7 +377,7 @@ export default function StudioShell() {
       const current = latestRef.current
 
       if (event.key === 'Escape') {
-        if (event.defaultPrevented) return
+        if (event.defaultPrevented || document.querySelector('#studio-close-confirm[open]')) return
         if (current.quickSwitchOpen) {
           event.preventDefault()
           actions.setQuickSwitchOpen(false)
@@ -533,7 +537,9 @@ export default function StudioShell() {
         ) : (
           <Nav narrow={narrow} onAddProject={() => setAddProjectOpen(true)} />
         )}
-        {(page === 'conversation' || Boolean(activeTab)) ? <ConversationArea /> : null}
+        {page === 'conversation' || activeTab ? (
+          <ConversationArea approvalTarget={approvalTarget} onApprovalConsumed={() => setApprovalTarget(null)} />
+        ) : null}
         {benchDocked && !benchExpanded ? (
           <div
             id="splitter"
@@ -556,8 +562,10 @@ export default function StudioShell() {
         <WorkbenchPanel expanded={benchExpanded} onToggleExpanded={() => setExpanded((value) => !value)} />
       </div>
       {pageNode ?? <StatusBar />}
-      {quickSwitchOpen ? <QuickSwitch /> : null}
-      {pendingOpen ? <PendingPanel /> : null}
+      {quickSwitchOpen ? (
+        <QuickSwitch dirtyCount={dirtyCount} onAddProject={() => setAddProjectOpen(true)} />
+      ) : null}
+      {pendingOpen ? <PendingPanel onRevealApproval={setApprovalTarget} /> : null}
       {addProjectOpen ? <AddProjectDialog onClose={() => setAddProjectOpen(false)} /> : null}
       {closePromptOpen ? (
         <CloseConfirmDialog
@@ -565,8 +573,7 @@ export default function StudioShell() {
           onCancel={cancelClosePrompt}
           onConfirm={confirmClosePrompt}
         />
-      ) : null}
-      <Toast />
+      ) : <Toast />}
     </div>
   )
 }

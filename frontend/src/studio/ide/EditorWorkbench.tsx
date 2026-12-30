@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ComponentType,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
@@ -44,11 +45,22 @@ import type { DiffEditorProps, EditorProps } from '@monaco-editor/react'
 import type * as MonacoApi from 'monaco-editor'
 import { ModalDialog } from '../components/ui'
 import { studioCodeFont } from '../theme'
-import { useStudio } from '../store'
+import { copyTextToClipboard } from '../conversation/clipboard'
+import { useStudio, useStudioStore } from '../store'
+import {
+  checkoutLabel,
+  hasUnsavedChanges,
+  rootKindLabel,
+  tabFromFile,
+  type DirState,
+  type EditorBuffer,
+  type OpenTab,
+} from './editorBuffers'
 import {
   NoConversation,
   Notice,
   ProjectSelect,
+  ProjectScopeMode,
   useConversationProjection,
   useProjectSelection,
   useToolProjects,
@@ -69,7 +81,6 @@ import {
   type WorkspaceEntry,
   type WorkspaceErrorInfo,
   type WorkspaceFile,
-  type WorkspaceInfo,
   type WorkspaceLspDiagnostic,
   type WorkspaceLspLanguage,
   type WorkspaceLspStatus,
@@ -445,21 +456,9 @@ function formatClock(iso: string): string {
   return date.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' })
 }
 
-function modelPathFor(projectId: string, filePath: string): string {
+function modelPathFor(buffer: EditorBuffer, filePath: string): string {
   const encodedPath = filePath.split('/').map(encodeURIComponent).join('/')
-  return `matrix://workspace/${encodeURIComponent(projectId)}/${encodedPath}`
-}
-
-interface OpenTab {
-  path: string
-  content: string
-  savedContent: string
-  sha256: string
-  size: number
-  loading: boolean
-  saving: boolean
-  savedAt: string | null
-  error: WorkspaceErrorInfo | null
+  return `matrix://workspace/${encodeURIComponent(buffer.conversationId)}/${buffer.workspace.locationId}/${encodedPath}`
 }
 
 interface FilePrompt {
@@ -468,22 +467,6 @@ interface FilePrompt {
   disk?: WorkspaceFile
   error?: string
   busy?: boolean
-}
-
-interface DirState {
-  entries: WorkspaceEntry[]
-  truncated: boolean
-  loaded: boolean
-  loading: boolean
-  error: string | null
-}
-
-interface ProjectWorkspaceState {
-  workspace: WorkspaceInfo | null
-  dirs: Record<string, DirState>
-  expanded: Record<string, boolean>
-  tabs: OpenTab[]
-  activePath: string | null
 }
 
 interface SearchState {
@@ -562,6 +545,7 @@ const BUILTIN_LANGUAGE_LABELS: Record<string, string> = {
 
 interface LspProviderContext {
   conversationId: string
+  locationId: string
   projectId: string | null
   activePath: string | null
   content: string
@@ -710,10 +694,6 @@ function isUnderPath(candidate: string, basePath: string): boolean {
 
 function sameMarkerSummary(left: MarkerSummary, right: MarkerSummary): boolean {
   return left.errors === right.errors && left.warnings === right.warnings && left.infos === right.infos
-}
-
-function emptyProjectState(): ProjectWorkspaceState {
-  return { workspace: null, dirs: {}, expanded: {}, tabs: [], activePath: null }
 }
 
 function emptyDirState(): DirState {
@@ -1345,16 +1325,20 @@ function DelimitedPreview({
   )
 }
 
-function EditorPanel({ conversationId }: { conversationId: string }) {
+function EditorPanel({ buffer, projectPicker, visible }: {
+  buffer: EditorBuffer
+  projectPicker: ReactNode
+  visible: boolean
+}) {
+  const { conversationId } = buffer
+  const { projectId, locationId } = buffer.workspace
   const projection = useConversationProjection(conversationId)
-  const projects = useToolProjects(projection)
-  const [projectId, selectProject] = useProjectSelection(projects)
   const toast = useToolToast()
   const theme = useStudio((state) => state.theme)
   const reducedMotion = useReducedMotion()
   const replayReadOnly = projection?.replay?.mode === 'replay'
-
-  const [projectStates, setProjectStates] = useState<Record<string, ProjectWorkspaceState>>({})
+  const projectState = useSyncExternalStore(buffer.subscribe, buffer.getState)
+  const updateProject = buffer.update
   const [fileError, setFileError] = useState<OpenFailure | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [search, setSearch] = useState<SearchState>({ loading: false, error: null, items: [], truncated: false })
@@ -1381,8 +1365,6 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
   const [lspRuntimeError, setLspRuntimeError] = useState<string | null>(null)
   const [lspDiagState, setLspDiagState] = useState<LspDiagState | null>(null)
 
-  const projectStatesRef = useRef(projectStates)
-  projectStatesRef.current = projectStates
   const loadedDirRef = useRef(new Set<string>())
   const inflightDirRef = useRef(new Set<string>())
   const openingRef = useRef(new Set<string>())
@@ -1391,7 +1373,6 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
   const searchSeqRef = useRef(0)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
-  const openModels = useRef(new Set<string>())
   const saveRef = useRef<() => void>(() => {})
   const saveAllRef = useRef<() => void>(() => {})
   const formatRef = useRef<() => void>(() => {})
@@ -1423,18 +1404,6 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
     setMarkers((previous) => (sameMarkerSummary(previous, next) ? previous : next))
   }, [])
 
-  const updateProject = useCallback(
-    (pid: string, updater: (state: ProjectWorkspaceState) => ProjectWorkspaceState) => {
-      setProjectStates((previous) => {
-        const current = previous[pid] ?? emptyProjectState()
-        const next = updater(current)
-        if (next === current && previous[pid]) return previous
-        return { ...previous, [pid]: next }
-      })
-    },
-    [],
-  )
-
   const patchTab = useCallback(
     (pid: string, filePath: string, update: Partial<OpenTab>) => {
       updateProject(pid, (state) => {
@@ -1464,7 +1433,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
         }
       })
       try {
-        const listing = await listWorkspaceTree(conversationId, pid, dirPath)
+        const listing = await listWorkspaceTree(conversationId, pid, dirPath, locationId)
         loadedDirRef.current.add(key)
         updateProject(pid, (state) => ({
           ...state,
@@ -1502,53 +1471,20 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
         inflightDirRef.current.delete(key)
       }
     },
-    [conversationId, updateProject],
+    [conversationId, locationId, updateProject],
   )
 
-  // Reset transient UI when switching the selected project workspace.
-  useEffect(() => {
-    setFileError(null)
-    setSearchQuery('')
-    setSearch({ loading: false, error: null, items: [], truncated: false })
-    setSelectedDirPrefix('')
-    setEntryForm(null)
-    setEntryFormError(null)
-    setDeleteTarget(null)
-    setDeleteError(null)
-    setFilePrompt(null)
-    setMarkers(EMPTY_MARKERS)
-    searchSeqRef.current += 1
-    if (!projectId) return
-    void loadDirectory(projectId, '')
-  }, [projectId, loadDirectory])
-
-  const activePathForMarkers = projectId ? projectStates[projectId]?.activePath ?? null : null
-
-  // Monaco keeps inactive models alive when switching files. Match their lifetime
-  // to the tabs, so a discarded buffer can never reuse a fresh disk version.
-  useEffect(() => {
-    if (!runtime) return
-    const { monaco } = runtime
-    const paths = new Set<string>()
-    for (const [pid, state] of Object.entries(projectStates)) {
-      for (const tab of state.tabs) {
-        if (!tab.loading) paths.add(modelPathFor(pid, tab.path))
-      }
-    }
-    for (const path of openModels.current) {
-      if (!paths.has(path)) monaco.editor.getModel(monaco.Uri.parse(path))?.dispose()
-    }
-    openModels.current = paths
-  }, [projectStates, runtime])
+  const activePathForMarkers = projectState.activePath
 
   useEffect(() => {
-    if (!runtime) return
-    const { monaco } = runtime
-    return () => {
-      for (const path of openModels.current) monaco.editor.getModel(monaco.Uri.parse(path))?.dispose()
-      openModels.current.clear()
-    }
-  }, [runtime])
+    const models = new Set(projectState.tabs.map((tab) => tab.path))
+    buffer.releaseModels(models)
+  }, [buffer, projectState.tabs])
+
+  useEffect(() => () => {
+    const dirty = buffer.getState().tabs.filter(hasUnsavedChanges)
+    buffer.releaseModels(new Set(dirty.map((tab) => tab.path)))
+  }, [buffer])
 
   // Recompute the active model's Monaco markers when the visible file changes.
   useEffect(() => {
@@ -1565,19 +1501,6 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
     return () => disposable.dispose()
   }, [runtime, refreshMarkers])
 
-  // Warn before leaving the page while any draft has unsaved changes.
-  useEffect(() => {
-    const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      const hasDirty = Object.values(projectStatesRef.current).some((state) =>
-        state.tabs.some((tab) => !tab.loading && tab.content !== tab.savedContent),
-      )
-      if (!hasDirty) return
-      event.preventDefault()
-      event.returnValue = ''
-    }
-    window.addEventListener('beforeunload', onBeforeUnload)
-    return () => window.removeEventListener('beforeunload', onBeforeUnload)
-  }, [])
 
   // Escape closes the top-most IDE dialog.
   useEffect(() => {
@@ -1605,7 +1528,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
     }
     setSearch((previous) => ({ ...previous, loading: true, error: null }))
     const timer = window.setTimeout(() => {
-      void searchWorkspaceFiles(conversationId, projectId, trimmed, 40)
+      void searchWorkspaceFiles(conversationId, projectId, trimmed, 40, locationId)
         .then((result) => {
           if (seq !== searchSeqRef.current) return
           setSearch({ loading: false, error: null, items: result.items, truncated: result.truncated })
@@ -1628,7 +1551,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
 
   const openFile = useCallback(
     async (pid: string, requestedPath: string) => {
-      const existing = projectStatesRef.current[pid]?.tabs.some((tab) => tab.path === requestedPath)
+      const existing = buffer.getState().tabs.some((tab) => tab.path === requestedPath)
       if (existing) {
         updateProject(pid, (state) =>
           state.activePath === requestedPath ? state : { ...state, activePath: requestedPath },
@@ -1659,26 +1582,11 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
         ],
       }))
       try {
-        const file = await readWorkspaceFile(conversationId, pid, requestedPath)
+        const file = await readWorkspaceFile(conversationId, pid, requestedPath, locationId)
         updateProject(pid, (state) => ({
           ...state,
           workspace: file.workspace,
-          tabs: state.tabs.map((tab) =>
-            tab.path === requestedPath
-              ? {
-                  ...tab,
-                  path: file.path,
-                  content: file.content,
-                  savedContent: file.content,
-                  sha256: file.sha256,
-                  size: file.size,
-                  loading: false,
-                  saving: false,
-                  savedAt: null,
-                  error: null,
-                }
-              : tab,
-          ),
+          tabs: state.tabs.map((tab) => tab.path === requestedPath ? tabFromFile(file) : tab),
         }))
       } catch (error) {
         setFileError({ path: requestedPath, info: workspaceErrorInfo(error) })
@@ -1714,7 +1622,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
   const toggleDirectory = useCallback(
     (pid: string, dirPath: string) => {
       setSelectedDirPrefix(dirPath ? `${dirPath}/` : '')
-      const currentlyOpen = projectStatesRef.current[pid]?.expanded[dirPath] === true
+      const currentlyOpen = buffer.getState().expanded[dirPath] === true
       updateProject(pid, (state) => ({
         ...state,
         expanded: { ...state.expanded, [dirPath]: !currentlyOpen },
@@ -1731,10 +1639,9 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
     [loadDirectory],
   )
 
-  const collectLoadedDirectories = useCallback((pid: string, includeExpanded = true): string[] => {
-    const state = projectStatesRef.current[pid]
+  const collectLoadedDirectories = useCallback((includeExpanded = true): string[] => {
+    const state = buffer.getState()
     const targets = new Set<string>([''])
-    if (!state) return Array.from(targets)
     for (const [dirPath, dirState] of Object.entries(state.dirs)) {
       if (dirState.loaded || dirPath === '') targets.add(dirPath)
     }
@@ -1744,14 +1651,14 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
       }
     }
     return Array.from(targets)
-  }, [])
+  }, [buffer])
 
   const refreshDirectories = useCallback(
     async (pid: string, paths?: string[]) => {
       const targets =
         paths && paths.length > 0
           ? Array.from(new Set<string>(['', ...paths]))
-          : collectLoadedDirectories(pid)
+          : collectLoadedDirectories()
       await Promise.all(targets.map((dirPath) => loadDirectory(pid, dirPath, true)))
     },
     [collectLoadedDirectories, loadDirectory],
@@ -1767,7 +1674,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
 
   const closeTab = useCallback(
     (pid: string, filePath: string, confirmed = false) => {
-      const tab = projectStatesRef.current[pid]?.tabs.find((entry) => entry.path === filePath)
+      const tab = buffer.getState().tabs.find((entry) => entry.path === filePath)
       if (!tab || tab.loading || (tab.saving && !confirmed)) return
       if (!confirmed && (tab.content !== tab.savedContent || tab.error?.conflict)) {
         setFilePrompt({ path: filePath, action: 'close' })
@@ -1806,7 +1713,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
 
   const reloadTab = useCallback(
     async (pid: string, filePath: string) => {
-      const tab = projectStatesRef.current[pid]?.tabs.find((entry) => entry.path === filePath)
+      const tab = buffer.getState().tabs.find((entry) => entry.path === filePath)
       if (!tab || tab.loading || tab.saving) return
       const reloadKey = `${pid}\u0000${filePath}`
       if (reloadingRef.current.has(reloadKey)) return
@@ -1817,26 +1724,11 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
       reloadingRef.current.add(reloadKey)
       patchTab(pid, filePath, { loading: true, error: null })
       try {
-        const file = await readWorkspaceFile(conversationId, pid, filePath)
+        const file = await readWorkspaceFile(conversationId, pid, filePath, locationId)
         updateProject(pid, (state) => ({
           ...state,
           workspace: file.workspace,
-          tabs: state.tabs.map((entry) =>
-            entry.path === filePath
-              ? {
-                  ...entry,
-                  path: file.path,
-                  content: file.content,
-                  savedContent: file.content,
-                  sha256: file.sha256,
-                  size: file.size,
-                  loading: false,
-                  saving: false,
-                  savedAt: null,
-                  error: null,
-                }
-              : entry,
-          ),
+          tabs: state.tabs.map((entry) => entry.path === filePath ? tabFromFile(file) : entry),
         }))
       } catch (error) {
         patchTab(pid, filePath, { loading: false, error: workspaceErrorInfo(error) })
@@ -1844,13 +1736,13 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
         reloadingRef.current.delete(reloadKey)
       }
     },
-    [conversationId, patchTab, updateProject],
+    [buffer, conversationId, locationId, patchTab, updateProject],
   )
 
   const saveTab = useCallback(
     async (pid: string, filePath: string) => {
       if (replayReadOnly) return false
-      const tab = projectStatesRef.current[pid]?.tabs.find((entry) => entry.path === filePath)
+      const tab = buffer.getState().tabs.find((entry) => entry.path === filePath)
       if (!tab || tab.loading || tab.saving || tab.error?.conflict) return false
       if (tab.content === tab.savedContent) return true
       const lockKey = `${pid}\u0000${filePath}`
@@ -1859,7 +1751,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
       const snapshot = tab.content
       patchTab(pid, filePath, { saving: true, error: null })
       try {
-        const result = await saveWorkspaceFile(conversationId, pid, filePath, snapshot, tab.sha256)
+        const result = await saveWorkspaceFile(conversationId, pid, filePath, snapshot, tab.sha256, locationId)
         updateProject(pid, (state) => ({
           ...state,
           workspace: result.workspace,
@@ -1877,12 +1769,12 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
               : entry,
           ),
         }))
-        const current = projectStatesRef.current[pid]?.tabs.find((entry) => entry.path === filePath)
+        const current = buffer.getState().tabs.find((entry) => entry.path === filePath)
         if (current?.content !== snapshot) {
           toast.info('已保存上一次修改', `${filePath} 仍有新的更改待保存。`)
           return false
         }
-        toast.success('文件已保存', `${filePath} · ${formatSize(result.bytes)}`)
+        toast.success('文件已保存', `${checkoutLabel(result.workspace)} · ${filePath} · ${formatSize(result.bytes)}`)
         return true
       } catch (error) {
         const info = workspaceErrorInfo(error)
@@ -1899,7 +1791,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
   const saveAllTabs = useCallback(
     async (pid: string) => {
       if (replayReadOnly) return
-      const state = projectStatesRef.current[pid]
+      const state = buffer.getState()
       const targets = (state?.tabs ?? []).filter(
         (tab) => !tab.loading && !tab.saving && tab.content !== tab.savedContent,
       )
@@ -1943,7 +1835,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
             ? `${newPath}${value.slice(oldPath.length)}`
             : value
       const ancestorDirs = directoryChainForEntry(newPath, kind === 'directory')
-      const targets = new Set<string>(collectLoadedDirectories(pid).map(mapPath))
+      const targets = new Set<string>(collectLoadedDirectories().map(mapPath))
       for (const dirPath of ancestorDirs) targets.add(dirPath)
       targets.add('')
       updateProject(pid, (state) => {
@@ -1982,7 +1874,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
       const matchesDeleted = (candidate: string) =>
         kind === 'directory' ? isUnderPath(candidate, deletedPath) : candidate === deletedPath
       const targets = new Set<string>(
-        collectLoadedDirectories(pid).filter((dirPath) => !inDeletedSubtree(dirPath)),
+        collectLoadedDirectories().filter((dirPath) => !inDeletedSubtree(dirPath)),
       )
       targets.add('')
       targets.add(parentDirectoryOf(deletedPath))
@@ -2024,7 +1916,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
       if (!projectId || replayReadOnly) return
       let prefix = selectedDirPrefix
       if (!prefix) {
-        const current = projectStatesRef.current[projectId]
+        const current = buffer.getState()
         const activePath = current?.activePath
         if (activePath) {
           const parent = parentDirectoryOf(activePath)
@@ -2076,7 +1968,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
           setEntryFormError('缺少要重命名的目标路径。')
           return
         }
-        const tab = projectStatesRef.current[projectId]?.tabs.find((entry) => entry.path === targetPath)
+        const tab = buffer.getState().tabs.find((entry) => entry.path === targetPath)
         const expectedSha =
           entryForm.targetKind === 'file' && tab?.sha256 ? tab.sha256 : undefined
         const result = await renameWorkspaceEntry(
@@ -2085,13 +1977,14 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
           targetPath,
           value,
           expectedSha,
+          locationId,
         )
         await applyRenamedEntry(projectId, result.previousPath, result.path, result.kind)
         toast.success('已重命名', `${result.previousPath} → ${result.path}`)
         setEntryForm(null)
       } else {
         const kind: 'file' | 'directory' = entryForm.mode === 'create-file' ? 'file' : 'directory'
-        const result = await createWorkspaceEntry(conversationId, projectId, value, kind, '')
+        const result = await createWorkspaceEntry(conversationId, projectId, value, kind, '', locationId)
         await refreshAfterCreate(projectId, result.path, result.kind)
         toast.success(kind === 'file' ? '文件已创建' : '文件夹已创建', result.path)
         setEntryForm(null)
@@ -2124,9 +2017,10 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
     try {
       const tab =
         deleteTarget.kind === 'file'
-          ? projectStatesRef.current[projectId]?.tabs.find((entry) => entry.path === deleteTarget.path)
+          ? buffer.getState().tabs.find((entry) => entry.path === deleteTarget.path)
           : undefined
       const result = await deleteWorkspaceEntry(conversationId, projectId, deleteTarget.path, {
+        expectedLocationId: locationId,
         expectedSha256: deleteTarget.kind === 'file' && tab?.sha256 ? tab.sha256 : undefined,
         recursive: deleteTarget.kind === 'directory' ? deleteTarget.recursive : undefined,
       })
@@ -2161,7 +2055,6 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
     refreshTree(projectId)
   }, [projectId, refreshTree])
 
-  const projectState = projectId ? projectStates[projectId] : undefined
   const promptTab = projectState?.tabs.find((tab) => tab.path === filePrompt?.path)
   const comparePath = filePrompt?.action === 'reload' || promptTab?.error?.conflict
     ? promptTab?.path
@@ -2169,7 +2062,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
   useEffect(() => {
     if (!projectId || !comparePath) return
     let cancelled = false
-    void readWorkspaceFile(conversationId, projectId, comparePath)
+    void readWorkspaceFile(conversationId, projectId, comparePath, locationId)
       .then((disk) => {
         if (!cancelled) setFilePrompt((prompt) => prompt && { ...prompt, disk })
       })
@@ -2190,16 +2083,9 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
       const disk = filePrompt.disk
       if (!disk) return
       // setValue also clears this model's undo history, including discarded edits.
-      const uri = runtime?.monaco.Uri.parse(modelPathFor(projectId, promptTab.path))
+      const uri = runtime?.monaco.Uri.parse(modelPathFor(buffer, promptTab.path))
       if (uri) runtime?.monaco.editor.getModel(uri)?.setValue(disk.content)
-      patchTab(projectId, promptTab.path, {
-        content: disk.content,
-        savedContent: disk.content,
-        sha256: disk.sha256,
-        size: disk.size,
-        savedAt: null,
-        error: null,
-      })
+      patchTab(projectId, promptTab.path, tabFromFile(disk))
     }
     setFilePrompt(null)
   }
@@ -2255,13 +2141,33 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
   )
 
   const activeTabPath = activeTab?.path ?? null
+
+  // On return, external tools may have changed a clean file. Keep the old text
+  // visible while reading, and never replace a tab that was edited in flight.
+  useEffect(() => {
+    if (!visible || !activeTabPath) return
+    const original = buffer.getState().tabs.find((tab) => tab.path === activeTabPath)
+    if (!original || original.loading || original.saving || hasUnsavedChanges(original)) return
+    let current = true
+    const stillUnchanged = () => current && buffer.getState().tabs.includes(original)
+    void readWorkspaceFile(conversationId, projectId, activeTabPath, locationId)
+      .then((file) => {
+        if (!stillUnchanged() || (file.sha256 === original.sha256 && !original.error)) return
+        patchTab(projectId, activeTabPath, tabFromFile(file))
+      })
+      .catch((error) => {
+        if (stillUnchanged()) patchTab(projectId, activeTabPath, { error: workspaceErrorInfo(error) })
+      })
+    return () => { current = false }
+  }, [visible, activeTabPath, buffer, conversationId, projectId, locationId, patchTab])
+
   const activeTabContent = activeTab?.content ?? ''
   const activeTabLoading = activeTab?.loading ?? false
   const activeLspLanguage = activeTab ? lspLanguageForIdePath(activeTab.path) : null
   const activeLspInfo = activeLspLanguage ? lspStatus?.languages[activeLspLanguage] ?? null : null
   const activeLspAvailable = activeLspInfo?.available === true
   const activeTabModelPath =
-    projectId && activeTabPath ? modelPathFor(projectId, activeTabPath) : null
+    projectId && activeTabPath ? modelPathFor(buffer, activeTabPath) : null
   const lspDiagKey = projectId && activeTabPath ? `${projectId}\u0000${activeTabPath}` : ''
   const refreshLsp = useCallback(() => setLspRefreshNonce((n) => n + 1), [])
 
@@ -2271,6 +2177,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
 
   lspContextRef.current = {
     conversationId,
+    locationId,
     projectId: projectId ?? null,
     activePath: activeTabPath,
     content: activeTabContent,
@@ -2350,6 +2257,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
                 projectId: pid,
                 path: filePath,
                 content: ctx.content,
+                expectedLocationId: ctx.locationId,
                 language: docLanguage,
                 method: 'completion',
                 position: { line: position.lineNumber - 1, character: position.column - 1 },
@@ -2397,6 +2305,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
                 projectId: pid,
                 path: filePath,
                 content: ctx.content,
+                expectedLocationId: ctx.locationId,
                 language: docLanguage,
                 method: 'hover',
                 position: { line: position.lineNumber - 1, character: position.column - 1 },
@@ -2435,6 +2344,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
                 projectId: pid,
                 path: filePath,
                 content: ctx.content,
+                expectedLocationId: ctx.locationId,
                 language: docLanguage,
                 method: 'definition',
                 position: { line: position.lineNumber - 1, character: position.column - 1 },
@@ -2444,7 +2354,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
               const locations: MonacoApi.languages.Location[] = []
               for (const location of result.locations) {
                 if (!location.path) continue
-                const targetUri = monaco.Uri.parse(modelPathFor(pid, location.path))
+                const targetUri = monaco.Uri.parse(modelPathFor(buffer, location.path))
                 if (location.path !== filePath && !opened.has(location.path)) {
                   opened.add(location.path)
                   openLspTargetRef.current(pid, location.path)
@@ -2478,7 +2388,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
   useEffect(() => {
     if (!runtime || !projectId || !activeTabPath || activeTabLoading || !activeLspLanguage) return
     const monaco = runtime.monaco
-    const modelUri = monaco.Uri.parse(activeTabModelPath ?? modelPathFor(projectId, activeTabPath))
+    const modelUri = monaco.Uri.parse(activeTabModelPath ?? modelPathFor(buffer, activeTabPath))
     const seq = ++lspDiagSeqRef.current
     if (!activeLspAvailable) {
       const existing = monaco.editor.getModel(modelUri)
@@ -2505,6 +2415,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
       setLspDiagState({ key: lspDiagKey, phase: 'syncing', detail: null })
       void syncWorkspaceLspDiagnostics(conversationId, {
         projectId,
+        expectedLocationId: locationId,
         path: activeTabPath,
         content: activeTabContent,
         language: activeLspLanguage,
@@ -2629,6 +2540,23 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [activeTab, filePrompt, deleteTarget, helpOpen])
 
+  const store = useStudioStore()
+  const requestedFile = useStudio((state) => state.benchSection)
+  const focusRequestedFile = useCallback(() => {
+    const { benchSection, activeTab: current, benchTab, benchOpen } = store.getState()
+    if (!editorRef.current || !benchOpen || benchTab !== 'editor' || current !== conversationId) return
+    if (typeof benchSection !== 'object' || benchSection.locationId !== locationId) return
+    if (benchSection.path !== buffer.getState().activePath) return
+    editorRef.current.focus()
+    store.setBenchTab('editor')
+  }, [buffer, conversationId, locationId, store])
+
+  useEffect(() => {
+    if (!visible || typeof requestedFile !== 'object' || requestedFile.locationId !== locationId) return
+    if (!needsMonaco) setActiveViewMode('edit')
+    else focusRequestedFile()
+  }, [visible, requestedFile, locationId, needsMonaco, setActiveViewMode, focusRequestedFile])
+
   const onEditorMount = useCallback(
     (editor: Parameters<NonNullable<EditorProps['onMount']>>[0], monaco: Monaco) => {
       editorRef.current = editor
@@ -2642,7 +2570,13 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
       editor.addCommand(monaco.KeyMod.Shift | monaco.KeyMod.Alt | monaco.KeyCode.KeyF, () => {
         formatRef.current()
       })
-      const modelListener = editor.onDidChangeModel(() => refreshMarkers())
+      const rememberModel = () => {
+        const model = editor.getModel()
+        const filePath = buffer.getState().activePath
+        if (filePath && model) buffer.models.set(filePath, model)
+        refreshMarkers()
+      }
+      const modelListener = editor.onDidChangeModel(rememberModel)
       editor.onDidDispose(() => {
         modelListener.dispose()
         if (editorRef.current === editor) {
@@ -2650,9 +2584,10 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
           monacoRef.current = null
         }
       })
-      refreshMarkers()
+      rememberModel()
+      focusRequestedFile()
     },
-    [refreshMarkers],
+    [buffer, refreshMarkers, focusRequestedFile],
   )
 
   const formatActiveDocument = useCallback(() => {
@@ -2726,9 +2661,8 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
     [reducedMotion, replayReadOnly],
   )
 
-  const workspace = projectState?.workspace ?? null
-  const rootDir = projectState?.dirs['']
-  const workspaceBranch = workspace?.branch || ''
+  const workspace = projectState.workspace
+  const rootDir = projectState.dirs['']
   const fileLanguage = activeTab ? languageForPath(activeTab.path) : ''
   const dirty = Boolean(activeTab && !activeTab.loading && activeTab.content !== activeTab.savedContent)
   const saving = Boolean(activeTab?.saving)
@@ -2823,20 +2757,6 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
       title: '当前文件类型没有可用的语言服务；编辑与保存不受影响。',
     }
   })()
-
-  if (projects.length === 0) {
-    return (
-      <div className="mt ide" aria-label="代码编辑器">
-        <div className="mt-empty" role="status">
-          <span className="mt-empty__icon">
-            <FileCode size={22} aria-hidden="true" />
-          </span>
-          <strong>当前会话没有可编辑的项目</strong>
-          <span>先在会话中关联项目工作树，然后即可在这里浏览、搜索、编辑并显式保存文件。</span>
-        </div>
-      </div>
-    )
-  }
 
   const trimmedQuery = searchQuery.trim()
   const searchActive = trimmedQuery.length > 0
@@ -2968,7 +2888,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
         <runtime.Editor
           height="100%"
           width="100%"
-          path={projectId ? modelPathFor(projectId, activeTab.path) : activeTab.path}
+          path={modelPathFor(buffer, activeTab.path)}
           language={fileLanguage}
           theme={monacoTheme}
           value={activeTab.content}
@@ -3083,6 +3003,14 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
   return (
     <div className="mt ide" aria-label="代码编辑器" ref={panelRef}>
       <div className="ide-bar">
+        <div className="ide-bar__main ide-scope">
+          {projectPicker}
+          <span className="ide-workspace-chip" title={checkoutLabel(workspace) + ' · ' + workspace.rootLabel}>
+            <GitBranch size={13} aria-hidden="true" />
+            <span className="ide-chip-kind">{rootKindLabel(workspace.rootKind)}</span>
+            <span className="ellipsis">{workspace.branch || workspace.rootLabel}</span>
+          </span>
+        </div>
         <div className="ide-bar__main">
           <button
             type="button"
@@ -3091,29 +3019,11 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
             aria-controls="ide-files"
             aria-label={treeVisible ? '收起文件树' : '展开文件树'}
             title={treeVisible ? '收起文件树' : '展开文件树'}
-            onClick={() => setTreeVisible((visible) => !visible)}
+            onClick={() => setTreeVisible((shown) => !shown)}
           >
             {treeVisible ? <PanelLeftClose size={15} aria-hidden="true" /> : <PanelLeftOpen size={15} aria-hidden="true" />}
           </button>
-          <ProjectSelect
-            projects={projects}
-            value={projectId}
-            onChange={selectProject}
-            label="项目工作树"
-          />
-          {workspace ? (
-            <span className="ide-workspace-chip" title={`当前工作树：项目根目录 ${workspace.rootLabel}`}>
-              <GitBranch size={13} aria-hidden="true" />
-              <span className="ellipsis">{workspaceBranch || '工作树'}</span>
-              <span className="ide-chip-sep" aria-hidden="true">/</span>
-              <span className="ellipsis">{workspace.rootLabel}</span>
-            </span>
-          ) : projectId ? (
-            <span className="ide-workspace-chip is-loading">
-              <LoaderCircle size={13} className="mt-spin" aria-hidden="true" />
-              <span>读取工作树…</span>
-            </span>
-          ) : null}
+          {viewSwitch}
           <span className="ide-bar__spacer" />
           <div className="ide-bar__tools" role="group" aria-label="编辑器工具">
             <button
@@ -3195,7 +3105,6 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
             <kbd>Ctrl+S</kbd>
           </button>
         </div>
-        {viewSwitch}
       </div>
 
       <div className="ide-body">
@@ -3441,11 +3350,9 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
 
           {activeTab ? (
             <nav className="ide-crumbs" aria-label="当前文件路径">
-              {workspace?.rootLabel ? (
-                <span className="ide-crumb ide-crumb--root" title={workspace.projectName}>
-                  {workspace.rootLabel}
-                </span>
-              ) : null}
+              <span className="ide-crumb ide-crumb--root" title={checkoutLabel(workspace)}>
+                {workspace.projectCode}
+              </span>
               {pathSegments.map((segment, index) => (
                 <span className="ide-crumb" key={`${index}-${segment}`}>
                   {workspace?.rootLabel || index > 0 ? (
@@ -3528,8 +3435,8 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
           </div>
 
           <div className="ide-status" aria-live="polite">
-            <span className="ide-status__path ellipsis" title={activeTab?.path}>
-              {activeTab ? activeTab.path : workspace ? `${workspace.projectCode} · ${workspace.rootLabel}` : '工作树'}
+            <span className="ide-status__path ellipsis" title={checkoutLabel(workspace)}>
+              {workspace.projectCode} · {workspace.branch || rootKindLabel(workspace.rootKind)}
             </span>
             <span className="ide-status__fill" />
             {activeTab && !activeTab.loading ? (
@@ -3821,9 +3728,135 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
   )
 }
 
+function OtherEdits({ conversationId, current }: { conversationId: string; current: EditorBuffer | null }) {
+  const store = useStudioStore()
+  const { editorBuffers } = store
+  const section = useStudio((state) => state.benchSection)
+  const requested = typeof section === 'object' && section.locationId !== current?.workspace.locationId ? section : null
+  const toast = useToolToast()
+  const [open, setOpen] = useState(false)
+  const [confirm, setConfirm] = useState<string | null>(null)
+  useSyncExternalStore(editorBuffers.subscribe, () => editorBuffers.getDirtyCount(conversationId))
+  const others = editorBuffers.unsaved(conversationId).filter((buffer) =>
+    current !== buffer && (!requested || requested.locationId === buffer.workspace.locationId),
+  )
+  if (!others.length) return null
+  const count = others.reduce((total, buffer) => total + buffer.dirtyCount, 0)
+  const close = () => {
+    if (requested) store.setBenchTab('editor')
+    setOpen(false)
+    setConfirm(null)
+  }
+  const copy = async (tab: OpenTab) => {
+    if (await copyTextToClipboard(tab.content)) toast.success('已复制文件内容', tab.path)
+    else toast.warn('复制失败', '请选中内容后手动复制。')
+  }
+  return (
+    <>
+      <button type="button" className="mt-scope-mode is-dirty" onClick={() => setOpen(true)}>
+        另有 {count} 个未保存
+      </button>
+      {open || requested ? (
+        <ModalDialog title="其他工作树中的未保存文件" onClose={close}
+          subtitle="切回原项目和工作树可以继续编辑，也可以复制内容。">
+          {others.map((buffer) => {
+            const { workspace } = buffer
+            return buffer.getState().tabs.filter(hasUnsavedChanges).map((tab) => {
+              if (requested && tab.path !== requested.path) return null
+              const key = workspace.locationId + ':' + tab.path
+              const discard = () => {
+                if (confirm !== key) {
+                  setConfirm(key)
+                  return
+                }
+                buffer.update(workspace.projectId, (state) => {
+                  const tabs = state.tabs.filter((file) => file.path !== tab.path)
+                  return { ...state, tabs, activePath: state.activePath === tab.path ? tabs[0]?.path ?? null : state.activePath }
+                })
+                buffer.releaseModels(new Set(buffer.getState().tabs.map((file) => file.path)))
+                if (requested || count === 1) close()
+                else setConfirm(null)
+              }
+              return (
+                <section className="ide-recover" key={key}>
+                  <strong>{checkoutLabel(workspace)}</strong>
+                  <code>{tab.path}</code>
+                  <textarea readOnly value={tab.content} aria-label={tab.path} rows={6} />
+                  <div>
+                    <button type="button" className="btn" onClick={() => void copy(tab)}>复制内容</button>
+                    <button type="button" className="btn" disabled={tab.saving} onClick={discard}>
+                      {confirm === key ? '确认丢弃这份修改' : '丢弃修改'}
+                    </button>
+                  </div>
+                </section>
+              )
+            })
+          })}
+        </ModalDialog>
+      ) : null}
+    </>
+  )
+}
+
+function ConversationEditor({ conversationId }: { conversationId: string }) {
+  const { editorBuffers } = useStudioStore()
+  const projection = useConversationProjection(conversationId)
+  const projects = useToolProjects(projection)
+  const [projectId, selectProject, mode] = useProjectSelection(projects, conversationId, 'editor')
+  const visible = useStudio((state) => state.benchOpen && state.benchTab === 'editor' && state.page === 'conversation')
+  const location = projection?.studio?.checkouts?.find((checkout) => checkout.projectId === projectId)
+  const binding = projectId + ':' + (location?.locationId ?? projection?.conversation.spaceId ?? '')
+  const [loaded, setLoaded] = useState<{ binding: string; buffer?: EditorBuffer; error?: string } | null>(null)
+  const [retry, setRetry] = useState(0)
+  const current = loaded?.binding === binding ? loaded : null
+  const buffer = current?.buffer ?? null
+
+  useEffect(() => {
+    if (!projectId || !visible) return
+    let cancelled = false
+    void listWorkspaceTree(conversationId, projectId).then((tree) => {
+      if (!cancelled) setLoaded({ binding, buffer: editorBuffers.open(conversationId, tree) })
+    }).catch((error) => {
+      if (!cancelled) setLoaded({ binding, error: workspaceErrorInfo(error).message })
+    })
+    return () => { cancelled = true }
+  }, [binding, conversationId, editorBuffers, projectId, retry, visible])
+
+  const picker = (
+    <>
+      {projects.length ? (
+        <ProjectSelect projects={projects} value={projectId} onChange={selectProject} label="项目工作树" />
+      ) : null}
+      {projects.length > 1 ? <ProjectScopeMode {...mode} onFollow={() => selectProject('')} /> : null}
+      {current || !projectId ? <OtherEdits conversationId={conversationId} current={buffer} /> : null}
+    </>
+  )
+  if (buffer) {
+    return <EditorPanel key={buffer.workspace.locationId} buffer={buffer} projectPicker={picker} visible={visible} />
+  }
+  return (
+    <div className="mt ide" aria-label="代码编辑器">
+      <div className="ide-bar"><div className="ide-bar__main ide-scope">{picker}</div></div>
+      {!projectId ? (
+        <div className="mt-empty" role="status">
+          <span className="mt-empty__icon"><FileCode size={22} aria-hidden="true" /></span>
+          <strong>当前会话没有可编辑的项目</strong>
+          <span>先在会话中关联项目，再浏览和编辑文件。</span>
+        </div>
+      ) : current?.error ? (
+        <Notice tone="error" action={<button className="mt-btn" type="button" onClick={() => setRetry((n) => n + 1)}>重试</button>}>
+          {current.error}
+        </Notice>
+      ) : (
+        <div className="mt-loading" role="status"><LoaderCircle size={14} className="mt-spin" />读取工作树…</div>
+      )}
+    </div>
+  )
+}
+
 export default function EditorWorkbench({ conversationId }: { conversationId: string | null }) {
   if (!conversationId) {
     return <NoConversation detail="打开一个会话后即可在代码编辑器中浏览并保存项目工作树的文件。" />
   }
-  return <EditorPanel key={conversationId} conversationId={conversationId} />
+  return <ConversationEditor key={conversationId} conversationId={conversationId} />
 }

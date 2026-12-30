@@ -32,15 +32,6 @@ let browser = null
 let context = null
 const errors = []
 
-async function skipBoot(page) {
-  const boot = page.locator('.studio-boot')
-  if (await boot.isVisible().catch(() => false)) {
-    await boot.getByRole('button', { name: /跳过启动序列/ }).click()
-  }
-  await page.locator('#bar').waitFor({ state: 'visible' })
-  await boot.waitFor({ state: 'detached' }).catch(() => undefined)
-}
-
 async function layoutSnapshot(page) {
   return page.evaluate(() => {
     const rect = (element) => {
@@ -283,7 +274,8 @@ async function main() {
   })
 
   await page.goto(`${server.baseUrl}/#/`, { waitUntil: 'domcontentloaded' })
-  await skipBoot(page)
+  await page.locator('#bar').waitFor({ state: 'visible' })
+  await page.locator('.studio-boot').waitFor({ state: 'detached' })
   await page.locator('.conv-project-bar').waitFor({ state: 'visible' })
 
   // 1. New session: source lives only in the selector, and the project dock is

@@ -236,31 +236,89 @@ test('resolveSelectedProjects keeps draft order, dedupes ids and skips unknown p
 })
 
 test('buildStarterPrompts tailors prompts with primary project code or name', () => {
-  const tailored = buildStarterPrompts(resolveSelectedProjects(['p-orders', 'p-pay'], projects))
+  const single = buildStarterPrompts(resolveSelectedProjects(['p-orders'], projects))
   assert.deepEqual(
-    tailored.map((prompt) => prompt.text),
+    single.map((prompt) => prompt.text),
     [
       '检查 ORDERS 当前改动和风险',
       '梳理 ORDERS 的结构与关键入口',
       '为 ORDERS 制定实施与测试计划',
     ],
   )
-  assert.equal(new Set(tailored.map((prompt) => prompt.id)).size, 3)
+  assert.deepEqual(
+    single.map((prompt) => prompt.id),
+    ['inspect-changes', 'map-entry-points', 'plan-tests'],
+  )
+
+  const multi = buildStarterPrompts(resolveSelectedProjects(['p-orders', 'p-pay'], projects))
+  assert.deepEqual(
+    multi.map((prompt) => prompt.text),
+    [
+      '检查 2 个项目的当前改动和风险',
+      '梳理 2 个项目的调用关系与入口',
+      '为 2 个项目制定联调与测试计划',
+    ],
+  )
+  assert.deepEqual(
+    multi.map((prompt) => prompt.id),
+    ['inspect-changes', 'map-entry-points', 'plan-tests'],
+  )
+
+  const multiCount = buildStarterPrompts(resolveSelectedProjects(['p-orders', 'p-pay', 'p-empty'], projects))
+  assert.deepEqual(
+    multiCount.map((prompt) => prompt.text),
+    [
+      '检查 3 个项目的当前改动和风险',
+      '梳理 3 个项目的调用关系与入口',
+      '为 3 个项目制定联调与测试计划',
+    ],
+  )
+  assert.deepEqual(
+    multiCount.map((prompt) => prompt.id),
+    ['inspect-changes', 'map-entry-points', 'plan-tests'],
+  )
 
   const named = buildStarterPrompts([{ id: 'p-empty', code: '', name: '无代码项目', branch: '' }])
   assert.equal(named[0].text, '检查 无代码项目 当前改动和风险')
 
   const skipsBlank = buildStarterPrompts([
     { id: 'blank', code: ' ', name: '' },
+    null,
+    { id: 'p-pay', code: 'PAY', name: '支付' },
+    { id: 'p-orders', code: 'ORDERS', name: '订单服务' },
+  ])
+  assert.deepEqual(
+    skipsBlank.map((prompt) => prompt.text),
+    [
+      '检查 2 个项目的当前改动和风险',
+      '梳理 2 个项目的调用关系与入口',
+      '为 2 个项目制定联调与测试计划',
+    ],
+  )
+  assert.deepEqual(
+    skipsBlank.map((prompt) => prompt.id),
+    ['inspect-changes', 'map-entry-points', 'plan-tests'],
+  )
+
+  const oneValidAmongInvalid = buildStarterPrompts([
+    { id: 'blank', code: ' ', name: '' },
+    null,
     { id: 'p-pay', code: 'PAY', name: '支付' },
   ])
-  assert.ok(skipsBlank.every((prompt) => prompt.text.includes('PAY')))
+  assert.deepEqual(
+    oneValidAmongInvalid.map((prompt) => prompt.text),
+    [
+      '检查 PAY 当前改动和风险',
+      '梳理 PAY 的结构与关键入口',
+      '为 PAY 制定实施与测试计划',
+    ],
+  )
 
   for (const input of [undefined, null, [], 'bad', [{ code: '', name: '' }]]) {
     const generic = buildStarterPrompts(input)
     assert.deepEqual(
       generic.map((prompt) => prompt.text),
-      ['检查当前改动和风险', '梳理相关代码的结构与关键入口', '制定实施与测试计划'],
+      ['分析报错和排查步骤', '解释一段代码', '拆解需求和测试计划'],
     )
     assert.equal(new Set(generic.map((prompt) => prompt.id)).size, 3)
     assert.ok(generic.every((prompt) => prompt.text.trim().length > 0))

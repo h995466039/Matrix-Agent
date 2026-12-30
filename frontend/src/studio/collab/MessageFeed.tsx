@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -110,6 +111,7 @@ export default function MessageFeed({ run, participants, messages, tasks }: Prop
   const [errorDetail, setErrorDetail] = useState<string | null>(null)
   const logRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
+  const pendingFocus = useRef<HTMLElement | null>(null)
   const stickRef = useRef(true)
   const replySnapshotRef = useRef<ReplySnapshot | null>(null)
 
@@ -141,10 +143,16 @@ export default function MessageFeed({ run, participants, messages, tasks }: Prop
     if (stickRef.current) el.scrollTop = el.scrollHeight
   }, [lastKey, filtered.length, unreadOnly])
 
-  useEffect(() => {
-    if (!replyTarget) return
-    window.setTimeout(() => inputRef.current?.focus(), 20)
-  }, [replyTarget])
+  // The composer is disabled during a send. A frame callback can run before
+  // React commits the enabled input and silently lose the next keystroke.
+  useLayoutEffect(() => {
+    const target = pendingFocus.current
+    if (!target || busy) return
+    pendingFocus.current = null
+    if (target.isConnected && !target.matches(':disabled')) {
+      target.focus({ preventScroll: !replyTarget })
+    }
+  })
 
   const target = parseTargetKey(targetKey)
 
@@ -191,6 +199,7 @@ export default function MessageFeed({ run, participants, messages, tasks }: Prop
           message.toSessionId
         ? `session:${message.toSessionId}`
         : 'coordinator'
+    pendingFocus.current = inputRef.current
     setReplyTarget(message)
     setKind('reply')
     setTargetKey(nextTargetKey)
@@ -212,17 +221,12 @@ export default function MessageFeed({ run, participants, messages, tasks }: Prop
     } else if (kind === 'reply') {
       setKind('info')
     }
-    window.requestAnimationFrame(() => {
-      const focusTarget = focusMode === 'opener' ? snapshot?.focus : inputRef.current
-      if (
-        focusTarget?.isConnected &&
-        !(focusTarget instanceof HTMLButtonElement && focusTarget.disabled)
-      ) {
-        focusTarget.focus({ preventScroll: true })
-      } else if (focusMode === 'composer') {
-        inputRef.current?.focus({ preventScroll: true })
-      }
-    })
+    const active = document.activeElement
+    if (focusMode === 'opener') {
+      pendingFocus.current = snapshot?.focus ?? null
+    } else if (active === document.body || active?.closest('.cf-message-composer-inputrow')) {
+      pendingFocus.current = inputRef.current
+    }
   }
 
   const submit = async () => {
@@ -398,7 +402,7 @@ export default function MessageFeed({ run, participants, messages, tasks }: Prop
                       type="button"
                       className="cf-link-btn cf-message-reply"
                       onClick={() => startReply(message)}
-                      disabled={closed}
+                      disabled={busy || closed}
                       title="回复这条消息"
                     >
                       <Reply size={12} aria-hidden="true" />
@@ -456,6 +460,7 @@ export default function MessageFeed({ run, participants, messages, tasks }: Prop
               className="icon"
               aria-label="取消回复并恢复原发送设置"
               title="取消回复并恢复原发送设置"
+              disabled={busy}
               onClick={() => restoreReplySnapshot('opener')}
             >
               <X size={14} aria-hidden="true" />

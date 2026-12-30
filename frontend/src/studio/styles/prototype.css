@@ -40,8 +40,8 @@
   --action-fg:#fafafa;
   --blue:#2563eb;
   --lilac:#7c3aed;
-  --ok:#16a34a;
-  --warn:#d97706;
+  --ok:#157344;
+  --warn:#955006;
   --danger:#dc2626;
   --selected:#f5f5f5;
   --hairline:#d4d4d4;
@@ -924,6 +924,8 @@ details[open]>summary>svg:last-child {transform:rotate(90deg)}
 .studio-spaces select {max-width:100%}
 .studio-spaces .studio-space-head select {width:min(360px,66%);font-size:16px;font-weight:600;line-height:1.4;color:var(--fg)}
 .studio-space-head,.studio-space-toolbar,.studio-space-toolbar>.row {flex-wrap:wrap;gap:10px}
+.studio-plan-return {gap:12px;margin-bottom:18px;padding-bottom:12px;border-bottom:1px solid var(--hairline)}
+.studio-plan-return span {min-width:0;color:var(--muted)}
 .studio-space-toolbar {margin-block:22px}
 .studio-dir {min-width:min(270px,100%);overflow-wrap:anywhere}
 .studio-dir small {display:block;margin-top:3px;padding-left:24px}
@@ -1288,7 +1290,8 @@ details[open]>summary>svg:last-child {transform:rotate(90deg)}
 .af-tools label>svg {color:var(--muted);flex:none}
 .dt-pref .af-tools select {background:transparent;border-color:transparent;min-height:30px;padding:4px 2px;max-width:100%;font-size:12.5px}
 .dt-pref .af-tools select:hover {background:var(--hover)}
-.af-tools .af-space {max-width:155px}
+.af-tools .af-space {max-width:min(305px,100%)}
+.af-tools .af-space select {min-width:0;text-overflow:ellipsis}
 .af-tools .af-repo {max-width:155px}
 .af-tools .af-team {max-width:148px}
 .af-tools .af-gate {max-width:131px}

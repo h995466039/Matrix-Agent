@@ -3,19 +3,21 @@ import './styles/studio-boot.css'
 
 interface BootScreenProps {
   error?: string | null
+  phase?: 'loading' | 'connecting' | 'restoring'
   leaving?: boolean
   onRetry?: () => void
   onSkip?: () => void
 }
 
 const BOOT_PHASES = [
-  { index: '01', label: '唤醒本地核心', detail: 'CORE' },
-  { index: '02', label: '建立安全通道', detail: 'LINK' },
-  { index: '03', label: '装载工作区', detail: 'READY' },
+  { id: 'loading', index: '01', label: '加载界面', detail: 'STUDIO' },
+  { id: 'connecting', index: '02', label: '连接本地服务', detail: 'SERVICE' },
+  { id: 'restoring', index: '03', label: '恢复工作区', detail: 'WORKSPACE' },
 ] as const
 
 export default function StudioBootScreen({
   error,
+  phase = 'loading',
   leaving = false,
   onRetry,
   onSkip,
@@ -111,12 +113,12 @@ export default function StudioBootScreen({
         ) : (
           <>
             <ol className="studio-boot__phases" aria-label="启动阶段">
-              {BOOT_PHASES.map((phase) => (
-                <li key={phase.index}>
-                  <span className="studio-boot__phase-index">{phase.index}</span>
+              {BOOT_PHASES.map((step) => (
+                <li key={step.id} aria-current={step.id === phase ? 'step' : undefined}>
+                  <span className="studio-boot__phase-index">{step.index}</span>
                   <span className="studio-boot__phase-copy">
-                    <b>{phase.label}</b>
-                    <small>{phase.detail}</small>
+                    <b>{step.label}</b>
+                    <small>{step.detail}</small>
                   </span>
                   <i aria-hidden="true" />
                 </li>
@@ -127,7 +129,7 @@ export default function StudioBootScreen({
             </div>
             <div className="studio-boot__status" role="status">
               <span>BOOT SEQUENCE</span>
-              <span>{onRetry ? 'LINKING LOCAL SERVICE' : 'INITIALIZING WORKSPACE'}</span>
+              <span>{leaving ? '工作区已就绪' : '正在' + BOOT_PHASES.find((step) => step.id === phase)?.label}</span>
             </div>
           </>
         )}

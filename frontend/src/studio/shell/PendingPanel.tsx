@@ -142,6 +142,7 @@ function ToolApprovalCard({
       <ApprovalPreview
         name={item.name}
         preview={argsPreview}
+        checkoutLabel={item.checkoutLabel}
         conversationId={item.conversationId}
         summary={summary && summary !== title ? <p className="studio-approval-summary">{summary}</p> : null}
       />
@@ -241,7 +242,9 @@ function ToolApprovalCard({
   )
 }
 
-export default function PendingPanel() {
+export default function PendingPanel({ onRevealApproval }: {
+  onRevealApproval: (item: StudioToolApprovalItem) => void
+}) {
   const projections = useStudio((state) => state.projections)
   const conversations = useStudio((state) => state.conversations)
   const pendingToolCalls = useStudio((state) => state.pendingToolCalls)
@@ -321,17 +324,7 @@ export default function PendingPanel() {
     close()
     actions.setConversationView('chat', item.conversationId)
     await actions.openConversation(item.conversationId)
-    // Initial conversation layout pins the latest reply on the first frame.
-    window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
-      const card = document.querySelector<HTMLElement>(`.conv-toolcall[data-call-id="${CSS.escape(item.callId)}"]`)
-      if (!card) return
-      const group = card.closest<HTMLDetailsElement>('details.conv-process')
-      if (group) group.open = true
-      card.querySelector<HTMLElement>('.conv-toolcall-title')?.focus({ preventScroll: true })
-      card.scrollIntoView({ block: 'center', inline: 'nearest' })
-      card.classList.add('conv-item-flash')
-      window.setTimeout(() => card.classList.remove('conv-item-flash'), 1600)
-    }))
+    onRevealApproval(item)
   }
 
   const decide = async (item: StudioToolApprovalItem, position: number, decision: Decision) => {

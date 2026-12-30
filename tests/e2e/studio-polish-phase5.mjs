@@ -289,7 +289,16 @@ async function main() {
       Boolean(document.querySelector('#cf-agent-launch-space')?.value === workspaceId),
     workspace.id,
   )
-  await launchDialog.getByLabel('会话标题（可选）').fill('Phase 5 Launch')
+  const launchDetails = launchDialog.locator('details.cf-advanced-settings')
+  assert.equal(await launchDetails.evaluate((el) => el.open), false)
+  const launchSummary = launchDetails.locator('summary')
+  await launchSummary.click()
+  const launchTitle = launchDetails.getByLabel('会话标题（可选）')
+  await launchTitle.fill('Phase 5 Launch')
+  await launchSummary.click()
+  assert.equal(await launchDetails.evaluate((el) => el.open), false)
+  await launchSummary.click()
+  assert.equal(await launchTitle.inputValue(), 'Phase 5 Launch')
   const launchFooterBefore = await launchSubmit.boundingBox()
   assert.ok(launchFooterBefore)
 

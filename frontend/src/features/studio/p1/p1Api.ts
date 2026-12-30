@@ -703,7 +703,8 @@ export interface P1WorkflowScope {
 }
 
 export interface P1WorkflowPlanBody {
-  conversationId?: string
+  /** null for a draft-only preview, omitted for automatic conversation creation. */
+  conversationId?: string | null
   goal: string
   spaceId?: string
   spaceVersion?: number
@@ -780,7 +781,9 @@ export interface P1WorkflowRun {
   runId: string
   workflowId?: string | null
   definitionVersion?: number | null
-  conversationId?: string
+  conversationId?: string | null
+  preview?: boolean
+  previewReason?: string | null
   goal?: string
   spaceId?: string | null
   spaceVersion?: number | null

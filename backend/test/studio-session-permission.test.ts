@@ -399,6 +399,63 @@ test('turn snapshots freeze sessionPermission and active generations expose acti
   })
 })
 
+test('initialPermission freezes the first generation snapshot without changing the global default', async context => {
+  const root = makeTempDir('relay-studio-permission-initial-')
+  const instance = await createTestApp(root)
+  context.after(instance.close)
+  const { app } = instance
+
+  const setDefault = await app.inject({
+    method: 'PATCH',
+    url: '/api/v1/studio/settings/session-permission',
+    headers: { 'idempotency-key': idempotencyKey('default-permission') },
+    payload: { mode: 'accept_edits' },
+  })
+  assert.equal(setDefault.statusCode, 200, setDefault.body)
+
+  const clientId = 'permission-initial-turn'
+  const created = await createConversation(app, {
+    initialPermission: 'full_access',
+    input: replyInput({ clientId, body: '首轮' }),
+  })
+  assert.equal(created.statusCode, 201, created.body)
+  const conversationId = created.json().data.conversation.id as string
+  assert.equal(turnSnapshots(instance, conversationId)[0]?.sessionPermission, 'full_access')
+  assert.equal(created.json().data.conversation.revision, 1)
+  await waitForGenerationState(app, conversationId, clientId, ['completed'])
+
+  const projection = await getProjection(app, conversationId)
+  assert.equal(projection.studio.sessionPermission.mode, 'full_access')
+  assert.equal(projection.studio.sessionPermission.appliesToNextTurn, false)
+
+  const globalDefault = await app.inject({
+    method: 'GET',
+    url: '/api/v1/studio/settings/session-permission',
+  })
+  assert.equal(globalDefault.statusCode, 200, globalDefault.body)
+  assert.equal(globalDefault.json().data.defaultSessionPermission.mode, 'accept_edits')
+
+  const defaulted = await createConversation(app, {})
+  assert.equal(defaulted.statusCode, 201, defaulted.body)
+  const defaultedProjection = await getProjection(app, defaulted.json().data.conversation.id as string)
+  assert.equal(defaultedProjection.studio.sessionPermission.mode, 'accept_edits')
+})
+
+test('initialPermission rejects invalid modes without creating a conversation', async context => {
+  const root = makeTempDir('relay-studio-permission-invalid-')
+  const instance = await createTestApp(root)
+  context.after(instance.close)
+  const { app, services } = instance
+
+  const invalid = await createConversation(app, { initialPermission: 'always_allow' })
+  assert.equal(invalid.statusCode, 400, invalid.body)
+  assert.equal(invalid.json().error.code, 'VALIDATION_ERROR')
+  const row = services.db
+    .prepare('SELECT COUNT(*) AS count FROM studio_conversations')
+    .get() as { count: number }
+  assert.equal(row.count, 0)
+})
+
 test('authenticated agent tokens receive 403 FORBIDDEN for session permission updates', async context => {
   const root = makeTempDir('relay-studio-permission-auth-')
   const instance = await createTestApp(root, { authToken: OPERATOR_TOKEN })
@@ -418,6 +475,10 @@ test('authenticated agent tokens receive 403 FORBIDDEN for session permission up
 
   const operatorProjection = await getProjection(app, conversationId, operatorHeaders)
   assert.equal(operatorProjection.studio.sessionPermission.mode, 'accept_edits')
+
+  const agentCreate = await createConversation(app, { initialPermission: 'full_access' }, agentHeaders)
+  assert.equal(agentCreate.statusCode, 403, agentCreate.body)
+  assert.equal(agentCreate.json().error.code, 'FORBIDDEN')
 
   const agentPatch = await patchSessionPermission(app, conversationId, { mode: 'full_access' }, agentHeaders)
   assert.equal(agentPatch.statusCode, 403, agentPatch.body)
@@ -448,10 +509,14 @@ test('authenticated agent tokens receive 403 FORBIDDEN for session permission up
   })
   registerStudioRoutes(
     bare,
-    { studio: services.studio } as unknown as Parameters<typeof registerStudioRoutes>[1],
+    { studio: services.studio, db: services.db } as unknown as Parameters<typeof registerStudioRoutes>[1],
     '/api/v1',
   )
   try {
+    const directCreate = await createConversation(bare, { initialPermission: 'full_access' })
+    assert.equal(directCreate.statusCode, 403, directCreate.body)
+    assert.equal(directCreate.json().error.code, 'FORBIDDEN')
+
     const direct = await bare.inject({
       method: 'PATCH',
       url: `/api/v1/studio/conversations/${conversationId}/session-permission`,

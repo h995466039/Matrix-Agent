@@ -190,24 +190,28 @@ export function resolveSelectedProjects(
   return result
 }
 
-/**
- * Build 3 starter prompts. When a project is selected, tailor them with the
- * primary project's code (or name); otherwise return useful generic starters.
- */
+/** Tailor prompts to the full scope, including conversations without a repository. */
 export function buildStarterPrompts(selectedProjects: unknown): StarterPrompt[] {
-  let target = ''
+  const labels: string[] = []
   if (Array.isArray(selectedProjects)) {
     for (const value of selectedProjects) {
       const record = recordOf(value)
       if (!record) continue
       const label = textOf(record.code) || textOf(record.name)
-      if (label) {
-        target = label
-        break
-      }
+      if (label) labels.push(label)
     }
   }
 
+  if (labels.length >= 2) {
+    const count = labels.length
+    return [
+      { id: 'inspect-changes', text: `检查 ${count} 个项目的当前改动和风险` },
+      { id: 'map-entry-points', text: `梳理 ${count} 个项目的调用关系与入口` },
+      { id: 'plan-tests', text: `为 ${count} 个项目制定联调与测试计划` },
+    ]
+  }
+
+  const target = labels[0] ?? ''
   if (target) {
     return [
       { id: 'inspect-changes', text: `检查 ${target} 当前改动和风险` },
@@ -217,8 +221,8 @@ export function buildStarterPrompts(selectedProjects: unknown): StarterPrompt[] 
   }
 
   return [
-    { id: 'inspect-changes', text: '检查当前改动和风险' },
-    { id: 'map-entry-points', text: '梳理相关代码的结构与关键入口' },
-    { id: 'plan-tests', text: '制定实施与测试计划' },
+    { id: 'inspect-changes', text: '分析报错和排查步骤' },
+    { id: 'map-entry-points', text: '解释一段代码' },
+    { id: 'plan-tests', text: '拆解需求和测试计划' },
   ]
 }

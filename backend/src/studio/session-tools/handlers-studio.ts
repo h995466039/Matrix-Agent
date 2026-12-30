@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { redactRuntimeText } from '../../logs.js'
 import { parseJson } from '../../util.js'
+import { conversationCheckoutView } from '../conversation-worktree.js'
 import {
   A,
   B,
@@ -26,6 +27,10 @@ import {
   type ToolRuntime,
 } from './executor.js'
 
+const LOCATION_ID = S('可选：工作树标识，使用读取文件或目录时返回的 workspace.locationId。', {
+  pattern: '^[0-9a-f]{64}$',
+})
+
 function enc(value: string): string {
   return encodeURIComponent(value)
 }
@@ -38,6 +43,9 @@ export function summarizeWorkspace(workspace: unknown): Record<string, unknown> 
     projectCode: raw.projectCode,
     projectName: raw.projectName,
     branch: raw.branch,
+    rootKind: raw.rootKind,
+    worktreeId: raw.worktreeId,
+    locationId: raw.locationId,
     rootLabel: raw.rootLabel,
   }
 }
@@ -360,10 +368,9 @@ export const studioTools: StudioToolSpec[] = [
       }
       const memberRows = rt.memberProjects().map((project) => ({
         id: project.projectId,
-        projectId: project.projectId,
+        ...conversationCheckoutView(rt.db, rt.conversationId, project.projectId),
         code: project.code,
         name: project.name,
-        branch: project.branch,
       }))
       let boundSpace: Record<string, unknown> | null = null
       try {
@@ -1373,6 +1380,7 @@ export const studioTools: StudioToolSpec[] = [
       projectId: S('可选：会话成员项目 ID；仅一个成员项目时可省略。', { minLength: 1, maxLength: 128 }),
       path: S('工作区内的相对文件路径。', { minLength: 1, maxLength: 1024 }),
       content: S('完整的新文件内容（UTF-8 文本，最大 512 KiB）。', { maxLength: 600_000 }),
+      expectedLocationId: LOCATION_ID,
       expectedSha256: S('当前文件的完整 SHA-256（64 位十六进制，来自 read_file 的 sha256）。', {
         minLength: 64,
         maxLength: 64,
@@ -1399,6 +1407,7 @@ export const studioTools: StudioToolSpec[] = [
           path: String(args.path),
           content: String(args.content),
           expectedSha256: String(args.expectedSha256),
+          expectedLocationId: rt.expectedLocationId(args),
         },
       })
       return {
@@ -1423,6 +1432,7 @@ export const studioTools: StudioToolSpec[] = [
     properties: {
       projectId: S('可选：会话成员项目 ID；仅一个成员项目时可省略。', { minLength: 1, maxLength: 128 }),
       path: S('工作区内的相对新路径。', { minLength: 1, maxLength: 1024 }),
+      expectedLocationId: LOCATION_ID,
       kind: E(['file', 'directory'], '创建类型：file 或 directory。'),
       content: S('可选：kind=file 时的初始文本内容（默认空文件）。', { maxLength: 600_000 }),
     },
@@ -1438,6 +1448,7 @@ export const studioTools: StudioToolSpec[] = [
         projectId,
         path: String(args.path),
         kind,
+        expectedLocationId: rt.expectedLocationId(args),
       }
       if (typeof args.content === 'string') body.content = args.content
       const data = await rt.request<{
@@ -1468,6 +1479,7 @@ export const studioTools: StudioToolSpec[] = [
     properties: {
       projectId: S('可选：会话成员项目 ID；仅一个成员项目时可省略。', { minLength: 1, maxLength: 128 }),
       path: S('原相对路径。', { minLength: 1, maxLength: 1024 }),
+      expectedLocationId: LOCATION_ID,
       newPath: S('新相对路径。', { minLength: 1, maxLength: 1024 }),
       expectedSha256: S('可选：原文件的 SHA-256（64 位十六进制），用于并发保护。', {
         minLength: 64,
@@ -1483,6 +1495,7 @@ export const studioTools: StudioToolSpec[] = [
         projectId,
         path: String(args.path),
         newPath: String(args.newPath),
+        expectedLocationId: rt.expectedLocationId(args),
       }
       if (typeof args.expectedSha256 === 'string') body.expectedSha256 = args.expectedSha256
       const data = await rt.request<{
@@ -1515,6 +1528,7 @@ export const studioTools: StudioToolSpec[] = [
     properties: {
       projectId: S('可选：会话成员项目 ID；仅一个成员项目时可省略。', { minLength: 1, maxLength: 128 }),
       path: S('要删除的相对路径。', { minLength: 1, maxLength: 1024 }),
+      expectedLocationId: LOCATION_ID,
       expectedSha256: S('可选：要删除文件的 SHA-256（64 位十六进制），用于并发保护。', {
         minLength: 64,
         maxLength: 64,
@@ -1526,7 +1540,11 @@ export const studioTools: StudioToolSpec[] = [
     summarize: (args) => `删除 ${summarizeArgs(args, ['path', 'recursive'], 100)}`,
     async handler(args, rt) {
       const projectId = rt.resolveProjectId(args.projectId)
-      const body: Record<string, unknown> = { projectId, path: String(args.path) }
+      const body: Record<string, unknown> = {
+        projectId,
+        path: String(args.path),
+        expectedLocationId: rt.expectedLocationId(args),
+      }
       if (typeof args.expectedSha256 === 'string') body.expectedSha256 = args.expectedSha256
       if (typeof args.recursive === 'boolean') body.recursive = args.recursive
       const data = await rt.request<{

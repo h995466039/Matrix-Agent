@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import crossSpawn from 'cross-spawn'
 import { redactRuntimeText } from '../../logs.js'
 import { sanitizeChildProcessEnv, terminateProcessTree } from '../../process.js'
+import { checkWorkspaceLocation, conversationProject } from '../conversation-worktree.js'
 import {
   A,
   B,
@@ -25,6 +26,18 @@ function enc(value: string): string {
 const MAX_DIFF_CHARS = 60_000
 const MAX_GIT_FILES = 200
 const MAX_CAPTURE_BYTES = 60_000
+
+function shellTarget(rt: ToolRuntime, projectId: string, args: ToolArgs) {
+  const worktreeId = typeof args.worktreeId === 'string' ? args.worktreeId.trim() : ''
+  const approved = rt.context.approvedLocationId
+  if (worktreeId && !approved) return { worktreeId, checkout: null }
+  const checkout = conversationProject(rt.db, rt.conversationId, projectId)
+  checkWorkspaceLocation(checkout, approved)
+  if (worktreeId && worktreeId !== checkout.worktreeId) {
+    throw new StudioToolError(409, 'VERSION_CONFLICT', '工作树与审批位置不一致，请重新核对。')
+  }
+  return { worktreeId: checkout.worktreeId, checkout }
+}
 
 function gitScopeQuery(rt: ToolRuntime, projectId: string, args: ToolArgs): Record<string, string> {
   const query: Record<string, string> = { projectId }
@@ -124,7 +137,7 @@ export const gitExecTools: StudioToolSpec[] = [
     category: 'read',
     properties: {
       projectId: S('可选：会话成员项目 ID；仅一个成员项目时可省略。', { minLength: 1, maxLength: 128 }),
-      worktreeId: S('可选：受控工作树 ID（传给后端作用域；通常无需提供）。', { minLength: 1, maxLength: 128 }),
+      worktreeId: S('可选：当前会话的工作树 ID，填写时必须与 git_status 中的 worktreeId 一致。', { minLength: 1, maxLength: 128 }),
     },
     required: [],
     summarize: (args) => `查看 Git 状态 ${summarizeArgs(args, ['projectId'], 80)}`.trim(),
@@ -138,6 +151,9 @@ export const gitExecTools: StudioToolSpec[] = [
       const files = trimGitFiles(data.files)
       return {
         branch: data.branch,
+        worktreeId: data.worktreeId,
+        locationId: data.locationId,
+        rootKind: data.rootKind,
         head: data.head,
         indexDigest: data.indexDigest,
         clean: data.clean,
@@ -156,7 +172,7 @@ export const gitExecTools: StudioToolSpec[] = [
     category: 'read',
     properties: {
       projectId: S('可选：会话成员项目 ID；仅一个成员项目时可省略。', { minLength: 1, maxLength: 128 }),
-      worktreeId: S('可选：受控工作树 ID（传给后端作用域）。', { minLength: 1, maxLength: 128 }),
+      worktreeId: S('可选：当前会话的工作树 ID，填写时必须与 git_status 中的 worktreeId 一致。', { minLength: 1, maxLength: 128 }),
       path: S('可选：限定相对路径（文件或目录）。', { minLength: 1, maxLength: 500 }),
     },
     required: [],
@@ -174,6 +190,9 @@ export const gitExecTools: StudioToolSpec[] = [
       const files = trimGitFiles(data.files)
       return {
         branch: data.branch,
+        worktreeId: data.worktreeId,
+        locationId: data.locationId,
+        rootKind: data.rootKind,
         head: data.head,
         indexDigest: data.indexDigest,
         diff: diff.text,
@@ -193,7 +212,7 @@ export const gitExecTools: StudioToolSpec[] = [
     category: 'read',
     properties: {
       projectId: S('可选：会话成员项目 ID；仅一个成员项目时可省略。', { minLength: 1, maxLength: 128 }),
-      worktreeId: S('可选：受控工作树 ID（传给后端作用域）。', { minLength: 1, maxLength: 128 }),
+      worktreeId: S('可选：当前会话的工作树 ID，填写时必须与 git_status 中的 worktreeId 一致。', { minLength: 1, maxLength: 128 }),
       limit: I('最多返回提交数（1–100，默认 20）。', { minimum: 1, maximum: 100, default: 20 }),
     },
     required: [],
@@ -225,7 +244,7 @@ export const gitExecTools: StudioToolSpec[] = [
     category: 'read',
     properties: {
       projectId: S('可选：会话成员项目 ID；仅一个成员项目时可省略。', { minLength: 1, maxLength: 128 }),
-      worktreeId: S('可选：受控工作树 ID（传给后端作用域）。', { minLength: 1, maxLength: 128 }),
+      worktreeId: S('可选：当前会话的工作树 ID，填写时必须与 git_status 中的 worktreeId 一致。', { minLength: 1, maxLength: 128 }),
     },
     required: [],
     summarize: (args) => `读取 Git remote ${summarizeArgs(args, ['projectId'], 80)}`.trim(),
@@ -245,11 +264,12 @@ export const gitExecTools: StudioToolSpec[] = [
     category: 'edit',
     properties: {
       projectId: S('可选：会话成员项目 ID；仅一个成员项目时可省略。', { minLength: 1, maxLength: 128 }),
-      worktreeId: S('可选：受控工作树 ID（传给后端作用域）。', { minLength: 1, maxLength: 128 }),
+      worktreeId: S('可选：当前会话的工作树 ID，填写时必须与 git_status 中的 worktreeId 一致。', { minLength: 1, maxLength: 128 }),
       action: E(
         ['create_branch', 'stage', 'unstage', 'commit', 'switch_tree', 'switch_branch'],
         '受控 Git 动作。',
       ),
+      expectedLocationId: S('可选：从 git_status 读取的 locationId，用于确认工作树和分支。', { minLength: 64, maxLength: 64 }),
       expectedHead: S('可选：期望的 HEAD 提交（省略时自动读取当前 HEAD）。', { minLength: 1, maxLength: 128 }),
       indexDigest: S('可选：期望的 Git 索引摘要（省略时自动读取当前 indexDigest）。', {
         minLength: 1,
@@ -282,14 +302,16 @@ export const gitExecTools: StudioToolSpec[] = [
       if (action === 'commit' && !(typeof args.message === 'string' && args.message.trim())) {
         throw new StudioToolError(400, 'TOOL_ARGUMENT_INVALID', '动作 commit 需要提供 message。')
       }
+      let expectedLocationId = rt.expectedLocationId(args)
       let expectedHead = typeof args.expectedHead === 'string' ? args.expectedHead.trim() : undefined
       let indexDigest = typeof args.indexDigest === 'string' ? args.indexDigest.trim() : undefined
       if (!expectedHead || !indexDigest) {
-        const status = await rt.request<{ head?: string; indexDigest?: string }>(
+        const status = await rt.request<{ head?: string; indexDigest?: string; locationId?: string }>(
           'GET',
           `/studio/conversations/${enc(rt.conversationId)}/git/status`,
           { query: gitScopeQuery(rt, projectId, args) },
         )
+        expectedLocationId ??= status.locationId
         if (!expectedHead) expectedHead = typeof status.head === 'string' ? status.head : ''
         if (!indexDigest) indexDigest = typeof status.indexDigest === 'string' ? status.indexDigest : ''
       }
@@ -302,7 +324,7 @@ export const gitExecTools: StudioToolSpec[] = [
       const scope: Record<string, string> = { conversationId: rt.conversationId, projectId }
       if (typeof args.worktreeId === 'string' && args.worktreeId.trim()) scope.worktreeId = args.worktreeId.trim()
       if (rt.context.spaceId) scope.spaceId = rt.context.spaceId
-      const body: Record<string, unknown> = { scope, action, expectedHead, indexDigest }
+      const body: Record<string, unknown> = { scope, action, expectedHead, indexDigest, expectedLocationId }
       if (Array.isArray(args.paths)) body.paths = args.paths
       if (typeof args.branch === 'string') body.branch = args.branch.trim()
       if (typeof args.message === 'string') body.message = args.message
@@ -334,6 +356,7 @@ export const gitExecTools: StudioToolSpec[] = [
     async handler(args, rt) {
       const projectId = rt.resolveProjectId(args.projectId)
       const body: Record<string, unknown> = { conversationId: rt.conversationId }
+      if (rt.context.approvedLocationId) body.expectedLocationId = rt.context.approvedLocationId
       if (typeof args.name === 'string' && args.name.trim()) body.name = args.name.trim()
       if (typeof args.branch === 'string' && args.branch.trim()) body.branch = args.branch.trim()
       if (typeof args.base === 'string' && args.base.trim()) body.base = args.base.trim()
@@ -394,11 +417,11 @@ export const gitExecTools: StudioToolSpec[] = [
     name: 'run_command',
     title: '在项目/工作树执行本地命令',
     description:
-      '在当前会话成员项目根目录或其受控 worktree 中真实执行一次性 shell 命令。projectId 可选（单成员自动取）；worktreeId 可选（必须是通过工作树列表验证属于该项目的受控工作树，不能传任意 cwd/path）。command 必填；timeoutMs 默认 30000（1000–120000）；shell 可选：Windows 支持 powershell（默认）/pwsh/cmd，POSIX 支持 sh（默认）/bash。stdout/stderr 各最多截取 60000 字节并脱敏，超时会终止整个进程树。返回真实 exitCode/signal/timedOut/durationMs/stdout/stderr，不伪造成功。',
+      '在当前会话的项目工作树中执行一次性 shell 命令，默认与文件编辑器、Git 使用同一位置。projectId 可选（单成员自动取）；worktreeId 可选（必须是通过工作树列表验证属于该项目的受控工作树，不能传任意 cwd/path）。command 必填；timeoutMs 默认 30000（1000–120000）；shell 可选：Windows 支持 powershell（默认）/pwsh/cmd，POSIX 支持 sh（默认）/bash。stdout/stderr 各最多截取 60000 字节并脱敏，超时会终止整个进程树。返回真实 exitCode/signal/timedOut/durationMs/stdout/stderr，不伪造成功。',
     category: 'execute',
     properties: {
       projectId: S('可选：会话成员项目 ID；仅一个成员项目时可省略。', { minLength: 1, maxLength: 128 }),
-      worktreeId: S('可选：受控工作树 ID（来自 list_git_worktrees）；省略时使用项目根目录。', {
+      worktreeId: S('可选：受控工作树 ID（来自 list_git_worktrees），省略时跟随会话工作树。', {
         minLength: 1,
         maxLength: 128,
       }),
@@ -414,7 +437,7 @@ export const gitExecTools: StudioToolSpec[] = [
       shell: E(SHELL_VALUES, '可选 shell：Windows 支持 powershell/pwsh/cmd，POSIX 支持 sh/bash；默认 Windows=powershell，POSIX=sh。'),
     },
     required: ['command'],
-    summarize: (args) => `执行命令 ${summarizeArgs(args, ['command'], 140)}`,
+    summarize: (args) => `执行命令 ${summarizeArgs(args, ['worktreeId', 'command'], 140)}`,
     async handler(args, rt) {
       const projectId = rt.resolveProjectId(args.projectId)
       const project = rt.requireMemberProject(projectId)
@@ -454,9 +477,11 @@ export const gitExecTools: StudioToolSpec[] = [
         }
       }
 
-      let cwdRaw = project.path
-      const worktreeId = typeof args.worktreeId === 'string' ? args.worktreeId.trim() : ''
-      if (worktreeId) {
+      const { worktreeId, checkout } = shellTarget(rt, projectId, args)
+      let cwdRaw: string
+      if (checkout) {
+        cwdRaw = checkout.path
+      } else {
         const list = await rt.request<{ items?: Array<Record<string, unknown>> }>(
           'GET',
           `/studio/projects/${enc(projectId)}/worktrees`,
@@ -626,7 +651,10 @@ export const gitExecTools: StudioToolSpec[] = [
     async handler(args, rt) {
       const projectId = rt.resolveProjectId(args.projectId)
       const body: Record<string, unknown> = { projectId }
-      if (typeof args.worktreeId === 'string' && args.worktreeId.trim()) body.worktreeId = args.worktreeId.trim()
+      const { worktreeId, checkout } = shellTarget(rt, projectId, args)
+      if (checkout) body.expectedLocationId = checkout.locationId
+      else if (worktreeId === 'main') body.useProjectRoot = true
+      else body.worktreeId = worktreeId
       if (typeof args.shell === 'string') body.shell = args.shell
       if (typeof args.cols === 'number') body.cols = args.cols
       if (typeof args.rows === 'number') body.rows = args.rows

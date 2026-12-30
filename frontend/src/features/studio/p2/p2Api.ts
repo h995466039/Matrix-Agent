@@ -438,6 +438,9 @@ export interface GitStatusResult {
   branch: string
   head: string
   indexDigest: string
+  locationId: string
+  worktreeId: string
+  rootKind: 'project_root' | 'space' | 'fork' | 'linked'
   clean?: boolean
   dirty?: boolean
   files: GitFile[]
@@ -447,6 +450,9 @@ export interface GitDiffResult {
   branch: string
   head: string
   indexDigest: string
+  locationId: string
+  worktreeId: string
+  rootKind: 'project_root' | 'space' | 'fork' | 'linked'
   diff: string
   files: GitFile[]
 }
@@ -493,6 +499,7 @@ export interface GitActionRequest {
   paths?: string[]
   branch?: string
   message?: string
+  expectedLocationId?: string
 }
 
 export interface GitActionResult {

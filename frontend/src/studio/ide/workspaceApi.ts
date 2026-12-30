@@ -8,7 +8,9 @@ export interface WorkspaceInfo {
   projectName: string
   branch: string
   rootLabel: string
-  rootKind: 'project_root'
+  rootKind: 'project_root' | 'space' | 'fork' | 'linked'
+  worktreeId: string
+  locationId: string
 }
 
 export interface WorkspaceEntry {
@@ -229,6 +231,7 @@ export interface WorkspaceLspDocumentInput {
   path: string
   content: string
   language?: WorkspaceLspLanguage
+  expectedLocationId?: string
 }
 
 /** Keep in sync with backend WORKSPACE_LIMITS.maxFileBytes for hints only. */
@@ -242,8 +245,10 @@ export function listWorkspaceTree(
   conversationId: string,
   projectId: string,
   path = '',
+  expectedLocationId?: string,
 ): Promise<WorkspaceTree> {
   const search = new URLSearchParams({ projectId })
+  if (expectedLocationId) search.set('expectedLocationId', expectedLocationId)
   if (path) search.set('path', path)
   return request<WorkspaceTree>(`${conversationBase(conversationId)}/tree?${search.toString()}`)
 }
@@ -252,8 +257,10 @@ export function readWorkspaceFile(
   conversationId: string,
   projectId: string,
   path: string,
+  expectedLocationId?: string,
 ): Promise<WorkspaceFile> {
   const search = new URLSearchParams({ projectId, path })
+  if (expectedLocationId) search.set('expectedLocationId', expectedLocationId)
   return request<WorkspaceFile>(`${conversationBase(conversationId)}/file?${search.toString()}`)
 }
 
@@ -263,11 +270,18 @@ export function saveWorkspaceFile(
   path: string,
   content: string,
   expectedSha256: string,
+  expectedLocationId?: string,
 ): Promise<WorkspaceSaveResult> {
   return request<WorkspaceSaveResult>(`${conversationBase(conversationId)}/file`, {
     method: 'PUT',
     headers: { 'Idempotency-Key': newIdempotencyKey('editor') },
-    body: JSON.stringify({ projectId, path, content, expectedSha256 }),
+    body: JSON.stringify({
+      projectId,
+      path,
+      content,
+      expectedSha256,
+      ...(expectedLocationId ? { expectedLocationId } : {}),
+    }),
   })
 }
 
@@ -277,11 +291,18 @@ export function createWorkspaceEntry(
   path: string,
   kind: 'file' | 'directory',
   content = '',
+  expectedLocationId?: string,
 ): Promise<WorkspaceEntryCreateResult> {
   return request<WorkspaceEntryCreateResult>(`${conversationBase(conversationId)}/entries`, {
     method: 'POST',
     headers: { 'Idempotency-Key': newIdempotencyKey('editor-create') },
-    body: JSON.stringify({ projectId, path, kind, ...(kind === 'file' ? { content } : {}) }),
+    body: JSON.stringify({
+      projectId,
+      path,
+      kind,
+      ...(kind === 'file' ? { content } : {}),
+      ...(expectedLocationId ? { expectedLocationId } : {}),
+    }),
   })
 }
 
@@ -291,6 +312,7 @@ export function renameWorkspaceEntry(
   path: string,
   newPath: string,
   expectedSha256?: string,
+  expectedLocationId?: string,
 ): Promise<WorkspaceEntryRenameResult> {
   return request<WorkspaceEntryRenameResult>(`${conversationBase(conversationId)}/entries`, {
     method: 'PATCH',
@@ -300,6 +322,7 @@ export function renameWorkspaceEntry(
       path,
       newPath,
       ...(expectedSha256 ? { expectedSha256 } : {}),
+      ...(expectedLocationId ? { expectedLocationId } : {}),
     }),
   })
 }
@@ -308,7 +331,7 @@ export function deleteWorkspaceEntry(
   conversationId: string,
   projectId: string,
   path: string,
-  options: { expectedSha256?: string; recursive?: boolean } = {},
+  options: { expectedSha256?: string; recursive?: boolean; expectedLocationId?: string } = {},
 ): Promise<WorkspaceEntryDeleteResult> {
   return request<WorkspaceEntryDeleteResult>(`${conversationBase(conversationId)}/entries`, {
     method: 'DELETE',
@@ -318,6 +341,7 @@ export function deleteWorkspaceEntry(
       path,
       ...(options.expectedSha256 ? { expectedSha256: options.expectedSha256 } : {}),
       ...(options.recursive ? { recursive: true } : {}),
+      ...(options.expectedLocationId ? { expectedLocationId: options.expectedLocationId } : {}),
     }),
   })
 }
@@ -327,8 +351,10 @@ export function searchWorkspaceFiles(
   projectId: string,
   query: string,
   limit = 40,
+  expectedLocationId?: string,
 ): Promise<WorkspaceSearchResult> {
   const search = new URLSearchParams({ projectId, q: query, limit: String(limit) })
+  if (expectedLocationId) search.set('expectedLocationId', expectedLocationId)
   return request<WorkspaceSearchResult>(
     `${conversationBase(conversationId)}/search?${search.toString()}`,
   )
@@ -395,6 +421,7 @@ const REASON_TITLES: Record<string, string> = {
   not_installed: '语言服务器未安装',
   invalid_override: '语言服务器配置无效',
   content_too_large: '内容过大',
+  workspace_changed: '工作树已切换',
 }
 
 const CODE_TITLES: Record<string, string> = {

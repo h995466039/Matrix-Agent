@@ -38,6 +38,8 @@ export interface TerminalScopePayload {
 }
 
 export interface TerminalCreateBody {
+  useProjectRoot?: boolean
+  expectedLocationId?: string
   scope: TerminalScopePayload
   shell?: string
   cols?: number

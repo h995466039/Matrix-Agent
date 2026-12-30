@@ -51,6 +51,7 @@ export default function AgentLaunchDialog({ initialAgentId, onClose, onLaunched 
   const [effort, setEffort] = useState<'' | 'low' | 'medium' | 'high'>('')
   const [title, setTitle] = useState('')
   const [prompt, setPrompt] = useState('')
+  const [advancedOpen, setAdvancedOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [targetError, setTargetError] = useState<string | null>(null)
   const [worktreeError, setWorktreeError] = useState<string | null>(null)
@@ -157,6 +158,18 @@ export default function AgentLaunchDialog({ initialAgentId, onClose, onLaunched 
     Boolean(selectedRuntime?.installed) &&
     Boolean(selectedRuntime?.enabled) &&
     modeSupported
+  const effortText = effort === 'low' ? '低' : effort === 'medium' ? '中' : effort === 'high' ? '高' : ''
+  const selectedProfile = runtimeProfiles.find((profile) => profile.id === profileId)
+  const trimmedModel = model.trim()
+  const trimmedTitle = title.trim()
+  const advancedSummary = [
+    selectedProfile?.label ?? '',
+    trimmedModel && trimmedModel !== (selectedRuntime?.defaultModel ?? '') ? trimmedModel : '',
+    effortText,
+    trimmedTitle,
+  ]
+    .filter(Boolean)
+    .join('、')
 
   const submit = async (event?: FormEvent) => {
     event?.preventDefault()
@@ -175,12 +188,12 @@ export default function AgentLaunchDialog({ initialAgentId, onClose, onLaunched 
       return
     }
     if (!spaceId && !projectId) {
-      setTargetError('至少需要选择工作区（spaceId）或项目（projectId）之一。')
+      setTargetError('至少需要选择工作区或项目之一。')
       projectSelectRef.current?.focus()
       return
     }
     if (spaceId && dedicatedWorktree && !projectId) {
-      setTargetError('在当前工作区创建独立工作树需要选择项目（projectId）。')
+      setTargetError('在当前工作区创建独立工作树前，请先选择项目。')
       projectSelectRef.current?.focus()
       return
     }
@@ -366,7 +379,7 @@ export default function AgentLaunchDialog({ initialAgentId, onClose, onLaunched 
           <CfField
             label="工作区（可选）"
             htmlFor="cf-agent-launch-space"
-            hint="选择工作区后可为该 Agent 创建独立受控工作树。"
+            hint="选择工作区后，可为该 Agent 创建独立工作树。"
           >
             <select
               id="cf-agent-launch-space"
@@ -391,8 +404,9 @@ export default function AgentLaunchDialog({ initialAgentId, onClose, onLaunched 
             </select>
           </CfField>
           <CfField
-            label="项目（工作区模式下必选，否则必选其一）"
+            label="项目（可选）"
             htmlFor="cf-agent-launch-project"
+            hint="与工作区至少选择一项；在工作区中创建独立工作树时需选择项目。"
             error={targetError}
             errorId="cf-agent-launch-project-error"
           >
@@ -436,7 +450,7 @@ export default function AgentLaunchDialog({ initialAgentId, onClose, onLaunched 
                   }}
                   disabled={busy}
                 />
-                为该 Agent 创建独立工作树（dedicatedWorktree，默认推荐；共享工作树可能冲突）
+                为该 Agent 创建独立工作树（推荐；多个 Agent 共用工作树可能冲突）
               </label>
             </div>
             {dedicatedWorktree ? (
@@ -450,7 +464,7 @@ export default function AgentLaunchDialog({ initialAgentId, onClose, onLaunched 
                     disabled={busy}
                   />
                 </CfField>
-                <CfField label="基线引用 baseRef（可选）">
+                <CfField label="起始分支或提交（可选）">
                   <input
                     className="cf-input cf-mono"
                     value={baseRef}
@@ -462,8 +476,8 @@ export default function AgentLaunchDialog({ initialAgentId, onClose, onLaunched 
               </>
             ) : (
               <CfField
-                label="复用工作树路径（可选，绝对路径）"
-                hint="必须位于项目根或工作区受控 worktree 内，否则返回 403 PATH_NOT_ALLOWED。"
+                label="复用已有的工作树路径（可选，绝对路径）"
+                hint="需位于项目根目录或工作区的工作树内，否则路径不会被允许。"
                 className="cf-span-2"
                 htmlFor="cf-agent-launch-worktree-path"
                 error={worktreeError ?? undefined}
@@ -492,7 +506,7 @@ export default function AgentLaunchDialog({ initialAgentId, onClose, onLaunched 
         ) : (
           <CfField
             label="工作树路径（可选，绝对路径）"
-            hint="不选择工作区时，留空将使用项目根目录或其受控 worktree。"
+            hint="未选择工作区时，留空将使用项目根目录或其工作树。"
             htmlFor="cf-agent-launch-worktree-path"
             error={worktreeError ?? undefined}
             errorId="cf-agent-launch-worktree-path-error"
@@ -517,65 +531,6 @@ export default function AgentLaunchDialog({ initialAgentId, onClose, onLaunched 
           </CfField>
         )}
 
-        <div className="cf-form-grid">
-          <CfField label="Profile（可选）">
-            <select
-              className="cf-select"
-              value={profileId}
-              onChange={(event) => setProfileId(event.target.value)}
-              disabled={busy || store.profilesLoading}
-            >
-              <option value="">不使用配置档案（默认环境）</option>
-              {runtimeProfiles.map((profile) => (
-                <option key={profile.id} value={profile.id}>
-                  {profile.label}
-                  {profile.isDefault ? '（默认）' : ''}
-                </option>
-              ))}
-            </select>
-          </CfField>
-          <CfField label="模型（可选，可手动输入）">
-            <input
-              className="cf-input cf-mono"
-              list="cf-agent-launch-models"
-              value={model}
-              onChange={(event) => setModel(event.target.value)}
-              placeholder={selectedRuntime?.defaultModel || '留空使用默认模型'}
-              disabled={busy}
-            />
-            <datalist id="cf-agent-launch-models">
-              {models.map((item) => (
-                <option key={item} value={item} />
-              ))}
-            </datalist>
-          </CfField>
-          <CfField label="推理强度（effort）">
-            <select
-              className="cf-select"
-              value={effort}
-              onChange={(event) =>
-                setEffort(event.target.value as '' | 'low' | 'medium' | 'high')
-              }
-              disabled={busy}
-            >
-              <option value="">默认</option>
-              <option value="low">低</option>
-              <option value="medium">中</option>
-              <option value="high">高</option>
-            </select>
-          </CfField>
-          <CfField label="会话标题（可选）">
-            <input
-              className="cf-input"
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
-              placeholder="例如：修复支付回调"
-              maxLength={200}
-              disabled={busy}
-            />
-          </CfField>
-        </div>
-
         <CfField
           label="初始 Prompt（可选）"
           hint="启动后自动发送给 Agent；重启会话时不会自动重放此 prompt。"
@@ -589,6 +544,78 @@ export default function AgentLaunchDialog({ initialAgentId, onClose, onLaunched 
             disabled={busy}
           />
         </CfField>
+
+        <details
+          className="cf-advanced-settings"
+          onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
+        >
+          <summary>
+            高级选项 · 模型、推理强度与标题
+            {!advancedOpen && advancedSummary ? (
+              <span className="cf-muted"> · {advancedSummary}</span>
+            ) : null}
+          </summary>
+          <div className="cf-advanced-body">
+            <div className="cf-form-grid">
+              <CfField label="配置档案（可选）">
+                <select
+                  className="cf-select"
+                  value={profileId}
+                  onChange={(event) => setProfileId(event.target.value)}
+                  disabled={busy || store.profilesLoading}
+                >
+                  <option value="">不使用配置档案（默认环境）</option>
+                  {runtimeProfiles.map((profile) => (
+                    <option key={profile.id} value={profile.id}>
+                      {profile.label}
+                      {profile.isDefault ? '（默认）' : ''}
+                    </option>
+                  ))}
+                </select>
+              </CfField>
+              <CfField label="模型（可选，可手动输入）">
+                <input
+                  className="cf-input cf-mono"
+                  list="cf-agent-launch-models"
+                  value={model}
+                  onChange={(event) => setModel(event.target.value)}
+                  placeholder={selectedRuntime?.defaultModel || '留空使用默认模型'}
+                  disabled={busy}
+                />
+                <datalist id="cf-agent-launch-models">
+                  {models.map((item) => (
+                    <option key={item} value={item} />
+                  ))}
+                </datalist>
+              </CfField>
+              <CfField label="推理强度">
+                <select
+                  className="cf-select"
+                  value={effort}
+                  onChange={(event) =>
+                    setEffort(event.target.value as '' | 'low' | 'medium' | 'high')
+                  }
+                  disabled={busy}
+                >
+                  <option value="">默认</option>
+                  <option value="low">低</option>
+                  <option value="medium">中</option>
+                  <option value="high">高</option>
+                </select>
+              </CfField>
+              <CfField label="会话标题（可选）">
+                <input
+                  className="cf-input"
+                  value={title}
+                  onChange={(event) => setTitle(event.target.value)}
+                  placeholder="例如：修复支付回调"
+                  maxLength={200}
+                  disabled={busy}
+                />
+              </CfField>
+            </div>
+          </div>
+        </details>
         <div className="cf-form-feedback">
           <CfError message={submitError} />
         </div>

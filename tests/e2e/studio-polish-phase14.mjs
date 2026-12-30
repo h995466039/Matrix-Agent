@@ -511,6 +511,7 @@ async function installCollabMock(page, fixture) {
     if (section === 'messages' && method === 'POST') {
       const body = request.postDataJSON() ?? {}
       fixture.calls.messages.push(body)
+      if (fixture.messageResponseGate) await fixture.messageResponseGate
       if (fixture.messageFailuresRemaining > 0) {
         fixture.messageFailuresRemaining -= 1
         await fulfillJson(
@@ -735,7 +736,7 @@ async function main() {
     await kindSelect.selectOption('escalate')
     await deliverCheckbox.uncheck()
 
-    const replyMessage = feed.locator('.cf-message').filter({
+    const replyMessage = feed.getByRole('article', { name: /^支付 Worker/ }).filter({
       hasText: '已定位到重试分支',
     })
     const replyButton = replyMessage.getByRole('button', { name: '回复', exact: true })
@@ -749,9 +750,8 @@ async function main() {
     assert.match(await banner.innerText(), /将发送给 @session · 支付 Worker/)
     assert.match(await banner.innerText(), /接收者已根据原消息自动切换/)
 
-    await banner
-      .getByRole('button', { name: '取消回复并恢复原发送设置', exact: true })
-      .click()
+    const cancelReply = banner.getByRole('button', { name: '取消回复并恢复原发送设置', exact: true })
+    await cancelReply.click()
     assert.equal(await banner.count(), 0)
     assert.equal(await targetSelect.inputValue(), 'session:AGS-P14-W2')
     assert.equal(await kindSelect.inputValue(), 'escalate')
@@ -805,6 +805,26 @@ async function main() {
     assert.equal(sentBody.kind, 'reply')
     assert.equal(sentBody.replyTo, 'CMSG-P14-2')
     assert.equal(sentBody.deliver, false)
+
+    // A delayed reply must respect a deliberate focus change while it is in flight.
+    const response = Promise.withResolvers()
+    fixture.messageResponseGate = response.promise
+    const searchField = feed.getByLabel('搜索消息', { exact: true })
+    await replyButton.click()
+    await messageInput.fill('继续核对支付服务。')
+    try {
+      await sendButton.click()
+      await composer.locator('textarea:disabled').waitFor()
+      assert.equal(await replyButton.isDisabled(), true)
+      assert.equal(await cancelReply.isDisabled(), true)
+      await searchField.focus()
+    } finally {
+      response.resolve()
+    }
+    await banner.waitFor({ state: 'detached' })
+    await composer.locator('textarea:enabled').waitFor()
+    assert.equal(await messageInput.inputValue(), '')
+    assert.equal(await searchField.evaluate((field) => document.activeElement === field), true)
 
     const gateSection = page
       .locator('.cf-aside-section')

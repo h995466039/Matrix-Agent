@@ -65,8 +65,14 @@ export function formatUnseenCount(count: number): string {
 export function jumpButtonState(input: {
   unseenCount: number
   generationState?: string | null
+  approvals?: number
 }): JumpButtonState {
   const unseen = Math.max(0, Math.floor(Number.isFinite(input.unseenCount) ? input.unseenCount : 0))
+  if (input.approvals && input.approvals > 0) {
+    const label = `${input.approvals} 项待审批`
+    const unread = unseen ? `，另有 ${formatUnseenCount(unseen)} 条新消息` : ''
+    return { label, ariaLabel: '定位' + label + unread, live: true, unseenCount: unseen }
+  }
   if (unseen > 0) {
     const countLabel = `${formatUnseenCount(unseen)} 条新消息`
     return {

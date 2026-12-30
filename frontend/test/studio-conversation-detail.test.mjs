@@ -100,6 +100,19 @@ test('jump button labels communicate new messages and active generation states',
   )
 })
 
+test('pending approvals take priority over unread count and streaming until resolved', () => {
+  const pending = jumpButtonState({ unseenCount: 3, generationState: 'streaming', approvals: 2 })
+  assert.equal(pending.label, '2 项待审批')
+  assert.match(pending.ariaLabel, /2 项待审批/)
+  assert.match(pending.ariaLabel, /3 条新消息/)
+  assert.equal(pending.live, true)
+  assert.equal(pending.unseenCount, 3)
+  const resolved = jumpButtonState({ unseenCount: 3, generationState: 'streaming', approvals: 0 })
+  assert.equal(resolved.label, '3 条新消息')
+  assert.equal(resolved.unseenCount, 3)
+  assert.equal(jumpButtonState({ unseenCount: 0, generationState: 'streaming', approvals: 0 }).label, '正在生成回复')
+})
+
 test('clipboard helper falls back after async rejection and reports failures honestly', async () => {
   let clipboardWrites = []
   let legacyCopies = []

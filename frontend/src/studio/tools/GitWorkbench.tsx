@@ -4,7 +4,6 @@ import {
   ExternalLink,
   FileCode,
   FileDiff,
-  FolderGit2,
   GitBranch,
   GitBranchPlus,
   GitCommitHorizontal,
@@ -15,8 +14,6 @@ import {
   Minus,
   Plus,
   RefreshCw,
-  Terminal,
-  Trash2,
   X,
 } from 'lucide-react'
 import {
@@ -32,25 +29,20 @@ import {
   type GitStatusResult,
 } from '../../features/studio/p2/p2Api'
 import { copyText } from '../../desktop'
-import { useStudioActions } from '../store'
+import { useStudio, useStudioActions } from '../store'
 import {
   handoffRemoteProviderLabel,
   resolveGitRemoteContext,
 } from '../views/handoffModel'
 import { formatShortTime } from '../types'
-import {
-  createProjectWorktree,
-  deleteProjectWorktree,
-  listProjectWorktrees,
-  requestOpenTerminalForWorktree,
-  type StudioWorktreeItem,
-} from './gitWorktreesApi'
+import { rootKindLabel } from '../ide/editorBuffers'
+import { DraftWorktrees, ProjectWorktrees, useWorktreeListing } from './ProjectWorktrees'
 import {
   Loading,
-  NoConversation,
   Notice,
   Pill,
   ProjectSelect,
+  ProjectScopeMode,
   toolError,
   toolErrorBrief,
   useConversationProjection,
@@ -99,6 +91,7 @@ interface BranchSwitchConfirmation {
   fromBranch: string
   fromHead: string
   indexDigest: string
+  locationId: string
 }
 
 interface ActionErrorNotice {
@@ -165,19 +158,55 @@ function isDirtyStatus(status: GitStatusResult): boolean {
 }
 
 export default function GitWorkbench({ conversationId }: { conversationId: string | null }) {
-  if (!conversationId) {
-    return <NoConversation detail="打开一个会话后即可查看与操作项目 Git。" />
+  const activeTab = useStudio((state) => state.activeTab)
+  const enabled = useFeatureFlag('git')
+  if (!enabled) {
+    return (
+      <div className="mt">
+        <div className="mt-empty" role="status">
+          <span className="mt-empty__icon">
+            <GitBranch size={22} aria-hidden="true" />
+          </span>
+          <strong>Git 不可用</strong>
+          <span>当前服务未启用 Git 能力。</span>
+        </div>
+      </div>
+    )
   }
-  return <GitPanel key={conversationId} conversationId={conversationId} />
+  return <GitSelection key={activeTab} conversationId={conversationId} activeTab={activeTab} />
 }
 
-function GitPanel({ conversationId }: { conversationId: string }) {
-  const projection = useConversationProjection(conversationId)
-  const projects = useToolProjects(projection)
-  const [projectId, selectProject] = useProjectSelection(projects)
-  const enabled = useFeatureFlag('git')
+function GitSelection({ conversationId, activeTab }: { conversationId: string | null; activeTab: string | null }) {
+  const projection = useConversationProjection(conversationId ?? '')
+  const members = useToolProjects(projection)
+  const catalog = useStudio((state) => state.projects)
+  const scope = useStudio((state) => activeTab ? state.drafts[activeTab]?.projectIds : undefined)
+  const projects = useMemo(() => conversationId ? members : catalog.filter((project) => scope?.includes(project.id)),
+    [conversationId, members, catalog, scope])
+  const [projectId, selectProject, mode] = useProjectSelection(projects, activeTab ?? undefined, 'git')
+  const picker = (
+    <>
+      <ProjectSelect projects={projects} value={projectId} onChange={selectProject} />
+      {projects.length > 1 ? <ProjectScopeMode {...mode} onFollow={() => selectProject('')} /> : null}
+    </>
+  )
+  if (!conversationId) {
+    return <DraftWorktrees key={projectId} projectId={projectId} projectPicker={picker} />
+  }
+  const location = projection?.studio?.checkouts?.find((checkout) => checkout.projectId === projectId)
+  return (
+    <GitPanel key={projectId + ':' + (location?.locationId ?? projection?.conversation.spaceId ?? '')}
+      conversationId={conversationId} projectId={projectId} projectPicker={picker} />
+  )
+}
+
+function GitPanel({ conversationId, projectId, projectPicker }: {
+  conversationId: string
+  projectId: string
+  projectPicker: React.ReactNode
+}) {
   const toast = useToolToast()
-  const actions = useStudioActions()
+  const { refreshProjection } = useStudioActions()
 
   const [status, setStatus] = useState<GitStatusResult | null>(null)
   const [diff, setDiff] = useState<GitDiffResult | null>(null)
@@ -200,51 +229,33 @@ function GitPanel({ conversationId }: { conversationId: string }) {
   const [compareHead, setCompareHead] = useState('')
   const [compareView, setCompareView] = useState<GitCompareView | null>(null)
   const [compareError, setCompareError] = useState<string | null>(null)
-  const [worktrees, setWorktrees] = useState<StudioWorktreeItem[]>([])
-  const [worktreesError, setWorktreesError] = useState<string | null>(null)
-  const [worktreesRoot, setWorktreesRoot] = useState('')
-  const [wtBranch, setWtBranch] = useState('')
-  const [wtBase, setWtBase] = useState('')
-  const [wtName, setWtName] = useState('')
-  const [wtDelete, setWtDelete] = useState<{ item: StudioWorktreeItem; force: boolean } | null>(
-    null,
-  )
+  const listing = useWorktreeListing(projectId, conversationId)
+  const { reload: reloadWorktrees } = listing
   const requestSeq = useRef(0)
+  const patchRef = useRef<HTMLElement>(null)
 
   const refreshAll = useCallback(
     async (silent = false): Promise<void> => {
-      if (!projectId || !enabled) {
+      if (!projectId) {
         setStatus(null)
         setDiff(null)
         setHistory(null)
         setRemote(null)
         setRemoteError(null)
-        setWorktrees([])
-        setWorktreesError(null)
-        setWorktreesRoot('')
         return
       }
       const seq = ++requestSeq.current
       setBusy('refresh')
       try {
-        const [statusRes, diffRes, historyRes, remoteRes, worktreesRes] =
+        const [statusRes, diffRes, historyRes, remoteRes] =
           await Promise.allSettled([
             p2Api.gitStatus(conversationId, projectId),
             p2Api.gitDiff(conversationId, projectId),
             p2Api.gitHistory(conversationId, projectId),
             p2Api.gitRemote(conversationId, projectId),
-            listProjectWorktrees(projectId, conversationId),
+            reloadWorktrees(),
           ])
         if (seq !== requestSeq.current) return
-        if (worktreesRes.status === 'fulfilled') {
-          setWorktrees(worktreesRes.value.items)
-          setWorktreesRoot(worktreesRes.value.worktreeRoot)
-          setWorktreesError(null)
-        } else {
-          setWorktrees([])
-          setWorktreesRoot('')
-          setWorktreesError(toolError(worktreesRes.reason))
-        }
         if (statusRes.status === 'rejected') {
           setStatus(null)
           setDiff(null)
@@ -263,12 +274,12 @@ function GitPanel({ conversationId }: { conversationId: string }) {
         setStatus(statusRes.value)
         setSelectedPath(null)
         setDiffPath('')
-        if (diffRes.status === 'fulfilled') {
+        if (diffRes.status === 'fulfilled' && diffRes.value.locationId === statusRes.value.locationId) {
           setDiff(diffRes.value)
           setDiffError(null)
         } else {
           setDiff(null)
-          setDiffError(toolError(diffRes.reason))
+          setDiffError(diffRes.status === 'rejected' ? toolError(diffRes.reason) : '工作树已切换，请刷新 Git 状态。')
         }
         if (historyRes.status === 'fulfilled') {
           setHistory(historyRes.value)
@@ -292,43 +303,15 @@ function GitPanel({ conversationId }: { conversationId: string }) {
         if (seq === requestSeq.current) setBusy(null)
       }
     },
-    [conversationId, projectId, enabled, toast],
+    [conversationId, projectId, toast, reloadWorktrees],
   )
 
   useEffect(() => {
-    setStatus(null)
-    setDiff(null)
-    setDiffPath('')
-    setHistory(null)
-    setError(null)
-    setDiffError(null)
-    setHistoryError(null)
-    setRemote(null)
-    setRemoteError(null)
-    setActionError(null)
-    setNotice(null)
-    setSelectedPath(null)
-    setCommitMessage('')
-    setBranchName('')
-    setSwitchBranchName('')
-    setSwitchConfirm(null)
-    setCompareBase('')
-    setCompareHead('')
-    setCompareView(null)
-    setCompareError(null)
-    setWorktrees([])
-    setWorktreesError(null)
-    setWorktreesRoot('')
-    setWtBranch('')
-    setWtBase('')
-    setWtName('')
-    setWtDelete(null)
-    if (!enabled) return
     void refreshAll()
     return () => {
       requestSeq.current += 1
     }
-  }, [enabled, refreshAll])
+  }, [refreshAll])
 
   const manualRefresh = () => {
     if (busy) return
@@ -336,21 +319,28 @@ function GitPanel({ conversationId }: { conversationId: string }) {
     setNotice(null)
     setCompareError(null)
     setSwitchConfirm(null)
+    void refreshProjection(conversationId)
     void refreshAll()
   }
 
   const toggleDiff = async (filePath: string) => {
-    if (!projectId || busy) return
+    if (!projectId || !status || busy) return
     const target = selectedPath === filePath ? '' : filePath
     setSelectedPath(target || null)
     setDiffError(null)
+    setDiffPath(target)
+    setDiff(null)
     setBusy('diff')
     const seq = ++requestSeq.current
     try {
       const res = await p2Api.gitDiff(conversationId, projectId, target || undefined)
       if (seq !== requestSeq.current) return
+      if (res.locationId !== status.locationId) {
+        toast.warn('工作树已切换', '正在重新读取当前项目的改动。')
+        await refreshAll(true)
+        return
+      }
       setDiff(res)
-      setDiffPath(target)
     } catch (err) {
       if (seq !== requestSeq.current) return
       setDiffError(toolError(err))
@@ -379,6 +369,7 @@ function GitPanel({ conversationId }: { conversationId: string }) {
         scope: { conversationId, projectId },
         action,
         expectedHead: currentHead,
+        expectedLocationId: status.locationId,
         indexDigest: currentDigest,
         ...extra,
       }
@@ -481,7 +472,7 @@ function GitPanel({ conversationId }: { conversationId: string }) {
         await refreshAll(true)
         return
       }
-      if (fresh.head !== status.head || fresh.indexDigest !== status.indexDigest) {
+      if (fresh.locationId !== status.locationId || fresh.head !== status.head || fresh.indexDigest !== status.indexDigest) {
         setSwitchConfirm(null)
         toast.warn('Git 状态已变化，请确认后重试', '已重新读取最新状态。')
         await refreshAll(true)
@@ -497,6 +488,7 @@ function GitPanel({ conversationId }: { conversationId: string }) {
         fromBranch: fresh.branch,
         fromHead: fresh.head,
         indexDigest: fresh.indexDigest,
+        locationId: fresh.locationId,
       })
     } catch (err) {
       setSwitchConfirm(null)
@@ -525,6 +517,7 @@ function GitPanel({ conversationId }: { conversationId: string }) {
       if (
         !fresh.head ||
         fresh.head !== switchConfirm.fromHead ||
+        fresh.locationId !== switchConfirm.locationId ||
         fresh.indexDigest !== switchConfirm.indexDigest
       ) {
         setSwitchConfirm(null)
@@ -536,6 +529,7 @@ function GitPanel({ conversationId }: { conversationId: string }) {
         scope: { conversationId, projectId },
         action: 'switch_branch',
         expectedHead: fresh.head,
+        expectedLocationId: fresh.locationId,
         indexDigest: fresh.indexDigest,
         branch: target,
       })
@@ -547,6 +541,7 @@ function GitPanel({ conversationId }: { conversationId: string }) {
       setSwitchConfirm(null)
       setSwitchBranchName('')
       toast.success(summary, target)
+      void refreshProjection(conversationId)
       await refreshAll(true)
     } catch (err) {
       setSwitchConfirm(null)
@@ -567,96 +562,6 @@ function GitPanel({ conversationId }: { conversationId: string }) {
     } finally {
       setBusy(null)
     }
-  }
-
-  const submitWorktree = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    if (!projectId || busy) return
-    const branch = wtBranch.trim()
-    const name = wtName.trim()
-    const base = wtBase.trim()
-    if (!branch) {
-      toast.warn('请填写分支名称', '例如 feature/checkout；本地工作树会在新分支上创建。')
-      return
-    }
-    if (name && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) {
-      toast.warn('工作树名称无效', '名称只能包含字母、数字、点、下划线或连字符，且不能以符号开头。')
-      return
-    }
-    setBusy('worktree-create')
-    setActionError(null)
-    setNotice(null)
-    setWtDelete(null)
-    try {
-      const res = await createProjectWorktree(projectId, {
-        branch,
-        ...(name ? { name } : {}),
-        ...(base ? { base } : {}),
-        conversationId,
-      })
-      const summary = `已创建本地工作树 ${res.worktree.branch ?? res.worktree.id}`
-      setNotice(summary)
-      toast.success(summary, res.worktree.path)
-      setWtBranch('')
-      setWtBase('')
-      setWtName('')
-      await refreshAll(true)
-    } catch (err) {
-      setActionError({ message: `创建本地工作树失败：${toolError(err)}` })
-      toast.error('创建本地工作树失败', err)
-    } finally {
-      setBusy(null)
-    }
-  }
-
-  const confirmDeleteWorktree = async () => {
-    if (!projectId || !wtDelete || busy) return
-    const item = wtDelete.item
-    if (!item.head) {
-      setWtDelete(null)
-      toast.warn('无法删除本地工作树', '工作树缺少 HEAD，无法校验 expectedHead。')
-      return
-    }
-    setBusy(`worktree-delete:${item.id}`)
-    setActionError(null)
-    setNotice(null)
-    try {
-      const res = await deleteProjectWorktree(projectId, item.id, {
-        expectedHead: item.head,
-        confirm: true,
-        ...(wtDelete.force ? { force: true } : {}),
-      })
-      const summary = `已删除本地工作树 ${item.branch ?? res.path}（分支保留）`
-      setNotice(summary)
-      toast.success('已删除本地工作树', item.branch ?? res.path)
-      setWtDelete(null)
-      await refreshAll(true)
-    } catch (err) {
-      setWtDelete(null)
-      setActionError({ message: `删除本地工作树失败：${toolError(err)}` })
-      toast.error('删除本地工作树失败', err)
-      await refreshAll(true)
-    } finally {
-      setBusy(null)
-    }
-  }
-
-  const copyWorktreePath = async (item: StudioWorktreeItem) => {
-    try {
-      await copyText(item.path)
-      toast.success('已复制工作树路径', item.path)
-    } catch {
-      toast.error('复制路径失败', '当前环境无法写入剪贴板，请手动选择路径复制。')
-    }
-  }
-
-  const openTerminalForWorktree = (item: StudioWorktreeItem) => {
-    requestOpenTerminalForWorktree({
-      conversationId,
-      projectId,
-      worktreeId: item.isMain ? '' : item.id,
-    })
-    actions.setBenchTab('terminal')
   }
 
   const submitCompare = async (event: FormEvent<HTMLFormElement>) => {
@@ -685,6 +590,13 @@ function GitPanel({ conversationId }: { conversationId: string }) {
       setBusy(null)
     }
   }
+
+  useEffect(() => {
+    if (busy === 'diff' || !selectedPath) return
+    const panel = patchRef.current
+    if (!panel) return
+    panel.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [busy, selectedPath, diff])
 
   const diffLines = useMemo(() => {
     const raw = diff?.diff ?? ''
@@ -728,20 +640,6 @@ function GitPanel({ conversationId }: { conversationId: string }) {
     }
   }
 
-  if (!enabled) {
-    return (
-      <div className="mt">
-        <div className="mt-empty" role="status">
-          <span className="mt-empty__icon">
-            <GitBranch size={22} aria-hidden="true" />
-          </span>
-          <strong>Git 不可用</strong>
-          <span>当前服务未启用 Git 能力。</span>
-        </div>
-      </div>
-    )
-  }
-
   const busyNow = busy !== null
   const dirty = status ? isDirtyStatus(status) : false
   const switchBlockedReason = !status
@@ -753,9 +651,9 @@ function GitPanel({ conversationId }: { conversationId: string }) {
         : null
 
   return (
-    <div className="mt" aria-label="Git 工作台">
+    <div className="mt mt-git" aria-label="Git 工作台">
       <div className="mt-bar">
-        <ProjectSelect projects={projects} value={projectId} onChange={selectProject} />
+        {projectPicker}
         <span className="mt-grow" />
         <button
           type="button"
@@ -810,7 +708,7 @@ function GitPanel({ conversationId }: { conversationId: string }) {
               </span>
               <strong>还没有 Git 状态</strong>
               <span>
-                {projects.length === 0
+                {!projectId
                   ? '当前会话没有关联项目。请先在会话中添加项目。'
                   : '选择项目后会自动读取分支、工作树与提交历史。'}
               </span>
@@ -822,32 +720,23 @@ function GitPanel({ conversationId }: { conversationId: string }) {
           {error ? <Notice tone="error">{error}</Notice> : null}
           {notice ? <Notice tone="ok">{notice}</Notice> : null}
 
-          <section className="mt-card" aria-label="工作树状态">
+          <section className="mt-card mt-changes" aria-label="工作树状态">
             <div className="mt-card__head">
               <h4 className="mt-title">
-                <GitBranch size={14} aria-hidden="true" /> 工作树
+                <GitBranch size={14} aria-hidden="true" /> {rootKindLabel(status.rootKind)}
               </h4>
-              <Pill tone="blue">{status.branch || 'HEAD'}</Pill>
-              <Pill tone={dirty ? 'warn' : 'ok'}>{dirty ? '有改动' : '干净'}</Pill>
+              <code className="mt-branch ellipsis" title={status.branch}>{status.branch || 'HEAD'}</code>
+              <span className="mt-meta-text" title={`HEAD ${status.head || '无提交'} · 索引 ${status.indexDigest}`}>
+                {status.head?.slice(0, 7)}
+              </span>
               <span className="mt-grow" />
-              <span className="mt-meta-text">
-                HEAD{' '}
-                <code className="mt-code" title={status.head}>
-                  {status.head ? status.head.slice(0, 7) : '（无提交）'}
-                </code>
-              </span>
-              <span className="mt-meta-text">
-                索引{' '}
-                <code className="mt-code" title={status.indexDigest}>
-                  {status.indexDigest.slice(0, 8)}
-                </code>
-              </span>
+              {dirty ? <span className="mt-change-count">{status.files.length} 个改动</span> : null}
             </div>
             {status.files.length === 0 ? (
               <p className="mt-muted mt-small">工作树干净，没有未提交的改动。</p>
             ) : (
               <ul className="mt-files mt-git-files">
-                {status.files.map((file) => (
+                {(diff && !diffPath ? diff.files : status.files).map((file) => (
                   <li
                     key={file.path}
                     className="mt-file"
@@ -903,6 +792,52 @@ function GitPanel({ conversationId }: { conversationId: string }) {
             )}
           </section>
 
+          {dirty || diffError ? (
+            <section className="mt-card mt-patch" aria-label="Diff" ref={patchRef}>
+              <div className="mt-card__head">
+                <h4 className="mt-title">
+                  <FileDiff size={14} aria-hidden="true" /> 补丁
+                </h4>
+                <span className="mt-patch-file ellipsis" title={diffPath}>{diffPath || '全部改动'}</span>
+                {diffPath ? (
+                  <button
+                    type="button"
+                    className="mt-icon-btn"
+                    onClick={() => void toggleDiff(diffPath)}
+                    disabled={busyNow}
+                    aria-label="查看全部 Diff"
+                    title="查看全部 Diff"
+                  >
+                    <X size={14} aria-hidden="true" />
+                  </button>
+                ) : null}
+                <span className="mt-grow" />
+                {busy === 'diff' ? <LoaderCircle size={14} className="mt-spin" aria-hidden="true" /> : null}
+              </div>
+              {diffError ? <Notice tone="error">{diffError}</Notice> : null}
+              {diffLines.length > 0 ? (
+                <>
+                  <div key={diffPath} className="mt-diff" role="region" aria-label="Git 补丁内容" tabIndex={0}>
+                    {diffLines.slice(0, DIFF_LINE_LIMIT).map((line, index) => (
+                      <span key={index} className="mt-diff__line" data-kind={diffLineKind(line)}>
+                        {line.length > 0 ? line : '\u00a0'}
+                      </span>
+                    ))}
+                  </div>
+                  {diffLines.length > DIFF_LINE_LIMIT ? (
+                    <small className="mt-muted">
+                      Diff 较长，仅显示前 {DIFF_LINE_LIMIT} 行（共 {diffLines.length} 行）。
+                    </small>
+                  ) : null}
+                </>
+              ) : (
+                <p className="mt-muted mt-small">
+                  {busy === 'diff' ? '正在读取补丁…' : diffError ? '补丁未载入。' : '当前路径没有可显示的文本补丁。'}
+                </p>
+              )}
+            </section>
+          ) : null}
+
           <section className="mt-card mt-remote-card" aria-label="远端与 PR">
             <div className="mt-card__head">
               <h4 className="mt-title">
@@ -925,12 +860,7 @@ function GitPanel({ conversationId }: { conversationId: string }) {
                 </p>
               ) : null
             ) : !remote.remote ? (
-              <>
-                <Notice tone="info">仅本地仓库，未配置远端</Notice>
-                <p className="mt-muted mt-small">
-                  未检测到 git remote（不会自动 fetch 或 push）。当前无法生成 compare 或新建 PR 网页链接，也不代表代码已推送到任何远端。
-                </p>
-              </>
+              <p className="mt-muted mt-small">仅本地仓库，未配置远端</p>
             ) : (
               <>
                 <div className="mt-remote-grid">
@@ -1072,268 +1002,16 @@ function GitPanel({ conversationId }: { conversationId: string }) {
             )}
           </section>
 
-          <section className="mt-card mt-wt-card" aria-label="本地工作树">
-            <div className="mt-card__head">
-              <h4 className="mt-title">
-                <FolderGit2 size={14} aria-hidden="true" /> 本地工作树
-              </h4>
-              <Pill tone="neutral">{worktrees.length} 个</Pill>
-              <Pill tone="neutral">本机 Git</Pill>
-              <span className="mt-grow" />
-              {busy?.startsWith('worktree') ? (
-                <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
-              ) : null}
-            </div>
-            {worktreesError ? <Notice tone="error">{worktreesError}</Notice> : null}
-            {worktrees.length === 0 && !worktreesError ? (
-              <p className="mt-muted mt-small">
-                {busy === 'refresh' ? '正在读取真实 git worktree 列表…' : '尚未读取本地工作树。'}
-              </p>
-            ) : null}
-            {worktrees.length > 0 ? (
-              <ul className="mt-wt-list" aria-label="本地工作树列表">
-                {worktrees.map((item) => (
-                  <li
-                    key={item.id}
-                    className="mt-wt-row"
-                    data-dirty={item.dirty ? 'true' : undefined}
-                    data-main={item.isMain ? 'true' : undefined}
-                  >
-                    <div className="mt-wt-row__head">
-                      <GitBranch size={13} aria-hidden="true" />
-                      <Pill tone={item.branch ? 'blue' : 'neutral'}>
-                        {item.branch ?? (item.detached ? 'detached HEAD' : 'HEAD')}
-                      </Pill>
-                      <Pill tone={item.isMain ? 'accent' : item.managed ? 'ok' : 'warn'}>
-                        {item.isMain ? '主工作树' : item.managed ? '受控' : '未受控'}
-                      </Pill>
-                      <Pill tone={item.dirty ? 'warn' : 'ok'}>
-                        {item.dirty ? '有未提交' : '干净'}
-                      </Pill>
-                      {item.inUse ? <Pill tone="danger">使用中</Pill> : null}
-                      {item.locked ? <Pill tone="warn">已锁定</Pill> : null}
-                      <span className="mt-grow" />
-                      <span className="mt-meta-text">
-                        HEAD{' '}
-                        <code className="mt-code" title={item.head ?? ''}>
-                          {item.head ? item.head.slice(0, 7) : '—'}
-                        </code>
-                      </span>
-                    </div>
-                    <div className="mt-wt-path">
-                      <code className="mt-code" title={item.path}>
-                        {item.path}
-                      </code>
-                    </div>
-                    <div className="mt-wt-actions">
-                      <button
-                        type="button"
-                        className="mt-mini"
-                        onClick={() => void copyWorktreePath(item)}
-                        disabled={busyNow}
-                        title="复制工作树绝对路径"
-                      >
-                        <Copy size={11} aria-hidden="true" />
-                        复制路径
-                      </button>
-                      <button
-                        type="button"
-                        className="mt-mini"
-                        onClick={() => openTerminalForWorktree(item)}
-                        disabled={busyNow}
-                        title="在终端标签页中打开该工作树（主工作区或受控 linked worktree）"
-                      >
-                        <Terminal size={11} aria-hidden="true" />
-                        打开终端
-                      </button>
-                      <button
-                        type="button"
-                        className="mt-mini mt-mini--danger"
-                        onClick={() => setWtDelete({ item, force: false })}
-                        disabled={busyNow || !item.canDelete || !item.head}
-                        title={
-                          !item.canDelete
-                            ? item.deleteBlockedReason ?? '不能删除该工作树'
-                            : item.dirty
-                              ? '工作树有未提交改动，需二次确认并显式选择强制删除'
-                              : '删除受控 linked worktree（保留分支）'
-                        }
-                        aria-label={`删除工作树 ${item.branch ?? item.id}`}
-                      >
-                        <Trash2 size={11} aria-hidden="true" />
-                        删除
-                      </button>
-                    </div>
-                    {item.deleteBlockedReason && !item.isMain ? (
-                      <small className="mt-muted mt-wt-blocked">{item.deleteBlockedReason}</small>
-                    ) : null}
-                    {wtDelete?.item.id === item.id ? (
-                      <div className="mt-confirm" role="group" aria-label="确认删除本地工作树">
-                        <div className="mt-confirm__head">
-                          <strong>确认删除工作树 {item.branch ?? item.id}？</strong>
-                          <Pill tone="warn">需确认</Pill>
-                        </div>
-                        <p className="mt-confirm__text">
-                          将执行 <code>git worktree remove</code> 删除 <code>{item.path}</code>；
-                          分支 <code>{item.branch ?? '（detached）'}</code> 会保留。
-                          {item.dirty
-                            ? ' 注意：该工作树有未提交改动，强制删除会永久丢弃这些改动，不会自动 force。'
-                            : ''}
-                        </p>
-                        {item.dirty ? (
-                          <label className="mt-wt-force">
-                            <input
-                              type="checkbox"
-                              checked={wtDelete.force}
-                              onChange={(event) =>
-                                setWtDelete((current) =>
-                                  current
-                                    ? { ...current, force: event.target.checked }
-                                    : current,
-                                )
-                              }
-                              disabled={busyNow}
-                            />
-                            <span>我已知晓会丢弃未提交改动，显式传入 force 强制删除</span>
-                          </label>
-                        ) : null}
-                        <div className="mt-confirm__actions">
-                          <button
-                            type="button"
-                            className="mt-btn"
-                            onClick={() => setWtDelete(null)}
-                            disabled={busyNow}
-                          >
-                            取消
-                          </button>
-                          <button
-                            type="button"
-                            className="mt-btn mt-btn-danger"
-                            onClick={() => void confirmDeleteWorktree()}
-                            disabled={busyNow}
-                          >
-                            {busy === `worktree-delete:${item.id}` ? (
-                              <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
-                            ) : (
-                              <Trash2 size={14} aria-hidden="true" />
-                            )}
-                            确认删除
-                          </button>
-                        </div>
-                      </div>
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-            <div className="mt-divider" role="separator" />
-            <form className="mt-form mt-form--compact mt-wt-form" onSubmit={(event) => void submitWorktree(event)}>
-              <label className="mt-field">
-                <span>新分支名称</span>
-                <input
-                  className="mt-input"
-                  value={wtBranch}
-                  onChange={(event) => setWtBranch(event.target.value)}
-                  placeholder="feature/checkout"
-                  aria-label="工作树新分支名称"
-                  maxLength={120}
-                  disabled={busyNow}
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-              </label>
-              <label className="mt-field">
-                <span>基准 base（可选）</span>
-                <input
-                  className="mt-input"
-                  value={wtBase}
-                  onChange={(event) => setWtBase(event.target.value)}
-                  placeholder="main / HEAD"
-                  aria-label="工作树基准 base"
-                  maxLength={128}
-                  disabled={busyNow}
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-              </label>
-              <label className="mt-field">
-                <span>名称（可选，决定目录）</span>
-                <input
-                  className="mt-input"
-                  value={wtName}
-                  onChange={(event) => setWtName(event.target.value)}
-                  placeholder="checkout-wt"
-                  aria-label="工作树名称"
-                  maxLength={48}
-                  disabled={busyNow}
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-              </label>
-              <div className="mt-form__actions mt-wt-form__actions">
-                <button
-                  type="submit"
-                  className="mt-btn mt-primary"
-                  disabled={busyNow || wtBranch.trim().length === 0}
-                >
-                  {busy === 'worktree-create' ? (
-                    <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
-                  ) : (
-                    <GitBranchPlus size={14} aria-hidden="true" />
-                  )}
-                  创建本地工作树
-                </button>
-              </div>
-            </form>
-            <small className="mt-muted">
-              只列出真实 <code>git worktree list</code> 结果；创建仅落在本项目受控 worktree_root 下，不覆盖已有分支或路径，失败自动清理；删除仅限受控 linked worktree，需二次确认且保留分支，有活动任务/终端或未提交改动时会被拒绝。
-              {worktreesRoot ? ` 允许根：${worktreesRoot}` : ''}
-            </small>
-          </section>
-
-          <section className="mt-card" aria-label="Diff">
-            <div className="mt-card__head">
-              <h4 className="mt-title">
-                <FileDiff size={14} aria-hidden="true" /> Diff
-              </h4>
-              <Pill tone="neutral">{diffPath || '全部改动'}</Pill>
-              {diffPath ? (
-                <button
-                  type="button"
-                  className="mt-icon-btn"
-                  onClick={() => void toggleDiff(diffPath)}
-                  disabled={busyNow}
-                  aria-label="查看全部 Diff"
-                  title="查看全部 Diff"
-                >
-                  <X size={14} aria-hidden="true" />
-                </button>
-              ) : null}
-              <span className="mt-grow" />
-              {busy === 'diff' ? <LoaderCircle size={14} className="mt-spin" aria-hidden="true" /> : null}
-            </div>
-            {diffError ? <Notice tone="error">{diffError}</Notice> : null}
-            {diffLines.length > 0 ? (
-              <>
-                <div className="mt-diff" role="region" aria-label="Git 补丁内容" tabIndex={0}>
-                  {diffLines.slice(0, DIFF_LINE_LIMIT).map((line, index) => (
-                    <span key={index} className="mt-diff__line" data-kind={diffLineKind(line)}>
-                      {line.length > 0 ? line : '\u00a0'}
-                    </span>
-                  ))}
-                </div>
-                {diffLines.length > DIFF_LINE_LIMIT ? (
-                  <small className="mt-muted">
-                    Diff 较长，仅显示前 {DIFF_LINE_LIMIT} 行（共 {diffLines.length} 行）。
-                  </small>
-                ) : null}
-              </>
-            ) : (
-              <p className="mt-muted mt-small">
-                {diffError ? 'Diff 读取失败。' : '没有可显示的 Diff（工作树可能干净，或该路径没有改动）。'}
-              </p>
-            )}
-          </section>
+          <ProjectWorktrees
+            projectId={projectId}
+            conversationId={conversationId}
+            locationId={status.locationId}
+            listing={listing}
+            busy={busy}
+            setBusy={setBusy}
+            onRefresh={() => refreshAll(true)}
+            dirty={dirty}
+          />
 
           <section className="mt-card" aria-label="比较">
             <div className="mt-card__head">

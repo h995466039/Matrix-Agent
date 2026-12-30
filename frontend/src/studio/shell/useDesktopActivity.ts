@@ -1,5 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useStudio } from '../store'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
+import { useStudio, useStudioStore } from '../store'
 import {
   desktopBridge,
   isDesktopShell,
@@ -24,9 +32,11 @@ function isWindowInBackground(): boolean {
 
 /**
  * Desktop shell integration shared by the Studio chrome:
- * - pushes the active generation/attempt summary to the Tauri close gate;
+ * - pushes the active generation/attempt summary and unsaved editor count to
+ *   the Tauri close gate;
  * - shows the Studio-style close confirmation when a close request arrives
- *   while tasks are running (title bar, PageDialog, Alt+F4, OS close);
+ *   while tasks are running or editor files are unsaved (title bar,
+ *   PageDialog, Alt+F4, OS close);
  * - emits real system notifications for background task transitions and
  *   clears the unread title marker when the window is focused/clicked.
  */
@@ -37,20 +47,29 @@ export function useDesktopActivity() {
   const activeTab = useStudio((state) => state.activeTab)
   const pendingToolCalls = useStudio((state) => state.pendingToolCalls)
   const booted = useStudio((state) => state.booted)
+  const store = useStudioStore()
+  const editorBuffers = store.editorBuffers
+  const dirtyCount = useSyncExternalStore(
+    editorBuffers.subscribe,
+    editorBuffers.getDirtyCount,
+    editorBuffers.getDirtyCount,
+  )
+  const hasUnsaved = dirtyCount > 0
 
   const tasks = useMemo(
     () => collectActiveTasks({ projections, conversations, sending, activeTab }),
     [projections, conversations, sending, activeTab],
   )
+  const shouldGateClose = tasks.busy || hasUnsaved
 
   const [closePromptOpen, setClosePromptOpen] = useState(false)
-  const tasksRef = useRef(tasks)
-  tasksRef.current = tasks
+  const shouldGateCloseRef = useRef(shouldGateClose)
+  shouldGateCloseRef.current = shouldGateClose
 
   // Push busy state so Rust can decide whether CloseRequested must be gated.
   useLayoutEffect(() => {
-    desktopBridge()?.setBusy?.(tasks.busy)
-  }, [tasks.busy])
+    desktopBridge()?.setBusy?.(shouldGateClose)
+  }, [shouldGateClose])
 
   useEffect(
     () => () => {
@@ -62,7 +81,7 @@ export function useDesktopActivity() {
   useEffect(() => {
     const unsubscribe = onDesktopCloseRequested(() => {
       const bridge = desktopBridge()
-      if (!tasksRef.current.busy) {
+      if (!shouldGateCloseRef.current) {
         // The host still had busy=true from a previous tick; let it close.
         if (bridge?.confirmClose) void bridge.confirmClose()
         else bridge?.close?.()
@@ -73,23 +92,24 @@ export function useDesktopActivity() {
     return unsubscribe
   }, [])
 
-  // Tasks finished while the confirmation is visible: drop the stale prompt.
+  // Tasks finished and every file saved while the confirmation is visible:
+  // drop the stale prompt.
   useEffect(() => {
-    if (!closePromptOpen || tasks.busy) return
+    if (!closePromptOpen || shouldGateClose) return
     setClosePromptOpen(false)
     desktopBridge()?.cancelClose?.()
-  }, [closePromptOpen, tasks.busy])
+  }, [closePromptOpen, shouldGateClose])
 
-  // Browser fallback: let the browser show its own leave confirmation.
+  // The browser supplies its own confirmation for the same close conditions.
   useEffect(() => {
-    if (!tasks.busy || isDesktopShell() || typeof window === 'undefined') return
+    if (!shouldGateClose || isDesktopShell() || typeof window === 'undefined') return
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
       event.preventDefault()
       event.returnValue = ''
     }
     window.addEventListener('beforeunload', onBeforeUnload)
     return () => window.removeEventListener('beforeunload', onBeforeUnload)
-  }, [tasks.busy])
+  }, [shouldGateClose])
 
   const cancelClosePrompt = useCallback(() => {
     setClosePromptOpen(false)
@@ -164,6 +184,7 @@ export function useDesktopActivity() {
 
   return {
     tasks,
+    dirtyCount,
     closePromptOpen,
     cancelClosePrompt,
     confirmClosePrompt,

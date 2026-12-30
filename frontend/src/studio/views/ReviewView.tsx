@@ -37,6 +37,7 @@ import {
 } from './SharedBits'
 import { useStudioActions, useStudioStore } from '../store'
 import { requestBenchFocus } from '../bench/benchFocus'
+import { useFeatureFlag } from '../tools/shared'
 import {
   buildReviewNotesDraftText,
   listReviewNotes,
@@ -56,6 +57,7 @@ import {
   accessLabel,
   activeAttempts,
   attemptOutcomeLabel,
+  changeEvidenceForAttempt,
   decisionActionLabel,
   deliveryGateBlockers,
   deliveryStateLabel,
@@ -69,6 +71,7 @@ import {
   planStateLabel,
   shortHash,
   shortId,
+  sortedAttempts,
   sortedDeliveries,
   sortedDeliveryDecisions,
   sortedSteps,
@@ -229,6 +232,7 @@ export default function ReviewView({ projection, conversationId, onChanged }: Re
   const runner = useActionRunner(onChanged)
   const actions = useStudioActions()
   const store = useStudioStore()
+  const gitEnabled = useFeatureFlag('git')
   const [reworkStepId, setReworkStepId] = useState('')
   const [reworkReason, setReworkReason] = useState('')
   const [revisionReason, setRevisionReason] = useState('')
@@ -323,6 +327,14 @@ export default function ReviewView({ projection, conversationId, onChanged }: Re
 
   const delivery = projection.currentDelivery ?? null
   const plan = projection.plan ?? null
+  const hasChangeEvidence = sortedAttempts(projection.attempts).some((attempt) =>
+    Boolean(changeEvidenceForAttempt(projection, attempt.id)),
+  )
+  const hasNotes = notes.length > 0 || (notesSummary?.total ?? 0) > 0
+  const isEmptyReview =
+    !notesLoading && !notesError && !hasNotes && !hasChangeEvidence
+  const showLocalGit =
+    isEmptyReview && projection.members.length > 0 && gitEnabled && projection.replay?.mode !== 'replay'
   const readOnly = isReadOnlyConversation(projection)
   const busy = runner.busy !== null
   const revision = projection.conversation.revision
@@ -385,9 +397,21 @@ export default function ReviewView({ projection, conversationId, onChanged }: Re
               交付门禁 · {gateEnabled ? (blockers.length ? `${blockers.length} 项阻塞` : '已启用') : '未启用'}
             </ToneBadge>
           </div>
+          {showLocalGit ? (
+            <div className="ev-empty-git">
+              <p className="ev-muted">交付前可先查看并核对本地未提交的 Git 改动。</p>
+              <button
+                type="button"
+                className="ev-btn ev-btn--sm"
+                onClick={() => actions.setBenchTab('git')}
+              >
+                查看本地 Git 改动
+              </button>
+            </div>
+          ) : null}
         </EmptyCard>
-        {notesCard}
-        {!hasReviewTodos ? (
+        {isEmptyReview ? null : notesCard}
+        {!hasReviewTodos && !isEmptyReview ? (
           <p className="ev-review-quiet-line">当前没有待决定事项或恢复核对。</p>
         ) : null}
       </div>

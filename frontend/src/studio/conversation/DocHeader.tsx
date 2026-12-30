@@ -260,7 +260,10 @@ export default function DocHeader({
     ? draftTitle
     : conversation?.title?.trim() || listTitle
   const title = cleanTitle(rawTitle) || (isDraft || rawTitle ? rawTitle : loading ? '正在载入会话…' : '未命名会话')
-  const branch = isDraft ? draftBranch : projection?.bindings.find((binding) => binding.branch)?.branch
+  // Live checkout information is shown in the status bar. Historical execution
+  // bindings can reference a previous checkout, so only use them for older servers.
+  const branch = isDraft ? draftBranch : projection?.studio?.checkouts ? undefined
+    : projection?.bindings.find((binding) => binding.branch)?.branch
   const identifier = isDraft ? '草稿' : conversation?.code || conversation?.id
   const branchLabel = branch || identifier?.replace(/^CNV-/, '')
   const branchTitle = [branch ? `分支 ${branch}` : '', isDraft ? '草稿（未发送）' : `会话 ${conversation?.id ?? ''}`]

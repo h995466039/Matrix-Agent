@@ -69,6 +69,9 @@ export interface DraftSkillBinding {
 }
 
 export interface DraftState {
+  /** A closed draft stays searchable without reopening on every restart. */
+  closedAt?: number
+  initialPermission?: StudioSessionPermissionMode
   body: string
   targetKey: string | null
   modelId: string | null
@@ -121,6 +124,8 @@ export interface StudioState {
   navOpen: boolean
   benchOpen: boolean
   benchTab: BenchTab
+  benchSection?: 'worktrees' | { locationId: string; path: string }
+  toolProjectPins: Record<string, { git?: string; editor?: string }>
   navWidth: number
   benchWidth: number
   theme: StudioTheme
@@ -151,7 +156,7 @@ export interface StudioState {
 export interface StudioActions {
   boot: () => Promise<void>
   refreshConversations: () => Promise<void>
-  refreshProjects: () => Promise<void>
+  refreshProjects: (registered?: Project) => Promise<void>
   refreshTargets: () => Promise<void>
   refreshProjection: (conversationId?: string) => Promise<ConversationProjection | null>
   refreshPendingToolCalls: () => Promise<void>
@@ -199,7 +204,8 @@ export interface StudioActions {
   attachProjects: (projectIds: string[], purpose?: string) => Promise<void>
   setBenchCompact: (compact: boolean) => void
   syncSystemOneBench: (enabled: boolean) => void
-  setBenchTab: (tab: BenchTab) => void
+  setBenchTab: (tab: BenchTab, section?: StudioState['benchSection']) => void
+  pinToolProject: (tab: string, tool: 'git' | 'editor', projectId: string) => void
   toggleBench: (force?: boolean) => void
   toggleNav: (force?: boolean) => void
   setNavWidth: (width: number) => void

@@ -36,6 +36,7 @@ import {
   type BranchForkWorktreeInput,
 } from './conversation-branch.js'
 import { requireStudioConversationRow, withStudioIdempotency } from './http.js'
+import { conversationProject, linkedCheckout } from './conversation-worktree.js'
 
 export type StudioSpaceTreeMode = 'base' | 'space'
 
@@ -1247,6 +1248,11 @@ export class StudioSpaceService {
     const initial = this.conversationRow(conversationId)
     this.requireWritableConversation(initial)
     this.requireConversationRevision(initial, input.expectedConversationRevision)
+    if (input.space && linkedCheckout(this.db, conversationId)) {
+      throw new ApiError(409, 'INVALID_STATE_TRANSITION',
+        '此会话已固定到本地工作树。请新建会话来绑定协作空间。',
+        'This conversation is attached to a local worktree. Use another conversation to bind a space.')
+    }
     const now = nowIso()
 
     if (input.space === null) {
@@ -1510,7 +1516,7 @@ export class StudioSpaceService {
     try {
       for (const member of preflight.members) {
         const project = this.requireProjectForWorktree(member.project_id)
-        const baseCommit = await this.resolveForkBaseCommit(conversationId, source.space_id, project)
+        const baseCommit = await this.resolveForkBaseCommit(conversationId, project)
         const nonce = sanitizeBranchToken(makeId('W'), 'w', 10).toLowerCase()
         const conversationToken = sanitizeBranchToken(newId, 'fork', 40).toLowerCase()
         const projectToken = sanitizeBranchToken(project.code, 'project', 32) || 'project'
@@ -1655,9 +1661,19 @@ export class StudioSpaceService {
 
   private async resolveForkBaseCommit(
     sourceConversationId: string,
-    sourceSpaceId: string | null,
     project: StudioProjectRow,
   ): Promise<string> {
+    const location = conversationProject(this.db, sourceConversationId, project.id)
+    if (location.rootKind !== 'project_root') {
+      const head = await resolveWorktreeHeadCommit(location.path)
+      if (head) return head
+      throw worktreeError(
+        'INVALID_STATE_TRANSITION',
+        '无法读取会话工作树的 HEAD，请检查工作树后再派生。',
+        'Cannot read the current checkout HEAD for a new fork.',
+        { projectId: project.id, conversationId: sourceConversationId },
+      )
+    }
     const binding = this.db
       .prepare(
         `SELECT worktree_path FROM harness_bindings
@@ -1669,35 +1685,6 @@ export class StudioSpaceService {
     if (binding?.worktree_path && fs.existsSync(path.join(binding.worktree_path, '.git'))) {
       const head = await resolveWorktreeHeadCommit(binding.worktree_path)
       if (head) return head
-    }
-    const forkRow = this.db
-      .prepare('SELECT worktrees_json FROM studio_forks WHERE conversation_id = ?')
-      .get(sourceConversationId) as { worktrees_json: string } | undefined
-    if (forkRow) {
-      const entries = parseJson<
-        Array<{ projectId?: unknown; worktreePath?: unknown }>
-      >(forkRow.worktrees_json, [])
-      const entry = Array.isArray(entries)
-        ? entries.find((item) => item && item.projectId === project.id)
-        : undefined
-      if (typeof entry?.worktreePath === 'string' && fs.existsSync(path.join(entry.worktreePath, '.git'))) {
-        const head = await resolveWorktreeHeadCommit(entry.worktreePath)
-        if (head) return head
-      }
-    }
-    if (sourceSpaceId) {
-      const spaceWorktree = this.db
-        .prepare(
-          'SELECT worktree_path FROM studio_space_worktrees WHERE space_id = ? AND project_id = ?',
-        )
-        .get(sourceSpaceId, project.id) as { worktree_path: string } | undefined
-      if (
-        spaceWorktree?.worktree_path &&
-        fs.existsSync(path.join(spaceWorktree.worktree_path, '.git'))
-      ) {
-        const head = await resolveWorktreeHeadCommit(spaceWorktree.worktree_path)
-        if (head) return head
-      }
     }
     return resolveProjectHeadCommit(project)
   }

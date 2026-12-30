@@ -6,6 +6,7 @@ import {
   CircleAlert,
   Clock,
   Folder,
+  FolderCheck,
   Inbox,
   LibraryBig,
   LoaderCircle,
@@ -43,31 +44,27 @@ import {
   conversationTargetIdentity,
 } from '../conversation/targetIdentity'
 
-const FIT_RANK: Record<string, number> = {
-  projects: 3,
-  repoList: 4,
-  botList: 5,
-  agentList: 6,
-}
-
-function useNavSection(name: string) {
-  const key = `matrix.studio.nav.${name}`
-  const [open, setOpen] = useState(() => {
+function useNavSection(name: string, hasRows: boolean) {
+  const key = 'matrix.studio.nav.' + name
+  const [preference, setPreference] = useState<boolean | null>(() => {
     try {
-      return localStorage.getItem(key) !== 'collapsed'
+      const value = localStorage.getItem(key)
+      if (value === 'collapsed') return false
+      if (value === 'open') return true
     } catch {
-      return true
+      // Use the live list when browser storage isn't available.
     }
+    return null
   })
-  useEffect(() => {
+  const setOpen = (next: boolean) => {
+    setPreference(next)
     try {
-      if (open) localStorage.removeItem(key)
-      else localStorage.setItem(key, 'collapsed')
+      localStorage.setItem(key, next ? 'open' : 'collapsed')
     } catch {
       // The current window still remembers the user's choice.
     }
-  }, [key, open])
-  return [open, setOpen] as const
+  }
+  return [preference ?? hasRows, setOpen] as const
 }
 
 interface FitRow {
@@ -128,6 +125,7 @@ function fitSidebarDom(tree: HTMLElement | null, priorityList: string): void {
   // to measure it would reflow the whole tree on each streaming update.
   const treeStyle = getComputedStyle(tree)
   const rowHeight = parseFloat(treeStyle.getPropertyValue('--nav-row'))
+  const sessionHeight = parseFloat(treeStyle.getPropertyValue('--nav-session')) || rowHeight
   const botHeight = parseFloat(treeStyle.getPropertyValue('--nav-bot'))
   const childHeight = parseFloat(treeStyle.getPropertyValue('--nav-child'))
   let space = tree.clientHeight - parseFloat(treeStyle.paddingTop) - parseFloat(treeStyle.paddingBottom)
@@ -140,6 +138,8 @@ function fitSidebarDom(tree: HTMLElement | null, priorityList: string): void {
   }
 
   const choices: FitChoice[] = []
+  let extraProjects = 0
+  let extraSessions = 0
   for (const rec of rows) {
     const { row, group, branch, children } = rec
     const first = children.find((child) => child === document.activeElement)
@@ -150,14 +150,18 @@ function fitSidebarDom(tree: HTMLElement | null, priorityList: string): void {
     const focused =
       (Boolean(branch?.id) && branch?.id === priorityList) ||
       (section === priorityList && row === group.firstElementChild)
-    const active =
-      row.matches('[aria-current="true"]') ||
+    const active = row.matches('[aria-current="true"], [data-operation="true"]') ||
       Boolean(row.querySelector('[aria-pressed="true"], [data-active="true"]'))
-    let rank = FIT_RANK[section] ?? 6
+    let rank = section === 'botList' ? 6 : 7
     if (focused || row.contains(document.activeElement)) rank = 0
     else if (active || row === group.firstElementChild) rank = 1
-    else if (branch) rank = 2
-    const cost = row.classList.contains('bot-node') ? botHeight + (first ? childHeight : 0) : rowHeight
+    else if (branch || row.dataset.status === 'approval') rank = 2
+    // Share the remaining area between repositories and recent activity.
+    else if (section === 'repoList') rank = 3 + extraProjects++ * 2
+    else if (section === 'projects') rank = 3 + extraSessions++
+    let cost = rowHeight
+    if (row.classList.contains('bot-node')) cost = botHeight + (first ? childHeight : 0)
+    if (row.classList.contains('session')) cost = sessionHeight
     choices.push({ element: row, cost, rank })
     for (const child of children) {
       if (child === first) continue
@@ -229,6 +233,7 @@ interface SessionRow {
   key: string
   draft: boolean
   title: string
+  projects: string
   time: string
   pending: boolean
   running: boolean
@@ -242,7 +247,7 @@ function rowStatus(
 ): SessionStatus {
   // When a live projection exists it is authoritative; list summaries can lag
   // slightly behind the SSE completion event and would show a stale spinner.
-  if (projection) return deriveSessionStatus(projection, approvalCount)
+  if (projection || approvalCount) return deriveSessionStatus(projection, approvalCount)
   if (fallback.running) return 'running'
   if (fallback.failed) return 'failed'
   if (fallback.paused) return 'paused'
@@ -294,11 +299,6 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
   const showCollab = features?.collab === true
   const actions = useStudioActions()
 
-  const [botsOpen, setBotsOpen] = useNavSection('bots')
-  const [groupsOpen, setGroupsOpen] = useNavSection('groups')
-  const [projectsOpen, setProjectsOpen] = useNavSection('projects')
-  const [sessionsOpen, setSessionsOpen] = useNavSection('sessions')
-  const [agentsOpen, setAgentsOpen] = useNavSection('agents')
   const [expandedBots, setExpandedBots] = useState<Set<string>>(() => new Set())
   const [directory, setDirectory] = useState<NavDirectoryRequest | null>(null)
   const [groupDialog, setGroupDialog] = useState<{ roomId: string | null } | null>(null)
@@ -427,8 +427,10 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
       const running =
         item.activeAttemptCount > 0 ||
         Boolean(generation && (generation.state === 'queued' || generation.state === 'streaming' || generation.state === 'stopping'))
+      const codes = projection?.members.map((member) => member.projectCode) ?? item.studio?.projectCodes
       conversationRows.push({
         key: id,
+        projects: codes?.join(' · ') || item.primaryProjectCode || '',
         draft: false,
         title: cleanTitle(projection?.conversation.title || item.conversation.title) || '新会话',
         time: formatShortTime(item.conversation.updatedAt),
@@ -453,6 +455,7 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
       const running = Boolean(generation && (generation.state === 'queued' || generation.state === 'streaming' || generation.state === 'stopping'))
       conversationRows.push({
         key,
+        projects: projection?.members.map((member) => member.projectCode).join(' · ') ?? '',
         draft: false,
         title: cleanTitle(projection?.conversation.title) || '新会话',
         time: '',
@@ -469,6 +472,12 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
     // new-session drafts live in the title-bar tabs until they are sent.
     return conversationRows
   }, [tabs, conversations, projections, activeProjectFilter, filterProject, approvalCounts])
+
+  const [botsOpen, setBotsOpen] = useNavSection('bots', bots.length > 0)
+  const [groupsOpen, setGroupsOpen] = useNavSection('groups', groupRooms.length > 0)
+  const [projectsOpen, setProjectsOpen] = useNavSection('projects', projects.length > 0)
+  const [sessionsOpen, setSessionsOpen] = useNavSection('sessions', sessionRows.length > 0 || !!filterProject)
+  const [agentsOpen, setAgentsOpen] = useNavSection('agents', agentTargets.length > 0)
 
   const runAndDismiss = (fn: () => void) => {
     fn()
@@ -810,6 +819,222 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
           <span>搜索</span>
           <kbd>{modLabel('K')}</kbd>
         </button>
+        <div
+          className="rail-label projects-label"
+          data-section="projects"
+          data-active={activeProjectFilter ? 'true' : undefined}
+        >
+          <button
+            type="button"
+            className="icon bot-arrow"
+            aria-expanded={projectsOpen}
+            aria-controls="repoList"
+            aria-label="切换项目目录"
+            onClick={() => toggleList('repoList', !projectsOpen, () => setProjectsOpen(!projectsOpen))}
+          >
+            <ChevronDown size={12} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="flex"
+            title="查看全部项目"
+            onClick={() => setDirectory({ kind: 'projects' })}
+          >
+            <span className="nav-section-label">项目</span>
+            <span className="nav-section-count">{projects.length}</span>
+          </button>
+          <button
+            type="button"
+            className="nav-more"
+            data-action="all-projects"
+            data-list="repoList"
+            title="查看全部项目"
+            aria-label="查看全部项目"
+            hidden
+            onClick={() => setDirectory({ kind: 'projects' })}
+          >
+            更多
+          </button>
+          {activeProjectFilter ? (
+            <button
+              type="button"
+              className="icon"
+              title="清除项目筛选"
+              aria-label="清除项目筛选"
+              onClick={() => actions.setProjectFilter(null)}
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="icon"
+            data-action="add-project"
+            title="添加项目"
+            aria-label="添加项目"
+            onClick={() => runAndDismiss(() => onAddProject?.())}
+          >
+            <Plus size={15} aria-hidden="true" />
+          </button>
+        </div>
+        {projectsOpen ? (
+          <div id="repoList">
+            {projects.length === 0 ? (
+              <small className="studio-empty">还没有项目</small>
+            ) : (
+              projects.map((project) => {
+                const active = activeProjectFilter === project.code
+                const inScope = scope.projectIds.includes(project.id)
+                const ProjectIcon = inScope ? FolderCheck : Folder
+                const name = project.name || project.code
+                return (
+                  <section className="project" key={project.id} data-operation={inScope || undefined}>
+                    <div className="row">
+                      <button
+                        type="button"
+                        className="flex"
+                        data-action="filter"
+                        data-name={project.code}
+                        aria-pressed={active}
+                        title={`${inScope ? '本轮操作项目 · ' : ''}${active ? '清除会话筛选' : `仅筛选${name}的会话`} · ${project.code}\n${project.path}`}
+                        onClick={() => actions.setProjectFilter(active ? null : project.code)}
+                      >
+                        <ProjectIcon size={15} aria-hidden="true" />
+                        <span className="ellipsis">{name}</span>
+                        {name !== project.code ? <small className="ellipsis">{project.code}</small> : null}
+                      </button>
+                      <button
+                        type="button"
+                        className="icon"
+                        data-action="new"
+                        data-name={project.code}
+                        title={`在${name}新建会话`}
+                        aria-label={`在${name}新建会话`}
+                        onClick={() => runAndDismiss(() => actions.newDraft({ projectId: project.id }))}
+                      >
+                        <Plus size={15} aria-hidden="true" />
+                      </button>
+                    </div>
+                  </section>
+                )
+              })
+            )}
+          </div>
+        ) : null}
+
+        <div
+          className="rail-label sessions-label"
+          data-section="sessions"
+          data-active={activeTab && !isDraftKey(activeTab) ? 'true' : undefined}
+        >
+          <button
+            type="button"
+            className="icon bot-arrow"
+            aria-expanded={sessionsOpen}
+            aria-controls="projects"
+            aria-label="切换会话目录"
+            onClick={() => toggleList('projects', !sessionsOpen, () => setSessionsOpen(!sessionsOpen))}
+          >
+            <ChevronDown size={12} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="flex"
+            title={filterProject ? `查看全部会话（当前筛选：${filterProject.name}）` : '查看全部会话'}
+            onClick={() => setDirectory({ kind: 'chats', projectCode: activeProjectFilter })}
+          >
+            <span className="ellipsis">{filterProject ? `筛选 · ${filterProject.name}` : '最近会话'}</span>
+            <span className="nav-section-count">{sessionRows.length}</span>
+          </button>
+          <button
+            type="button"
+            className="nav-more"
+            data-action="all-chats"
+            data-list="projects"
+            title="查看全部会话"
+            aria-label="查看全部会话"
+            hidden
+            onClick={() => setDirectory({ kind: 'chats', projectCode: activeProjectFilter })}
+          >
+            更多
+          </button>
+          <button
+            type="button"
+            className="icon"
+            title={`搜索会话 · ${modLabel('K')}`}
+            aria-label="搜索会话"
+            onClick={() => actions.setQuickSwitchOpen(true)}
+          >
+            <Search size={15} aria-hidden="true" />
+          </button>
+        </div>
+        {sessionsOpen ? (
+          <div id="projects">
+            <div className="sessions">
+              {sessionRows.length === 0 ? (
+                <small className="studio-empty">{filterProject ? '此项目暂无会话' : '暂无会话'}</small>
+              ) : (
+                sessionRows.map((row) => {
+                  const statusMeta = SESSION_STATUS_META[row.status]
+                  const statusLabel =
+                    row.status !== 'idle'
+                      ? statusMeta.label
+                      : row.pending
+                        ? '待处理'
+                        : row.draft
+                          ? '草稿'
+                          : row.time
+                  return (
+                    <button
+                      key={row.key}
+                      type="button"
+                      className="session"
+                      data-action={row.draft ? 'draft' : 'open'}
+                      data-name={row.key}
+                      data-status={row.status}
+                      aria-current={row.key === activeTab}
+                      title={[row.title, row.projects, statusLabel].filter(Boolean).join(' · ')}
+                      onClick={() =>
+                        runAndDismiss(() => {
+                          if (row.draft) actions.setActiveTab(row.key)
+                          else void actions.openConversation(row.key)
+                        })
+                      }
+                    >
+                      {row.draft ? (
+                        <PenLine size={15} aria-hidden="true" />
+                      ) : (
+                        <MessageSquare size={15} aria-hidden="true" />
+                      )}
+                      <span className="ellipsis flex">{row.title}</span>
+                      <span className="nav-session-meta">
+                        <small className="ellipsis">{row.projects}</small>
+                        {row.status !== 'idle' ? (
+                          <small
+                            className={`session-status session-status--${row.status}`}
+                            data-state={row.status}
+                            data-tone={statusMeta.tone}
+                            role="img"
+                            aria-label={statusMeta.label}
+                            title={statusMeta.label}
+                          >
+                            <SessionStatusIcon status={row.status} />
+                            <span className="session-status__label">{statusMeta.label}</span>
+                          </small>
+                        ) : row.pending ? (
+                          <small className="warn">待处理</small>
+                        ) : row.time ? (
+                          <small>{row.time}</small>
+                        ) : null}
+                      </span>
+                    </button>
+                  )
+                })
+              )}
+            </div>
+          </div>
+        ) : null}
+
         <div className="rail-label bot-label" data-section="bots">
           <button
             type="button"
@@ -817,7 +1042,7 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
             aria-expanded={botsOpen}
             aria-controls="botList"
             aria-label="切换 Bots 目录"
-            onClick={() => toggleList('botList', !botsOpen, () => setBotsOpen((open) => !open))}
+            onClick={() => toggleList('botList', !botsOpen, () => setBotsOpen(!botsOpen))}
           >
             <ChevronDown size={12} aria-hidden="true" />
           </button>
@@ -1024,7 +1249,7 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
             aria-expanded={groupsOpen}
             aria-controls="groupList"
             aria-label="切换群聊目录"
-            onClick={() => toggleList('groupList', !groupsOpen, () => setGroupsOpen((open) => !open))}
+            onClick={() => toggleList('groupList', !groupsOpen, () => setGroupsOpen(!groupsOpen))}
           >
             <ChevronDown size={12} aria-hidden="true" />
           </button>
@@ -1109,217 +1334,6 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
           </div>
         ) : null}
 
-        <div
-          className="rail-label projects-label"
-          data-section="projects"
-          data-active={activeProjectFilter ? 'true' : undefined}
-        >
-          <button
-            type="button"
-            className="icon bot-arrow"
-            aria-expanded={projectsOpen}
-            aria-controls="repoList"
-            aria-label="切换项目目录"
-            onClick={() => toggleList('repoList', !projectsOpen, () => setProjectsOpen((open) => !open))}
-          >
-            <ChevronDown size={12} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="flex"
-            title="查看全部项目"
-            onClick={() => setDirectory({ kind: 'projects' })}
-          >
-            <span className="nav-section-label">项目</span>
-            <span className="nav-section-count">{projects.length}</span>
-          </button>
-          <button
-            type="button"
-            className="nav-more"
-            data-action="all-projects"
-            data-list="repoList"
-            title="查看全部项目"
-            aria-label="查看全部项目"
-            hidden
-            onClick={() => setDirectory({ kind: 'projects' })}
-          >
-            更多
-          </button>
-          {activeProjectFilter ? (
-            <button
-              type="button"
-              className="icon"
-              title="清除项目筛选"
-              aria-label="清除项目筛选"
-              onClick={() => actions.setProjectFilter(null)}
-            >
-              <X size={14} aria-hidden="true" />
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className="icon"
-            data-action="add-project"
-            title="添加项目"
-            aria-label="添加项目"
-            onClick={() => runAndDismiss(() => onAddProject?.())}
-          >
-            <Plus size={15} aria-hidden="true" />
-          </button>
-        </div>
-        {projectsOpen ? (
-          <div id="repoList">
-            {projects.length === 0 ? (
-              <small className="studio-empty">还没有项目</small>
-            ) : (
-              projects.map((project) => {
-                const active = activeProjectFilter === project.code
-                const name = project.name || project.code
-                return (
-                  <section className="project" key={project.id}>
-                    <div className="row">
-                      <button
-                        type="button"
-                        className="flex"
-                        data-action="filter"
-                        data-name={project.code}
-                        aria-pressed={active}
-                        title={`${active ? '清除会话筛选' : `仅筛选${name}的会话`} · ${project.code}\n${project.path}`}
-                        onClick={() => actions.setProjectFilter(active ? null : project.code)}
-                      >
-                        <Folder size={15} aria-hidden="true" />
-                        <span className="ellipsis">{name}</span>
-                        {name !== project.code ? <small className="ellipsis">{project.code}</small> : null}
-                      </button>
-                      <button
-                        type="button"
-                        className="icon"
-                        data-action="new"
-                        data-name={project.code}
-                        title={`在${name}新建会话`}
-                        aria-label={`在${name}新建会话`}
-                        onClick={() => runAndDismiss(() => actions.newDraft({ projectId: project.id }))}
-                      >
-                        <Plus size={15} aria-hidden="true" />
-                      </button>
-                    </div>
-                  </section>
-                )
-              })
-            )}
-          </div>
-        ) : null}
-
-        <div
-          className="rail-label sessions-label"
-          data-section="sessions"
-          data-active={activeTab ? 'true' : undefined}
-        >
-          <button
-            type="button"
-            className="icon bot-arrow"
-            aria-expanded={sessionsOpen}
-            aria-controls="projects"
-            aria-label="切换会话目录"
-            onClick={() => toggleList('projects', !sessionsOpen, () => setSessionsOpen((open) => !open))}
-          >
-            <ChevronDown size={12} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="flex"
-            title={filterProject ? `查看全部会话（当前筛选：${filterProject.name}）` : '查看全部会话'}
-            onClick={() => setDirectory({ kind: 'chats', projectCode: activeProjectFilter })}
-          >
-            <span className="ellipsis">{filterProject ? `筛选 · ${filterProject.name}` : '最近会话'}</span>
-            <span className="nav-section-count">{sessionRows.length}</span>
-          </button>
-          <button
-            type="button"
-            className="nav-more"
-            data-action="all-chats"
-            data-list="projects"
-            title="查看全部会话"
-            aria-label="查看全部会话"
-            hidden
-            onClick={() => setDirectory({ kind: 'chats', projectCode: activeProjectFilter })}
-          >
-            更多
-          </button>
-          <button
-            type="button"
-            className="icon"
-            title={`搜索会话 · ${modLabel('K')}`}
-            aria-label="搜索会话"
-            onClick={() => actions.setQuickSwitchOpen(true)}
-          >
-            <Search size={15} aria-hidden="true" />
-          </button>
-        </div>
-        {sessionsOpen ? (
-          <div id="projects">
-            <div className="sessions">
-              {sessionRows.length === 0 ? (
-                <small className="studio-empty">{filterProject ? '此项目暂无会话' : '暂无会话'}</small>
-              ) : (
-                sessionRows.map((row) => {
-                  const statusMeta = SESSION_STATUS_META[row.status]
-                  const statusLabel =
-                    row.status !== 'idle'
-                      ? statusMeta.label
-                      : row.pending
-                        ? '待处理'
-                        : row.draft
-                          ? '草稿'
-                          : row.time
-                  return (
-                    <button
-                      key={row.key}
-                      type="button"
-                      className="session"
-                      data-action={row.draft ? 'draft' : 'open'}
-                      data-name={row.key}
-                      data-status={row.status}
-                      aria-current={row.key === activeTab}
-                      title={`${row.title} · ${statusLabel}`}
-                      onClick={() =>
-                        runAndDismiss(() => {
-                          if (row.draft) actions.setActiveTab(row.key)
-                          else void actions.openConversation(row.key)
-                        })
-                      }
-                    >
-                      {row.draft ? (
-                        <PenLine size={15} aria-hidden="true" />
-                      ) : (
-                        <MessageSquare size={15} aria-hidden="true" />
-                      )}
-                      <span className="ellipsis flex">{row.title}</span>
-                      {row.status !== 'idle' ? (
-                        <small
-                          className={`session-status session-status--${row.status}`}
-                          data-state={row.status}
-                          data-tone={statusMeta.tone}
-                          role="img"
-                          aria-label={statusMeta.label}
-                          title={statusMeta.label}
-                        >
-                          <SessionStatusIcon status={row.status} />
-                          <span className="session-status__label">{statusMeta.label}</span>
-                        </small>
-                      ) : row.pending ? (
-                        <small className="warn">待处理</small>
-                      ) : row.time ? (
-                        <small>{row.time}</small>
-                      ) : null}
-                    </button>
-                  )
-                })
-              )}
-            </div>
-          </div>
-        ) : null}
-
         <div className="agents">
           <div
             className="rail-label agents-label"
@@ -1332,7 +1346,7 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
               aria-expanded={agentsOpen}
               aria-controls="agentList"
               aria-label="切换智能体目录"
-              onClick={() => toggleList('agentList', !agentsOpen, () => setAgentsOpen((open) => !open))}
+              onClick={() => toggleList('agentList', !agentsOpen, () => setAgentsOpen(!agentsOpen))}
             >
               <ChevronDown size={12} aria-hidden="true" />
             </button>

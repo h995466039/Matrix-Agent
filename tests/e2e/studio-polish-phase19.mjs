@@ -32,15 +32,6 @@ let browser = null
 let context = null
 const errors = []
 
-async function skipBoot(page) {
-  const boot = page.locator('.studio-boot')
-  if (await boot.isVisible().catch(() => false)) {
-    await boot.getByRole('button', { name: /跳过启动序列/ }).click()
-  }
-  await page.locator('#bar').waitFor({ state: 'visible' })
-  await boot.waitFor({ state: 'detached' }).catch(() => undefined)
-}
-
 async function selectTarget(page, query, source) {
   await page.locator('.conv-recipient').first().click()
   const picker = page.locator('.conv-pop--recipient')
@@ -362,7 +353,8 @@ async function main() {
   })
 
   await page.goto(`${server.baseUrl}/#/`, { waitUntil: 'domcontentloaded' })
-  await skipBoot(page)
+  await page.locator('#bar').waitFor({ state: 'visible' })
+  await page.locator('.studio-boot').waitFor({ state: 'detached' })
   await page.locator('.conv-project-bar').waitFor({ state: 'visible' })
 
   // 1. The OpenCode Go badge keeps its provider name and is not clipped at 390.
@@ -436,7 +428,8 @@ async function main() {
   // 5. The compact header remains identical in dark mode.
   await page.evaluate(() => window.localStorage.setItem('matrix.studio.themeChoice', 'dark'))
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await skipBoot(page)
+  await page.locator('#bar').waitFor({ state: 'visible' })
+  await page.locator('.studio-boot').waitFor({ state: 'detached' })
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark')
   await page.locator('.conv-reply').first().waitFor({ state: 'visible' })
   await page.waitForTimeout(120)

@@ -30,13 +30,15 @@ let context = null
 let reducedContext = null
 const errors = []
 
-async function skipBoot(page) {
-  const boot = page.locator('.studio-boot')
-  if (await boot.isVisible().catch(() => false)) {
-    await boot.getByRole('button', { name: /跳过启动序列/ }).click()
-  }
-  await page.locator('#bar').waitFor({ state: 'visible' })
-  await boot.waitFor({ state: 'detached' }).catch(() => undefined)
+async function gateFirstBootstrap(page) {
+  const pattern = '**/api/v1/bootstrap'
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  await page.route(pattern, async (route) => {
+    await gate
+    await route.continue()
+  }, { times: 1 })
+  return { seen: page.waitForRequest(pattern), release }
 }
 
 async function openLookSettings(page) {
@@ -85,11 +87,14 @@ async function main() {
     errors.push(`console: ${message.text()}`)
   })
 
-  // 1. The startup sequence is visible long enough to read, runs the layered
-  //    HUD animation and can be skipped without waiting for the hold timer.
+  // 1. The startup sequence is visible while bootstrap data is pending, runs
+  //    the layered HUD animation, exposes skip, and skipping still waits for
+  //    real data before the shell mounts.
+  const desktopBootGate = await gateFirstBootstrap(page)
   await page.goto(`${server.baseUrl}/#/`, { waitUntil: 'domcontentloaded' })
   const boot = page.locator('.studio-boot')
   await boot.waitFor({ state: 'visible' })
+  await desktopBootGate.seen
   assert.equal(await boot.getAttribute('data-state'), 'starting')
   assert.equal(await boot.locator('.studio-boot__ring').count(), 3)
   assert.equal(await boot.locator('.studio-boot__phases li').count(), 3)
@@ -99,12 +104,27 @@ async function main() {
     ),
     'studio-boot-spin',
   )
-  await page.waitForTimeout(700)
+  assert.equal(
+    await boot.locator('.studio-boot__scan').evaluate(
+      (node) => getComputedStyle(node).animationName,
+    ),
+    'studio-boot-scan',
+  )
+  const skipButton = boot.getByRole('button', { name: /跳过启动序列/ })
+  await skipButton.waitFor({ state: 'visible' })
+  assert.equal(await skipButton.isEnabled(), true)
   await page.screenshot({
     path: path.join(artifactDir, 'polish-phase16-boot-1440.png'),
   })
   assert.equal(await page.locator('#bar').count(), 0)
-  await boot.getByRole('button', { name: /跳过启动序列/ }).click()
+  await skipButton.click()
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  )
+  assert.equal(await boot.isVisible(), true)
+  assert.equal(await boot.getAttribute('data-state'), 'starting')
+  assert.equal(await page.locator('#bar').count(), 0)
+  await desktopBootGate.release()
   await page.locator('#bar').waitFor({ state: 'visible' })
   await boot.waitFor({ state: 'detached' })
 
@@ -237,8 +257,7 @@ async function main() {
 
   // 5. A reload restores image, opacity and theme before the shell is shown.
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await page.locator('.studio-boot').waitFor({ state: 'visible' })
-  await skipBoot(page)
+  await page.locator('#bar').waitFor({ state: 'visible' })
   await waitWallpaper(page, true, 72)
   assert.equal(await page.locator('.studio-app').getAttribute('data-theme'), 'dark')
   assert.match(
@@ -359,10 +378,12 @@ async function main() {
   })
   const reducedPage = await reducedContext.newPage()
   reducedPage.on('pageerror', (error) => errors.push(`reduced pageerror: ${error}`))
+  const reducedBootGate = await gateFirstBootstrap(reducedPage)
   const startedAt = Date.now()
   await reducedPage.goto(`${server.baseUrl}/#/`, { waitUntil: 'domcontentloaded' })
   const reducedBoot = reducedPage.locator('.studio-boot')
   await reducedBoot.waitFor({ state: 'visible' })
+  await reducedBootGate.seen
   assert.equal(
     await reducedBoot.locator('.studio-boot__ring--inner').evaluate(
       (node) => getComputedStyle(node).animationName,
@@ -375,6 +396,11 @@ async function main() {
     ),
     'none',
   )
+  assert.equal(
+    await reducedBoot.getByRole('button', { name: /跳过启动序列/ }).isVisible(),
+    true,
+  )
+  await reducedBootGate.release()
   await reducedPage.locator('#bar').waitFor({ state: 'visible' })
   await reducedBoot.waitFor({ state: 'detached' })
   assert.ok(Date.now() - startedAt < 5_000, 'reduced motion should not prolong startup')

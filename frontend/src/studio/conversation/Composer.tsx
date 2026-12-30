@@ -26,11 +26,13 @@ import {
   ChevronDown,
   CircleHelp,
   Cloud,
+  CornerUpLeft,
   Cpu,
   FileText,
   FlaskConical,
   Folder,
   FolderGit2,
+  GitBranchPlus,
   GitFork,
   ListChecks,
   ListPlus,
@@ -64,6 +66,8 @@ import type {
 } from '../../types'
 import type { SkillItem } from '../../features/studio/p2/p2Api'
 import { useModelCatalog, useStudio, useStudioActions, useStudioStore } from '../store'
+import { getDefaultStudioSessionPermission } from '../../api'
+import AddProjectDialog from '../shell/AddProjectDialog'
 import {
   errorText,
   formatShortTime,
@@ -120,7 +124,7 @@ import {
   useFollowUpQueue,
   type FollowUpQueueApi,
 } from './FollowUpQueue'
-import { GenerationBar, QueueStrip } from './StatusBars'
+import { GenerationBar, QueueStrip, type GenerationBarProps } from './StatusBars'
 import { clearDraftWithUndo } from './draftUndo'
 import { draftLimitNotice, sendMenuState } from './sendActionModel'
 import { promptHistoryEntries, stepPromptHistory, type PromptHistoryCursor } from './promptHistory'
@@ -169,7 +173,9 @@ import GroupChatDialog from '../shell/GroupChatDialog'
 export interface ComposerProps {
   activeTab: string
   projection: ConversationProjection | null
+  attention?: GenerationBarProps['attention']
   jump?: {
+    kind?: 'approval' | 'return' | 'latest'
     onClick: () => void
     label?: string
     ariaLabel?: string
@@ -686,7 +692,7 @@ function handlePopKeys(event: ReactKeyboardEvent<HTMLDivElement>) {
 }
 
 const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
-  { activeTab, projection, jump, autoFocus = false },
+  { activeTab, projection, jump, attention, autoFocus = false },
   ref,
 ) {
   const actions = useStudioActions()
@@ -732,6 +738,9 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
   const [activeGroupId, setActiveGroupId] = useState('')
   const [pickerActiveIndex, setPickerActiveIndex] = useState(0)
   const [projectStaged, setProjectStaged] = useState<string[]>([])
+  const [addingProject, setAddingProject] = useState(false)
+  const [defaultPermission, setDefaultPermission] = useState<StudioSessionPermissionMode | null>(null)
+  const onConversationPage = useStudio((state) => state.page === 'conversation')
   const [projectBusy, setProjectBusy] = useState(false)
   const [projectError, setProjectError] = useState<string | null>(null)
   const [permissionBusy, setPermissionBusy] = useState(false)
@@ -780,7 +789,21 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     : loading
       ? '正在载入会话，暂不能发送…'
       : readOnlyReasonFor(projection) || (projectionReadOnly ? '当前会话为只读。' : '')
-  const rawSessionPermission = !isDraft ? projection?.studio?.sessionPermission : null
+  useEffect(() => {
+    if (!isDraft || !onConversationPage || draft.initialPermission) return
+    let current = true
+    void getDefaultStudioSessionPermission().then(({ defaultSessionPermission }) => {
+      if (current) setDefaultPermission(defaultSessionPermission.mode)
+    }).catch(() => {
+      if (current) setDefaultPermission(null)
+    })
+    return () => { current = false }
+  }, [isDraft, onConversationPage, draft.initialPermission])
+
+  const firstPermission = draft.initialPermission ?? defaultPermission
+  const rawSessionPermission = isDraft
+    ? firstPermission && { mode: firstPermission }
+    : projection?.studio?.sessionPermission
   const permissionState = rawSessionPermission
     ? normalizeSessionPermissionState(rawSessionPermission)
     : null
@@ -1081,6 +1104,8 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
       : effectiveDraftIntent === 'plan'
         ? 'plan'
         : 'ask'
+  const planInConversation = effectiveRoute === 'reply'
+  const modeLabel = currentMode === 'plan' && planInConversation ? '对话计划' : MODE_META[currentMode].label
   const showMode =
     Boolean(target) &&
     !readOnly &&
@@ -1769,6 +1794,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
       return
     }
     const overrides: Partial<DraftState> = {}
+    if (isDraft && firstPermission) overrides.initialPermission = latest.initialPermission ?? firstPermission
     const sendTargetKey = targetKeyOf(targetForSend)
     if (latest.targetKey !== sendTargetKey) overrides.targetKey = sendTargetKey
     if (routeForSend !== latest.route) overrides.route = routeForSend
@@ -2402,6 +2428,12 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
 
   const selectSessionPermission = async (mode: StudioSessionPermissionMode) => {
     if (permissionBusy || readOnly) return
+    if (isDraft) {
+      actions.updateDraft(activeTab, { initialPermission: mode })
+      setOpenMenu(null)
+      focusTextarea()
+      return
+    }
     if (mode === permissionState?.mode) {
       setOpenMenu(null)
       focusTextarea()
@@ -2479,6 +2511,26 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     if (projectBusy) return
     setProjectError(null)
     setProjectStaged([])
+  }
+
+  const addProject = () => {
+    setSuggest(null)
+    setOpenMenu(null)
+    setAddingProject(true)
+  }
+
+  const onRegistered = (id: string) => {
+    if (store.getState().activeTab !== activeTab) return
+    const projectIds = Array.from(new Set([...stagedProjectIds, id]))
+    if (isDraft) {
+      actions.updateDraft(activeTab, { projectIds, projectScopeKnown: true })
+      setProjectStaged([])
+      focusTextarea()
+    } else {
+      setProjectStaged(projectIds)
+      setProjectError(null)
+      setOpenMenu('project')
+    }
   }
 
   const selectAllProjects = () => {
@@ -2780,23 +2832,30 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
 
   return (
     <div id="bottom" className="conv-bottom">
+      {addingProject ? (
+        <AddProjectDialog onClose={() => setAddingProject(false)} onRegistered={onRegistered} />
+      ) : null}
       {jump ? (
         <div className="conv-jump-layer">
           <button
             type="button"
             className={`conv-jump${jump.live ? ' conv-jump--live' : ''}`}
+            data-kind={jump.kind}
+            onMouseDown={(event) => event.preventDefault()}
             onClick={jump.onClick}
             aria-label={jump.ariaLabel ?? '回到最新消息'}
             title={jump.ariaLabel ?? '回到最新消息'}
             data-live={jump.live ? 'true' : undefined}
             data-unseen={jump.unseenCount && jump.unseenCount > 0 ? jump.unseenCount : undefined}
           >
-            <ArrowDown size={14} aria-hidden="true" />
+            {jump.kind === 'approval' ? <ShieldAlert size={14} aria-hidden="true" />
+              : jump.kind === 'return' ? <CornerUpLeft size={14} aria-hidden="true" />
+              : <ArrowDown size={14} aria-hidden="true" />}
             <span>{jump.label ?? '回到最新'}</span>
           </button>
         </div>
       ) : null}
-      <GenerationBar projection={projection} tabKey={activeTab} />
+      <GenerationBar projection={projection} tabKey={activeTab} attention={attention} />
       <QueueStrip projection={projection} />
       <FollowUpQueueCard
         queue={followUp.queue}
@@ -2808,6 +2867,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
         onRemove={followUp.remove}
         onMove={followUp.move}
         onSendNow={followUp.sendNow}
+        onPause={followUp.pause}
         onResume={followUp.resume}
         onClear={followUp.clear}
       />
@@ -2940,14 +3000,14 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
                 className="repo-pick conv-repo-pick conv-project-chip"
                 aria-haspopup="dialog"
                 aria-expanded={openMenu === 'project'}
-                aria-label={`操作项目 · ${projectLabel}`}
-                title={`操作项目 · ${projectLabel}`}
+                aria-label={projects.length ? `操作项目 · ${projectLabel}` : '添加项目'}
+                title={projects.length ? `操作项目 · ${projectLabel}` : '添加本机 Git 项目'}
                 data-operation-project={projectLabel}
-                onClick={() => toggleMenu('project')}
+                onClick={projects.length ? () => toggleMenu('project') : addProject}
               >
                 <ProjectIcon size={14} aria-hidden="true" />
                 <span className="conv-project-label ellipsis">
-                  {displayProjects.length ? projectLabel : '选择项目'}
+                  {displayProjects.length ? projectLabel : projects.length ? '选择项目' : '添加项目'}
                 </span>
                 {displayProjects.length ? (
                   <ChevronDown size={12} aria-hidden="true" />
@@ -2965,7 +3025,12 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
                   aria-label="选择操作项目"
                   onKeyDown={handlePopKeys}
                 >
-                  <div className="conv-pop-title">操作项目</div>
+                  <div className="conv-pop-title">
+                    操作项目
+                    <button type="button" className="conv-project-add" data-pop-item disabled={projectBusy} onClick={addProject}>
+                      <Plus size={13} aria-hidden="true" />添加项目
+                    </button>
+                  </div>
                   <div className="conv-pop-scroll">
                     {projects.length ? (
                       projects.map((project) => {
@@ -3003,7 +3068,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
                       })
                     ) : (
                       <p className="conv-pop-empty">
-                        还没有登记项目。无项目也可以直接问答；工程任务需要先登记并选择项目。
+                        添加本机 Git 仓库后即可选择。
                       </p>
                     )}
                   </div>
@@ -3067,6 +3132,17 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
               ) : null}
             </div>
 
+            {isDraft && displayProjects.length === 1 && capabilities?.features?.git !== false ? (
+              <button
+                type="button"
+                className="conv-open-worktree"
+                title="新建或选择本地工作树，在独立分支上开始会话"
+                onClick={() => actions.setBenchTab('git', 'worktrees')}
+              >
+                <GitBranchPlus size={14} aria-hidden="true" />
+                独立工作树
+              </button>
+            ) : null}
             {suggestedProject ? (
               <button
                 type="button"
@@ -3076,7 +3152,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
                 onClick={() => void useFilterAsOperationProject()}
               >
                 <Pin size={14} aria-hidden="true" />
-                <span className="conv-use-filter-label">设为操作项目</span>
+                <span className="conv-use-filter-label">将 {suggestedProject.code} 设为操作项目</span>
               </button>
             ) : null}
           </div>
@@ -3415,7 +3491,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
         />
 
         <div className="sendbar row conv-sendbar">
-          {!isDraft && permissionState && permissionMeta && !groupRoom ? (
+          {permissionState && permissionMeta && !groupRoom ? (
             <div
               className="conv-dd conv-under-dd conv-perm-dd"
               ref={(node) => {
@@ -3431,7 +3507,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
                 data-permission-mode={permissionMeta.mode}
                 data-permission-tone={permissionMeta.tone}
                 data-active-diff={permissionActiveDiff ? 'true' : undefined}
-                disabled={readOnly || permissionBusy}
+                disabled={readOnly || permissionBusy || (isDraft && sending)}
                 aria-haspopup="menu"
                 aria-expanded={openMenu === 'permission' && !readOnly}
                 aria-label={`会话权限：${permissionMeta.label}${
@@ -3456,7 +3532,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
                   {permissionMeta.warning ? '工具自动批准' : permissionMeta.label}
                 </span>
                 <span className="conv-perm-chip-label conv-perm-short ellipsis">
-                  {permissionMeta.shortLabel}
+                  {permissionMeta.warning ? '自动批准' : permissionMeta.shortLabel}
                 </span>
                 <ChevronDown size={11} aria-hidden="true" />
               </button>
@@ -3471,7 +3547,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
                   aria-busy={permissionBusy}
                   onKeyDown={handlePopKeys}
                 >
-                  <div className="conv-pop-title">会话权限 · 后续消息生效</div>
+                  <div className="conv-pop-title">{isDraft ? '新会话权限 · 从首条消息生效' : '会话权限 · 后续消息生效'}</div>
                   <div className="conv-pop-scroll">
                     {SESSION_PERMISSION_MODES.map((item) => {
                       const checked = permissionMeta.mode === item.mode
@@ -3537,11 +3613,11 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
                 disabled={readOnly}
                 aria-haspopup="menu"
                 aria-expanded={openMenu === 'intent'}
-                title="本次输入方式"
+                title={currentMode === 'plan' && planInConversation ? '在对话中生成文字计划' : '本次输入方式'}
                 onClick={() => toggleMenu('intent')}
               >
                 <ShieldCheck size={14} aria-hidden="true" />
-                <span className="ellipsis">{MODE_META[currentMode].label}</span>
+                <span className="ellipsis">{modeLabel}</span>
                 <ChevronDown size={11} aria-hidden="true" />
               </button>
               {openMenu === 'intent' ? (
@@ -3580,7 +3656,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
                         >
                           <span className="conv-pop-item-text">
                             <span className="conv-pop-item-name">{MODE_META[mode].label}</span>
-                            <small>{MODE_META[mode].hint}</small>
+                            <small>{mode === 'plan' && planInConversation ? '在对话中回复文字计划' : MODE_META[mode].hint}</small>
                           </span>
                           {checked ? (
                             <Check size={14} className="conv-check" aria-hidden="true" />
@@ -3979,6 +4055,8 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
               data-mode={sending && !replyQueueMode ? 'sending' : replyQueueMode ? 'queue' : 'send'}
               onClick={() => {
                 setSendMenuOpen(false)
+                // Return focus before the busy state disables this button.
+                textareaRef.current?.focus({ preventScroll: true })
                 void submit()
               }}
             >

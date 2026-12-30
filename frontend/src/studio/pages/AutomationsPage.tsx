@@ -25,7 +25,6 @@ import {
   cancelStudioAutomationRun,
   decideStudioAutomationRunApproval,
   createStudioAutomation,
-  listLegacySpaces,
   listStudioAutomationRuns,
   listStudioAutomations,
   request,
@@ -34,12 +33,12 @@ import {
   type P1AutomationRun,
   type P1AutomationSchedule,
   type P1CreateAutomationBody,
-  type P1LegacySpace,
   type P1SessionPermissionMode,
   type P1TargetKey,
 } from '../../features/studio/p1/p1Api'
 import { SESSION_PERMISSION_MODES, sessionPermissionMeta } from '../conversation/permissionModel'
 import { useStudio, useStudioActions } from '../store'
+import { useWorkflowSpaces } from './workflowSpaces'
 import { errorText, targetInitials, targetKeyOf } from '../types'
 import {
   ErrorLine,
@@ -249,7 +248,7 @@ export default function AutomationsPage() {
   const actions = useStudioActions()
   const targets = useStudio((s) => s.targets)
   const projects = useStudio((s) => s.projects)
-  const storeSpaces = useStudio((s) => s.spaces)
+  const { spaceOptions, spacesLoading, spacesError } = useWorkflowSpaces()
   const capabilities = useStudio((s) => s.capabilities)
   const automationsEnabled = capabilities?.features?.automations !== false
 
@@ -258,7 +257,6 @@ export default function AutomationsPage() {
   const [loadError, setLoadError] = useState('')
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<'all' | 'active' | 'paused' | 'manual' | 'never'>('all')
-  const [legacySpaces, setLegacySpaces] = useState<P1LegacySpace[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(() => {
     const params = new URLSearchParams(window.location.hash.split('?')[1])
     return params.get('selected')
@@ -378,26 +376,10 @@ export default function AutomationsPage() {
           setRuntimeError(errorText(caught))
         }
       })
-    listLegacySpaces()
-      .then((result) => {
-        if (!cancelled) setLegacySpaces(Array.isArray(result.items) ? result.items : [])
-      })
-      .catch(() => {
-        // Fallback to bootstrap spaces from the store.
-      })
     return () => {
       cancelled = true
     }
   }, [load])
-
-  const spaceOptions = useMemo(() => {
-    const map = new Map<string, P1LegacySpace>()
-    for (const space of storeSpaces) {
-      map.set(space.id, { id: space.id, name: space.name, projectIds: space.projectIds })
-    }
-    for (const space of legacySpaces) map.set(space.id, space)
-    return [...map.values()]
-  }, [storeSpaces, legacySpaces])
 
   const targetName = useCallback(
     (target?: P1TargetKey | null): string => {
@@ -889,6 +871,10 @@ export default function AutomationsPage() {
     }
     if (!automationsEnabled) {
       setFormError({ kind: 'validation', message: '当前后端未开启自动化能力。' })
+      return
+    }
+    if (fSpaceId && (!formSpace || formSpace.conflict || formSpace.version != null)) {
+      failValidation('projects', '请核对项目和空间。自动化仅支持旧版空间或直接指定项目。')
       return
     }
     const nameValue = fName.trim()
@@ -1667,15 +1653,17 @@ export default function AutomationsPage() {
                         <select
                           value={fSpaceId}
                           onChange={(event) => changeFormSpace(event.target.value)}
-                          disabled={createBusy}
+                          disabled={createBusy || spacesLoading}
                         >
                           <option value="">不绑定空间</option>
+                          {fSpaceId && !formSpace ? <option value={fSpaceId} disabled>空间已不可用</option> : null}
                           {spaceOptions.map((space) => (
-                            <option key={space.id} value={space.id}>
-                              {space.name || space.id}
+                            <option key={space.id} value={space.id} disabled={space.conflict || space.version != null}>
+                              {space.label}{space.version != null ? ' · 仅用于目标编排' : ''}
                             </option>
                           ))}
                         </select>
+                        {spacesError ? <small role="alert">{spacesError}</small> : null}
                       </label>
                       <div className="cat-field">
                         <span>执行范围（项目）</span>

@@ -21,6 +21,7 @@ import {
   FileCode,
   FilePlus2,
   FlaskConical,
+  FolderGit2,
   GitFork,
   History,
   Info,
@@ -301,6 +302,7 @@ function MessageMoreMenu({
 }
 
 function CollapsibleRichText({
+  itemId,
   text,
   className,
   trailing,
@@ -308,6 +310,7 @@ function CollapsibleRichText({
   defaultExpanded = false,
   searchActive = false,
 }: {
+  itemId: string
   text: string
   className?: string
   trailing?: ReactNode
@@ -315,7 +318,8 @@ function CollapsibleRichText({
   defaultExpanded?: boolean
   searchActive?: boolean
 }) {
-  const [expanded, setExpanded] = useState(defaultExpanded)
+  const { expandedMessages } = useStudioStore()
+  const [expanded, setExpanded] = useState(() => defaultExpanded || expandedMessages.has(itemId))
   const collapsible = useMemo(() => {
     if (!canCollapse || !shouldCollapseMessageBody(text)) return false
     // A folded code block has its own disclosure. Count the surrounding prose
@@ -330,6 +334,12 @@ function CollapsibleRichText({
   useEffect(() => {
     if (searchActive) setExpanded(true)
   }, [searchActive])
+  // Remounting the chat should not fold the passage at the reader's saved position.
+  useEffect(() => {
+    if (!collapsible) return
+    if (expanded) expandedMessages.add(itemId)
+    else expandedMessages.delete(itemId)
+  }, [collapsible, expanded, expandedMessages, itemId])
   const collapsed = collapsible && !expanded
   return (
     <>
@@ -495,6 +505,16 @@ function normalizeUsage(value: unknown): StudioUsage | null {
 
 function describeStep(item: WorkConversationItem): StepDescription {
   const p = asRecord(item.payload)
+  if (item.sourceType === 'member_include' && p.source === 'studio' && asString(p.projectCode)) {
+    const purpose = asString(p.purpose)
+    const automatic = purpose === '创建会话时加入项目' || purpose === '用户在会话中明确选择加入项目'
+    return {
+      label: '已关联项目',
+      icon: FolderGit2,
+      state: 'done',
+      summary: [p.projectCode, automatic ? asString(p.projectName) : purpose].filter(Boolean).join(' · '),
+    }
+  }
   switch (item.kind) {
     case 'activity': {
       const tool = asString(p.tool)
@@ -894,7 +914,7 @@ function UserMessageRow({
             </span>
           ) : null}
           {chips.length ? <span className="conv-user-chips">{chips}</span> : null}
-          {hasBody ? <CollapsibleRichText text={body} searchActive={searchActive} /> : null}
+          {hasBody ? <CollapsibleRichText itemId={item.id} text={body} searchActive={searchActive} /> : null}
           {imageAttachments.length ? (
             <div
               className={`conv-user-images${
@@ -980,7 +1000,7 @@ function UserMessageRow({
                 {
                   key: 'branch',
                   label: branching === 'branch' ? '分支中…' : '从此处分支',
-                  description: '保留到这条消息的记录，打开空白输入框',
+                  description: '复制到这条消息为止的记录，沿用当前工作树',
                   icon: <GitFork size={14} aria-hidden="true" />,
                   title:
                     branchDisabledReason ??
@@ -1258,7 +1278,7 @@ function AssistantMessageRow({
       key: 'branch',
       label: branching ? '分支中…' : '从此分支',
       icon: <GitFork size={14} aria-hidden="true" />,
-      title: branchDisabledReason ?? '从此分支：复制到这条回复为止，打开独立新会话',
+      title: branchDisabledReason ?? '复制到这条回复为止的记录，沿用当前工作树',
       disabled: branching || Boolean(branchDisabledReason),
       busy: branching,
       onSelect: () => void branchFromReply(),
@@ -1269,6 +1289,7 @@ function AssistantMessageRow({
     <article
       className={searchHitClass('conv-item conv-reply', { searchMatch, searchActive })}
       data-item-id={item.id}
+      tabIndex={-1}
       aria-busy={active}
     >
       <div className="author">
@@ -1312,6 +1333,7 @@ function AssistantMessageRow({
       {body ? (
         <div className="conv-answer-body dc-answer">
           <CollapsibleRichText
+            itemId={item.id}
             text={body}
             canCollapse={!active}
             defaultExpanded={wasStreamingRef.current}
@@ -1741,6 +1763,7 @@ function StudioToolCallCard({
         { searchMatch, searchActive },
       )}`}
       data-item-id={item.id}
+      tabIndex={-1}
       data-call-id={payload.callId}
       data-tool-state={payload.state}
       data-tool-category={payload.category}
@@ -1803,6 +1826,7 @@ function StudioToolCallCard({
             <ApprovalPreview
               name={payload.name}
               preview={payload.argsPreview}
+              checkoutLabel={payload.checkoutLabel}
               conversationId={item.conversationId}
               summary={summary}
             >

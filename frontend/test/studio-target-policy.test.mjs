@@ -3,6 +3,7 @@ import test from 'node:test'
 import {
   OPENCODE_GO_SOURCE_LABEL,
   OPENCODE_GO_TARGET_ID,
+  closedDraftKeys,
   contentDraftKeys,
   describeTargetSource,
   findOpenCodeGoTarget,
@@ -382,6 +383,17 @@ test('content draft tabs are discoverable for restore without touching conversat
     'CNV-1': { body: 'conversation draft', targetKey: null, attachments: [] },
   }
   assert.deepEqual(contentDraftKeys(drafts), ['draft:d-live'])
+})
+
+test('closed draft tabs sort newest closed first and skip open, empty and conversation entries', () => {
+  const drafts = {
+    'draft:d-old': { body: 'old', closedAt: 100, attachments: [] },
+    'draft:d-attach': { body: '   ', closedAt: 300, attachments: [{ id: 'att-1' }] },
+    'draft:d-open': { body: 'open', attachments: [] },
+    'draft:d-empty': { body: ' ', closedAt: 200, attachments: [] },
+    'CNV-1': { body: 'conversation', closedAt: 999, attachments: [] },
+  }
+  assert.deepEqual(closedDraftKeys(drafts), ['draft:d-attach', 'draft:d-old'])
 })
 
 function engineeringTaskProjection({

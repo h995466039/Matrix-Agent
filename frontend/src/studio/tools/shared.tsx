@@ -10,6 +10,8 @@ import {
 import type { ConversationProjection, StudioFeatures } from '../../types'
 import { P2ApiError, p2ErrorText } from '../../features/studio/p2/p2Api'
 import { useActiveProjection, useStudio, useStudioActions } from '../store'
+import { isDraftKey } from '../types'
+import { resolveScopeProjectIds } from '../shell/utils'
 import './tools.css'
 
 export interface ToolProject {
@@ -57,13 +59,59 @@ export function useToolProjects(projection: ConversationProjection | null): Tool
   }, [projection, storeProjects])
 }
 
-/** Selected project that automatically falls back to the first available project. */
-export function useProjectSelection(projects: ToolProject[]): [string, (projectId: string) => void] {
-  const [selected, setSelected] = useState('')
-  const projectId = projects.some((project) => project.id === selected)
-    ? selected
-    : projects[0]?.id ?? ''
-  return [projectId, setSelected]
+export function useScopedMembers(projects: ToolProject[], conversationId?: string) {
+  const draft = useStudio((state) =>
+    conversationId ? state.drafts[conversationId] ?? null : null,
+  )
+  const projection = useStudio((state) =>
+    conversationId && !isDraftKey(conversationId) ? state.projections[conversationId] ?? null : null,
+  )
+  const primaryProjectId = useStudio((state) => {
+    if (!conversationId || isDraftKey(conversationId)) return null
+    return state.conversations.find((item) => item.conversation.id === conversationId)?.conversation.primaryProjectId ?? null
+  })
+  const scope = useMemo(
+    () => resolveScopeProjectIds({ activeTab: conversationId ?? null, draft, projection, primaryProjectId }),
+    [conversationId, draft, projection, primaryProjectId],
+  )
+  return useMemo(
+    () => scope.filter((id) => projects.some((item) => item.id === id)),
+    [scope, projects],
+  )
+}
+
+export function useProjectSelection(
+  projects: ToolProject[],
+  conversationId?: string,
+  tool?: 'git' | 'editor',
+) {
+  const actions = useStudioActions()
+  const [localChoice, setLocalChoice] = useState('')
+  const selected = useStudio((state) => conversationId && tool
+    ? state.toolProjectPins[conversationId]?.[tool] ?? ''
+    : localChoice,
+  )
+  const members = useScopedMembers(projects, conversationId)
+  const pinned = Boolean(selected && projects.some((item) => item.id === selected))
+  const projectId = pinned ? selected : members[0] ?? projects[0]?.id ?? ''
+  const select = (id: string) => {
+    if (conversationId && tool) actions.pinToolProject(conversationId, tool, id)
+    else setLocalChoice(id)
+  }
+  const scopeLabel = pinned ? '已固定' : members.length === 1 ? '跟随本轮' : members.length > 1 ? '本轮多仓' : '会话项目'
+  return [projectId, select, { pinned, scopeLabel }] as const
+}
+
+export function ProjectScopeMode({
+  pinned, scopeLabel, onFollow,
+}: { pinned: boolean; scopeLabel: string; onFollow: () => void }) {
+  if (!pinned) return <span className="mt-scope-mode" title="查看项目跟随本轮选择，多仓时默认查看首个成员">{scopeLabel}</span>
+  return (
+    <button type="button" className="mt-scope-mode is-pinned" onClick={onFollow}
+      title="取消固定，跟随本轮项目" aria-label="取消固定，跟随本轮项目">
+      已固定 ×
+    </button>
+  )
 }
 
 /** Respects explicit server capability flags; unknown flags stay enabled. */

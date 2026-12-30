@@ -342,6 +342,31 @@
   max-width: 220px;
 }
 
+.mt .mt-scope-mode {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  color: var(--muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.mt button.mt-scope-mode {
+  padding: 0 7px;
+  border-radius: 6px;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  color: var(--blue);
+}
+
+.mt button.mt-scope-mode:hover {
+  background: color-mix(in srgb, currentColor 16%, transparent);
+}
+
+.mt button.mt-scope-mode.is-dirty {
+  color: var(--warn);
+}
+
 .mt .mt-pick--grow {
   flex: 1 1 160px;
 }
@@ -1104,6 +1129,78 @@
 /* -------------------------------------------------------------------------- */
 /* Git                                                                        */
 /* -------------------------------------------------------------------------- */
+
+.mt-git .mt-bar .mt-pick {
+  max-width: calc(100% - 118px);
+}
+
+.mt-git .mt-scroll {
+  gap: 0;
+  padding: 0 12px 16px;
+}
+
+.mt-git .mt-card {
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  padding: 14px 2px;
+  background: transparent;
+}
+
+.mt-git .mt-changes {
+  padding-block: 12px 8px;
+}
+
+.mt-git .mt-branch,
+.mt-git .mt-patch-file {
+  font: 12px/1.5 var(--mono);
+  color: var(--text);
+  flex: 1 1 auto;
+  min-width: 72px;
+  max-width: calc(100% - 100px);
+}
+
+.mt-git .mt-branch {
+  max-width: 48%;
+  color: var(--blue);
+}
+
+.mt-git .mt-change-count {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.mt-git .mt-git-files {
+  max-height: clamp(110px, 20vh, 226px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.mt-git .mt-patch {
+  scroll-margin-block: 12px;
+  padding-top: 10px;
+}
+
+.mt-git .mt-patch .mt-diff {
+  font-size: 12px;
+  max-height: clamp(155px, 41vh, 480px);
+}
+
+.mt-git .mt-new-tree summary {
+  cursor: pointer;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 550;
+  padding-block: 4px;
+}
+
+.mt-git .mt-new-tree[open] summary {
+  margin-bottom: 6px;
+}
+
+.mt-git .mt-new-tree small {
+  overflow-wrap: anywhere;
+}
 
 .mt .mt-files {
   display: flex;
@@ -1987,6 +2084,13 @@
   flex-wrap: wrap;
   gap: 4px 6px;
   min-width: 0;
+}
+
+.mt .mt-mini.mt-wt-start {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--hairline));
+  background: color-mix(in srgb, var(--accent) 6%, var(--base));
+  font-weight: 600;
 }
 
 .mt .mt-mini.mt-mini--danger {

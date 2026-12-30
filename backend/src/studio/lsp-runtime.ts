@@ -18,6 +18,7 @@ import type { RelayDatabase } from '../db.js'
 import { ApiError, type ErrorCode } from '../errors.js'
 import { sanitizeChildProcessEnv, terminateProcessTree } from '../process.js'
 import { requireStudioConversationRow } from './http.js'
+import { checkWorkspaceLocation, conversationProject, type WorkspaceProject } from './conversation-worktree.js'
 
 export const STUDIO_LSP_LIMITS = {
   maxContentBytes: 512 * 1024,
@@ -304,7 +305,7 @@ export function resolveLspDocumentPath(rootReal: string, rawPath: string): Resol
   return { path: parsed.path, segments: parsed.segments, absolutePath, exists: existing }
 }
 
-export interface StudioLspScope {
+export interface StudioLspScope extends Pick<WorkspaceProject, 'rootKind' | 'worktreeId' | 'locationId'> {
   conversationId: string
   projectId: string
   projectCode: string
@@ -314,46 +315,15 @@ export interface StudioLspScope {
   rootLabel: string
 }
 
-interface LspProjectRow {
-  id: string
-  code: string
-  name: string
-  path: string
-  branch: string
-}
-
 export function loadStudioLspScope(
   db: RelayDatabase,
   conversationId: string,
   projectId: string,
+  expectedLocationId?: string,
 ): StudioLspScope {
   requireStudioConversationRow(db, conversationId)
-  const project = db
-    .prepare('SELECT id, code, name, path, branch FROM projects WHERE id = ?')
-    .get(projectId) as unknown as LspProjectRow | undefined
-  if (!project) {
-    throw lspApiError(
-      404,
-      'RESOURCE_NOT_FOUND',
-      `项目 ${projectId} 不存在。`,
-      `Project ${projectId} was not found.`,
-      { projectId },
-    )
-  }
-  const member = db
-    .prepare(
-      'SELECT 1 AS ok FROM work_conversation_members WHERE work_conversation_id = ? AND project_id = ?',
-    )
-    .get(conversationId, projectId) as { ok: number } | undefined
-  if (!member) {
-    throw lspApiError(
-      422,
-      'TARGET_SCOPE_MISMATCH',
-      `项目 ${projectId} 不在会话 ${conversationId} 的范围内。`,
-      `Project ${projectId} is outside conversation ${conversationId}.`,
-      { conversationId, projectId },
-    )
-  }
+  const project = conversationProject(db, conversationId, projectId)
+  checkWorkspaceLocation(project, expectedLocationId)
   const rawPath = project.path?.trim()
   if (!rawPath) {
     throw lspApiError(
@@ -400,6 +370,9 @@ export function loadStudioLspScope(
   return {
     conversationId,
     projectId: project.id,
+    rootKind: project.rootKind,
+    locationId: project.locationId,
+    worktreeId: project.worktreeId,
     projectCode: project.code,
     projectName: project.name,
     branch: project.branch ?? '',
@@ -1760,7 +1733,9 @@ export interface StudioLspStatusResult {
     projectName: string
     branch: string
     rootLabel: string
-    rootKind: 'project_root'
+    rootKind: WorkspaceProject['rootKind']
+    locationId: string
+    worktreeId: string
   }
   languages: Record<StudioLspLanguage, StudioLspLanguageStatus>
   sessions: {
@@ -1773,6 +1748,7 @@ export interface StudioLspStatusResult {
 }
 
 export interface StudioLspDiagnosticsInput {
+  expectedLocationId?: string
   projectId: string
   path: string
   content: string
@@ -1929,7 +1905,8 @@ export class StudioLspManager {
     for (const language of STUDIO_LSP_LANGUAGES) {
       const serverLanguage = serverLanguageFor(language)
       const detection = resolveLspDetection(language, this.env, scope.rootReal)
-      const session = this.sessions.get(this.sessionKey(conversationId, projectId, serverLanguage))
+      const existing = this.sessions.get(this.sessionKey(conversationId, projectId, serverLanguage))
+      const session = existing?.rootReal === scope.rootReal ? existing : undefined
       languages[language] = {
         language,
         serverLanguage,
@@ -1944,7 +1921,7 @@ export class StudioLspManager {
       }
     }
     const scopedSessions = [...this.sessions.values()]
-      .filter((session) => session.conversationId === conversationId && session.projectId === projectId)
+      .filter((session) => session.conversationId === conversationId && session.projectId === projectId && session.rootReal === scope.rootReal)
       .map((session) => session.info())
     return {
       conversationId,
@@ -1955,7 +1932,9 @@ export class StudioLspManager {
         projectName: scope.projectName,
         branch: scope.branch,
         rootLabel: scope.rootLabel,
-        rootKind: 'project_root',
+        rootKind: scope.rootKind,
+        locationId: scope.locationId,
+        worktreeId: scope.worktreeId,
       },
       languages,
       sessions: {
@@ -1972,7 +1951,7 @@ export class StudioLspManager {
     conversationId: string,
     input: StudioLspDiagnosticsInput,
   ): Promise<StudioLspDiagnosticsResult> {
-    const scope = loadStudioLspScope(this.db, conversationId, input.projectId)
+    const scope = loadStudioLspScope(this.db, conversationId, input.projectId, input.expectedLocationId)
     const resolved = resolveLspDocumentPath(scope.rootReal, input.path)
     const language = resolveRequestLanguage(resolved.path, input.language)
     assertLspContent(resolved.path, input.content)
@@ -2024,7 +2003,7 @@ export class StudioLspManager {
     conversationId: string,
     input: StudioLspRequestInput,
   ): Promise<StudioLspRequestResult> {
-    const scope = loadStudioLspScope(this.db, conversationId, input.projectId)
+    const scope = loadStudioLspScope(this.db, conversationId, input.projectId, input.expectedLocationId)
     const resolved = resolveLspDocumentPath(scope.rootReal, input.path)
     const language = resolveRequestLanguage(resolved.path, input.language)
     assertLspContent(resolved.path, input.content)

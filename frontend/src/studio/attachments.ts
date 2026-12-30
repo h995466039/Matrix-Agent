@@ -93,6 +93,23 @@ export function selectAttachmentFiles(input: {
   })
 }
 
+// Re-select local files so removing a copy cannot revoke the source tab's preview
+// or upload key. Never carry an uploaded attachment ID into a different conversation.
+export function copyDraftAttachments(attachments: DraftAttachment[]): StudioDraftAttachment[] {
+  return attachments.map(({ id, name, size, mime }) => {
+    const file = pendingFiles.get(id)
+    if (file) {
+      const [copy] = selectAttachmentFiles({ files: [file], existing: [], textOnly: false }).attachments
+      if (copy) return copy
+    }
+    return {
+      id: newClientKey('att'), name, size, mime,
+      state: 'error', needsReselection: true,
+      error: '此附件仅在原草稿中可用，请移除后重新选择。',
+    }
+  })
+}
+
 /** Local object URL for a pending image attachment (revoked on removal). */
 export function attachmentPreviewUrl(id: string): string | null {
   return previewUrls.get(id) ?? null

@@ -427,6 +427,30 @@ test('projects, spaces and conversations: create/attach/update/auto-target/delet
   assert.ok(fs.existsSync(worktreeMember.worktree.worktreePath))
   assert.ok(fs.existsSync(path.join(worktreeMember.worktree.worktreePath, '.git')))
 
+  const spaceConversation = await run(
+    executor,
+    'create_conversation',
+    { title: 'Space Worktree Conversation', projectIds: [createdA.project.id], spaceId: spaceWithWorktree.space.id },
+    callCtx,
+  )
+  const spaceCtx = ctx(spaceConversation.conversationId)
+  const spaceOverview = await run(executor, 'get_overview', {}, spaceCtx)
+  assert.equal(spaceOverview.members[0].rootKind, 'space')
+  const spaceStatus = await run(executor, 'git_status', {}, spaceCtx)
+  assert.equal(spaceStatus.branch, worktreeMember.worktree.branch)
+  assert.match(spaceStatus.worktreeId, /^wt-/)
+  assert.equal(spaceStatus.worktreeId, spaceOverview.members[0].worktreeId)
+  assert.equal(spaceStatus.locationId, spaceOverview.members[0].locationId)
+  const branchCommand = await run(executor, 'run_command', { command: 'git branch --show-current' }, spaceCtx)
+  assert.equal(branchCommand.exitCode, 0, JSON.stringify(branchCommand))
+  assert.equal(branchCommand.stdout.trim(), worktreeMember.worktree.branch)
+  assert.notEqual(branchCommand.stdout.trim(), 'main')
+  await expectToolError(
+    run(executor, 'git_status', { worktreeId: 'main' }, spaceCtx),
+    'TARGET_SCOPE_MISMATCH',
+    422,
+  )
+
   const renamedSpace = await run(
     executor,
     'update_space',

@@ -5,12 +5,12 @@ import type {
 } from '../types/studio.js'
 import { nowIso } from '../util.js'
 
-export const STUDIO_SESSION_PERMISSION_MODES: readonly StudioSessionPermissionMode[] = [
+export const STUDIO_SESSION_PERMISSION_MODES = [
   'ask',
   'accept_edits',
   'approve_for_me',
   'full_access',
-]
+] as const satisfies readonly StudioSessionPermissionMode[]
 
 export interface StudioSessionPermissionRecord {
   mode: StudioSessionPermissionMode

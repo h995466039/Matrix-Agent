@@ -1,15 +1,17 @@
 import { useMemo, useRef, useState } from 'react'
 import {
-  Check,
+  Bug,
+  CodeXml,
   FolderGit2,
-  GitBranch,
+  GitCompare,
   LayoutGrid,
+  ListChecks,
   MessageCircle,
-  Sparkles,
+  Network,
   Workflow,
 } from 'lucide-react'
 import type { StudioTargetKind } from '../../types'
-import { useStudio, useStudioActions } from '../store'
+import { useStudio, useStudioActions, useStudioStore } from '../store'
 import Composer, { type ComposerHandle } from './Composer'
 import ChatSettingsMenu from './ChatSettingsMenu'
 import {
@@ -29,6 +31,12 @@ const START_ACTIONS: Array<{
   { key: 'plan', label: '做计划' },
 ]
 
+const STARTER_ACTIONS = {
+  'inspect-changes': { icon: GitCompare, label: '检查改动与风险', emptyIcon: Bug, emptyLabel: '排查报错' },
+  'map-entry-points': { icon: Network, label: '梳理调用关系', emptyIcon: CodeXml, emptyLabel: '解释代码' },
+  'plan-tests': { icon: ListChecks, label: '制定测试计划', emptyIcon: ListChecks, emptyLabel: '拆解需求' },
+}
+
 const GROUP_QUERY: Record<'agent' | 'bot' | 'team', string> = {
   agent: 'Agent',
   bot: 'Bot',
@@ -41,6 +49,7 @@ export interface NewSessionProps {
 
 export default function NewSession({ tabKey }: NewSessionProps) {
   const actions = useStudioActions()
+  const store = useStudioStore()
   const projects = useStudio((state) => state.projects)
   const targets = useStudio((state) => state.targets)
   const draft = useStudio((state) => state.drafts[tabKey])
@@ -77,6 +86,11 @@ export default function NewSession({ tabKey }: NewSessionProps) {
     draft && ((draft.body ?? '').trim().length > 0 || (draft.attachments?.length ?? 0) > 0),
   )
 
+  const hasProject = selectedProjects.length > 0
+  const multiple = selectedProjects.length > 1
+  const WorkspaceIcon = multiple ? Workflow : hasProject ? FolderGit2 : MessageCircle
+  const selectedNames = selectedProjects.map((project) => project.name || project.code).join('、')
+
   const runStartAction = (key: 'agent' | 'bot' | 'team' | 'plan') => {
     if (key === 'plan') {
       composerRef.current?.setMode('plan')
@@ -86,10 +100,6 @@ export default function NewSession({ tabKey }: NewSessionProps) {
   }
 
   const applyStarter = (starter: StarterPrompt) => {
-    if (starter.text === appliedStarterText) {
-      composerRef.current?.focus()
-      return
-    }
     composerRef.current?.prefill(starter.text)
     setAppliedStarter({ tabKey, text: starter.text })
   }
@@ -101,10 +111,16 @@ export default function NewSession({ tabKey }: NewSessionProps) {
       </div>
       <div className="brand-art">
         <span aria-hidden="true">
-          <MessageCircle size={21} />
+          <WorkspaceIcon size={21} />
         </span>
-        <h1>从哪里开始？</h1>
-        <p className="brand-sub">输入任务，按 <kbd>@</kbd> 引用文件，按 <kbd>/</kbd> 使用命令</p>
+        <h1>{hasDraftContent ? (multiple ? '跨项目会话' : '新会话') : '从哪里开始？'}</h1>
+        <p className="brand-sub" title={selectedNames || undefined}>
+          {hasProject ? selectedNames : projects.length === 0 ? (
+            '直接开始对话，或添加本机仓库一起开发'
+          ) : (
+            <>按 <kbd>@</kbd> 引用文件，按 <kbd>/</kbd> 使用命令</>
+          )}
+        </p>
       </div>
 
       <Composer
@@ -115,56 +131,22 @@ export default function NewSession({ tabKey }: NewSessionProps) {
         autoFocus
       />
 
-      <section className="ns-context" aria-label="项目上下文与起始建议">
-        <div className="ns-context-head">
-          <span className="ns-context-label">
-            <FolderGit2 size={14} aria-hidden="true" />
-            项目上下文
-          </span>
-          {selectedProjects.length ? (
-            <div className="ns-context-chips" aria-label="已选项目">
-              {selectedProjects.map((project) => (
-                <span className="ns-project-chip" key={project.id}>
-                  <code>{project.code || project.name || project.id}</code>
-                  {project.name && project.name !== project.code ? (
-                    <span className="ns-project-chip-name">{project.name}</span>
-                  ) : null}
-                  {project.branch ? (
-                    <span className="ns-project-chip-branch">
-                      <GitBranch size={11} aria-hidden="true" />
-                      {project.branch}
-                    </span>
-                  ) : null}
-                </span>
-              ))}
-            </div>
-          ) : (
-            <span className="ns-context-hint">在下方选择项目后，可获得项目专属起始建议</span>
-          )}
-          {hasDraftContent ? (
-            <span
-              className="ns-autosave"
-              title="草稿保存在本机浏览器中，关闭页面后仍可恢复"
-            >
-              <Check size={11} aria-hidden="true" />
-              草稿已自动保存
-            </span>
-          ) : null}
-        </div>
-        <div className="ns-starters" role="group" aria-label="起始建议">
+      <section className="ns-context" aria-label="起始建议">
+        <div className="ns-starters" role="group" aria-label="起始建议" hidden={hasDraftContent}>
           {starters.map((starter) => {
-            const applied = appliedStarterText === starter.text
+            const action = STARTER_ACTIONS[starter.id]
+            const Icon = hasProject ? action.icon : action.emptyIcon
             return (
               <button
                 key={starter.id}
                 type="button"
                 className="ns-starter"
-                data-applied={applied ? 'true' : undefined}
+                aria-label={starter.text}
                 title={`填入输入框：${starter.text}`}
                 onClick={() => applyStarter(starter)}
               >
-                {applied ? <Check size={14} aria-hidden="true" /> : <Sparkles size={14} aria-hidden="true" />}
-                <span>{starter.text}</span>
+                <Icon size={15} aria-hidden="true" />
+                <span>{hasProject ? action.label : action.emptyLabel}</span>
               </button>
             )
           })}
@@ -174,39 +156,45 @@ export default function NewSession({ tabKey }: NewSessionProps) {
         </p>
       </section>
 
-      {availableStartActions.length > 0 || targets.length > 0 ? (
-        <div className="quick-commands start-actions">
-          {availableStartActions.map((action) => (
-            <button
-              key={action.key}
-              type="button"
-              data-name={action.key}
-              title={`/${action.key} · ${action.label}`}
-              onClick={() => runStartAction(action.key)}
-            >
-              <code>/{action.key}</code>
-              <span>{action.label}</span>
-            </button>
-          ))}
+      <div className="quick-commands start-actions">
+        {availableStartActions.map((action) => (
           <button
+            key={action.key}
             type="button"
-            className="flow-create"
-            title="将当前目标交给 Matrix · /orchestrate"
-            onClick={() => actions.openPage('orchestration')}
+            data-name={action.key}
+            title={`/${action.key} · ${action.label}`}
+            onClick={() => runStartAction(action.key)}
           >
-            <Workflow size={15} aria-hidden="true" />
-            AI 编排
+            <code>/{action.key}</code>
+            <span>{action.label}</span>
           </button>
-          <button
-            type="button"
-            title="管理技能和 MCP 服务器 · /skills"
-            onClick={() => actions.openPage('library')}
-          >
-            <LayoutGrid size={15} aria-hidden="true" />
-            技能库
-          </button>
-        </div>
-      ) : null}
+        ))}
+        <button
+          type="button"
+          className="flow-create"
+          title="将当前目标交给 Matrix · /orchestrate"
+          onClick={() => {
+            const selectedProjectIds = draft?.projectIds ?? []
+            store.workflowDraft = {
+              goal: draft?.body ?? '',
+              scopeMode: selectedProjectIds.length ? 'selected' : 'all',
+              selectedProjectIds,
+            }
+            actions.openPage('orchestration')
+          }}
+        >
+          <Workflow size={15} aria-hidden="true" />
+          AI 编排
+        </button>
+        <button
+          type="button"
+          title="管理技能和 MCP 服务器 · /skills"
+          onClick={() => actions.openPage('library')}
+        >
+          <LayoutGrid size={15} aria-hidden="true" />
+          技能库
+        </button>
+      </div>
 
     </section>
   )

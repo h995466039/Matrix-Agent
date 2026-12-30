@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   CheckCircle2,
   ChevronDown,
@@ -8,9 +8,12 @@ import {
   WifiOff,
   X,
 } from 'lucide-react'
-import { useStudio, useStudioActions } from '../store'
+import type { StudioToolApprovalItem } from '../../types'
+import { useStudio, useStudioActions, useStudioStore } from '../store'
 import { isDraftKey } from '../types'
 import { prefersReducedMotion } from '../shell/motion'
+import { isReplayProjection } from './helpers'
+import { parseStudioToolCallPayload } from './permissionModel'
 import EngineeringView from '../views/EngineeringViews'
 import Composer from './Composer'
 import DocHeader from './DocHeader'
@@ -38,9 +41,40 @@ function findItemElement(id: string | null | undefined): HTMLElement | null {
   return nodes.find((node) => node.dataset.itemId === id) ?? null
 }
 
-export default function ConversationArea() {
+interface ReadingPoint {
+  id?: string
+  offset: number
+  top: number
+}
+
+function captureReadingPoint(thread: HTMLElement): ReadingPoint {
+  const bounds = thread.getBoundingClientRect()
+  // Hit-test a few lines near the top instead of measuring every row on every scroll.
+  const x = bounds.left + bounds.width / 2
+  for (const y of [1, 24, 52]) {
+    const row = document.elementFromPoint(x, bounds.top + y)?.closest<HTMLElement>('[data-item-id]')
+    if (row && thread.contains(row)) {
+      return { top: thread.scrollTop, id: row.dataset.itemId, offset: row.getBoundingClientRect().top - bounds.top }
+    }
+  }
+  return { top: thread.scrollTop, offset: 0 }
+}
+
+function restoreReadingPoint(thread: HTMLElement, point: ReadingPoint) {
+  const anchor = findItemElement(point.id)
+  thread.scrollTop = anchor && thread.contains(anchor) && anchor.getClientRects().length
+    ? thread.scrollTop + anchor.getBoundingClientRect().top - thread.getBoundingClientRect().top - point.offset
+    : point.top
+}
+
+export default function ConversationArea({ approvalTarget, onApprovalConsumed }: {
+  approvalTarget: StudioToolApprovalItem | null
+  onApprovalConsumed: () => void
+}) {
   const actions = useStudioActions()
+  const store = useStudioStore()
   const activeTab = useStudio((state) => state.activeTab)
+  const tabs = useStudio((state) => state.tabs)
   const page = useStudio((state) => state.page)
   const view = useStudio((state) =>
     state.activeTab ? state.views[state.activeTab] ?? 'chat' : 'chat',
@@ -73,6 +107,10 @@ export default function ConversationArea() {
   const viewRef = useRef(view)
   viewRef.current = view
   const [showJump, setShowJump] = useState(false)
+  const [readingPoint, setReadingPoint] = useState<ReadingPoint | null>(null)
+  const parked = useRef(new Map<string, { point: ReadingPoint; readThrough?: string }>())
+  const readingTab = page === 'conversation' && view === 'chat' && projection && !isReplayProjection(projection)
+    ? activeTab : null
   const [unseenCount, setUnseenCount] = useState(0)
   const [unseenAnchorId, setUnseenAnchorId] = useState<string | null>(null)
   const [attemptedTab, setAttemptedTab] = useState<string | null>(null)
@@ -125,19 +163,30 @@ export default function ConversationArea() {
     flashTimersRef.current.add(timer)
   }, [])
 
-  const finishJump = useCallback(() => {
-    cancelJumpTimer()
-    jumpLockRef.current = false
-    const el = threadRef.current
-    if (!el) return
+
+  const recordScroll = useCallback((el: HTMLElement) => {
+    if (!el.clientHeight) return
     const metrics = computeScrollMetrics(el)
     nearBottomRef.current = metrics.nearBottom
     setShowJump(metrics.showJump)
     if (metrics.nearBottom) {
-      setUnseenCount((count) => (count === 0 ? count : 0))
+      if (readingTab) parked.current.delete(readingTab)
+      setUnseenCount(0)
       setUnseenAnchorId(null)
+    } else if (readingTab) {
+      const previous = parked.current.get(readingTab)
+      parked.current.set(readingTab, {
+        point: captureReadingPoint(el),
+        readThrough: previous ? previous.readThrough : messageIdsRef.current.at(-1),
+      })
     }
-  }, [cancelJumpTimer])
+  }, [readingTab])
+
+  const finishJump = useCallback(() => {
+    cancelJumpTimer()
+    jumpLockRef.current = false
+    if (threadRef.current) recordScroll(threadRef.current)
+  }, [cancelJumpTimer, recordScroll])
 
   useEffect(
     () => () => {
@@ -191,23 +240,49 @@ export default function ConversationArea() {
     : ''
 
   useEffect(() => {
-    nearBottomRef.current = true
+    for (const key of parked.current.keys()) {
+      if (!tabs.includes(key)) parked.current.delete(key)
+    }
+  }, [tabs])
+
+  // An explicit jump from a plan takes precedence over automatic tail following.
+  const openReply = (itemId: string) => {
+    if (!activeTab) return
+    store.expandedMessages.add(itemId)
+    parked.current.set(activeTab, {
+      point: { id: itemId, offset: 0, top: Number.MAX_SAFE_INTEGER },
+      readThrough: messageIdsRef.current.at(-1),
+    })
+    actions.setConversationView('chat', activeTab)
+  }
+
+  useLayoutEffect(() => {
+    const saved = readingTab ? parked.current.get(readingTab) : undefined
+    const ids = messageIdsRef.current
+    const lastSeen = saved?.readThrough ? ids.indexOf(saved.readThrough) : -1
+    const unread = lastSeen >= 0 ? ids.slice(lastSeen + 1) : []
+    nearBottomRef.current = !saved
     pinnedTopRef.current = null
     jumpLockRef.current = false
     cancelJumpTimer()
-    setShowJump(false)
-    setUnseenCount(0)
-    setUnseenAnchorId(null)
-    seenMessageIdsRef.current = new Set(messageIdsRef.current)
+    setShowJump(Boolean(saved))
+    setReadingPoint(null)
+    setUnseenCount(unread.length)
+    setUnseenAnchorId(unread[0] ?? null)
+    seenMessageIdsRef.current = new Set(ids)
     const el = threadRef.current
-    if (!el) return
+    if (!el?.clientHeight) return
     if (view !== 'chat') {
       el.scrollTop = 0
       return
     }
-    const id = window.requestAnimationFrame(() => pinToLatest(el))
-    return () => window.cancelAnimationFrame(id)
-  }, [activeTab, view, cancelJumpTimer, pinToLatest])
+    if (saved) {
+      restoreReadingPoint(el, saved.point)
+      recordScroll(el)
+    } else {
+      pinToLatest(el)
+    }
+  }, [activeTab, view, readingTab, cancelJumpTimer, pinToLatest, recordScroll])
 
   // Count newly appended message items only while the reader is parked away
   // from the bottom. Streaming token updates change scrollKey without adding a
@@ -226,14 +301,14 @@ export default function ConversationArea() {
   }, [messageIds, activeTab])
 
   useEffect(() => {
-    if (!scrollKey || view !== 'chat' || !nearBottomRef.current || jumpLockRef.current) return
+    if (!scrollKey || view !== 'chat' || readingPoint || !nearBottomRef.current || jumpLockRef.current) return
     const el = threadRef.current
-    if (!el) return
+    if (!el?.clientHeight) return
     const id = window.requestAnimationFrame(() => {
       if (nearBottomRef.current && !jumpLockRef.current) pinToLatest(el)
     })
     return () => window.cancelAnimationFrame(id)
-  }, [scrollKey, view, pinToLatest])
+  }, [scrollKey, view, pinToLatest, readingPoint])
 
   // Images, late fonts, expanding tool rows and window resizes change content
   // or viewport height without changing scrollKey. Keep a reader pinned to the
@@ -243,7 +318,7 @@ export default function ConversationArea() {
     const pageNode = pageRef.current
     if (!thread || !pageNode || typeof ResizeObserver === 'undefined') return
     const keepPinned = () => {
-      if (viewRef.current !== 'chat') return
+      if (viewRef.current !== 'chat' || !thread.clientHeight) return
       if (!nearBottomRef.current || jumpLockRef.current) return
       pinToLatest(thread)
     }
@@ -298,6 +373,23 @@ export default function ConversationArea() {
   const generation = activeGeneration ?? latestGeneration
   const generationId = generation?.id ?? null
   const generationState = generation?.state ?? null
+  const { approvals, failedTools } = useMemo(() => {
+    const approvalIds: string[] = []
+    const failedIds: string[] = []
+    for (const item of projection?.items ?? []) {
+      if (item.sourceType !== 'studio_tool') continue
+      const call = parseStudioToolCallPayload(item.payload)
+      if (call?.state === 'awaiting_approval') approvalIds.push(item.id)
+      if (call?.state === 'failed' && generationState === 'completed' && call.generationId === generationId) {
+        failedIds.push(item.id)
+      }
+    }
+    return { approvals: approvalIds, failedTools: failedIds }
+  }, [projection?.items, generationId, generationState])
+  const errorItem = generationId && ['failed', 'interrupted', 'unknown'].includes(generationState ?? '')
+    ? projection?.items.findLast((item) => item.sourceType === 'studio_reply' && item.sourceId === generationId)
+    : undefined
+  const attentionId = approvals[0] ?? errorItem?.id ?? failedTools.at(-1)
   const generationActive =
     generationState === 'queued' || generationState === 'streaming' || generationState === 'stopping'
   const genTrackRef = useRef<{ id: string | null; active: boolean }>({ id: null, active: false })
@@ -320,13 +412,13 @@ export default function ConversationArea() {
             : generationState === 'interrupted'
               ? '生成已中断，可重试'
               : '生成状态未知'
-    setCompletionNotice(message)
+    setCompletionNotice(failedTools.length ? `${message}，${failedTools.length} 项工具调用失败` : message)
     if (completionTimerRef.current != null) window.clearTimeout(completionTimerRef.current)
     completionTimerRef.current = window.setTimeout(() => {
       completionTimerRef.current = null
       setCompletionNotice('')
     }, 4200)
-  }, [generationId, generationState, generationActive])
+  }, [generationId, generationState, generationActive, failedTools.length])
 
   const openSearch = useCallback(() => {
     if (!activeTab || isDraftKey(activeTab) || viewRef.current !== 'chat') return
@@ -442,7 +534,8 @@ export default function ConversationArea() {
 
   const handleScroll = useCallback(() => {
     const el = threadRef.current
-    if (!el) return
+    // Looking at an approval is a temporary detour. Keep the unread marker and reading position.
+    if (!el?.clientHeight || view !== 'chat' || readingPoint) return
     const metrics = computeScrollMetrics(el)
     if (jumpLockRef.current) {
       if (metrics.nearBottom) {
@@ -462,17 +555,50 @@ export default function ConversationArea() {
     // a taller composer have changed the distance. The reader did not move.
     if (nearBottomRef.current && el.scrollTop === pinnedTopRef.current) return
     pinnedTopRef.current = null
-    nearBottomRef.current = metrics.nearBottom
-    setShowJump(metrics.showJump)
-    if (metrics.nearBottom) {
-      setUnseenCount((count) => (count === 0 ? count : 0))
-      setUnseenAnchorId(null)
+    recordScroll(el)
+  }, [cancelJumpTimer, finishJump, readingPoint, recordScroll, view])
+
+  const revealAttention = useCallback((item: HTMLElement | null) => {
+    const thread = threadRef.current
+    if (!thread || !item || !thread.contains(item)) return
+    const bounds = thread.getBoundingClientRect()
+    if (!nearBottomRef.current && !readingPoint) {
+      setReadingPoint(captureReadingPoint(thread))
     }
-  }, [cancelJumpTimer, finishJump])
+    const details = item.closest('details')
+    if (details) details.open = true
+    const target = item.querySelector<HTMLElement>('.conv-toolcall-approval, .conv-error') ?? item
+    const rect = target.getBoundingClientRect()
+    const inset = Math.max(8, (thread.clientHeight - rect.height) / 2)
+    thread.scrollTop += rect.top - bounds.top - inset
+    const heading = item.querySelector<HTMLElement>('.conv-toolcall-title') ?? item
+    if (window.getSelection()?.isCollapsed) heading.focus({ preventScroll: true })
+    flashItem(item)
+  }, [flashItem, readingPoint])
+
+  const locateAttention = () => revealAttention(findItemElement(attentionId))
+
+  useEffect(() => {
+    if (!approvalTarget) return
+    onApprovalConsumed()
+    if (readingTab !== approvalTarget.conversationId) return
+    const selector = '.conv-toolcall[data-call-id="' + CSS.escape(approvalTarget.callId) + '"]'
+    revealAttention(threadRef.current?.querySelector<HTMLElement>(selector) ?? null)
+  }, [approvalTarget, readingTab, revealAttention, onApprovalConsumed])
+
+  const returnToReading = () => {
+    const thread = threadRef.current
+    if (!readingPoint || !thread) return
+    pinnedTopRef.current = null
+    restoreReadingPoint(thread, readingPoint)
+    setReadingPoint(null)
+    recordScroll(thread)
+  }
 
   const jumpToLatest = useCallback(() => {
     const el = threadRef.current
     if (!el) return
+    if (readingTab) parked.current.delete(readingTab)
     cancelJumpTimer()
     jumpLockRef.current = false
     nearBottomRef.current = true
@@ -490,7 +616,7 @@ export default function ConversationArea() {
     jumpLockRef.current = true
     jumpTimerRef.current = window.setTimeout(finishJump, SMOOTH_JUMP_FALLBACK_MS)
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
-  }, [cancelJumpTimer, finishJump, pinToLatest])
+  }, [cancelJumpTimer, finishJump, pinToLatest, readingTab])
 
   if (!activeTab) {
     return (
@@ -518,12 +644,11 @@ export default function ConversationArea() {
   const retrying = loading || (realLoading && attemptedTab !== activeTab)
   const activeGenerationState = projection?.studio?.activeGeneration?.state ?? null
   const jumpState = showJump
-    ? jumpButtonState({ unseenCount, generationState: activeGenerationState })
+    ? jumpButtonState({ unseenCount, generationState: activeGenerationState, approvals: approvals.length })
     : null
-  const jumpAnnouncement =
-    showJump && unseenCount > 0
-      ? `有 ${formatUnseenCount(unseenCount)} 条新消息，可回到最新查看`
-      : ''
+  const jumpAnnouncement = showJump && unseenCount > 0
+    ? '有 ' + formatUnseenCount(unseenCount) + ' 条新消息，可回到最新查看'
+    : ''
 
   return (
     <main id="desk" className="conv-desk">
@@ -663,6 +788,7 @@ export default function ConversationArea() {
               projection={projection}
               conversationId={isDraft ? null : activeTab}
               onChanged={handleChanged}
+              onOpenReply={openReply}
             />
           )}
         </div>
@@ -677,16 +803,16 @@ export default function ConversationArea() {
         key={activeTab}
         activeTab={activeTab}
         projection={projection}
-        jump={
-          view === 'chat' && projection && showJump && jumpState
-            ? {
-                onClick: jumpToLatest,
-                label: jumpState.label,
-                ariaLabel: jumpState.ariaLabel,
-                live: jumpState.live,
-                unseenCount: jumpState.unseenCount,
-              }
-            : undefined
+        attention={view === 'chat' && attentionId
+          ? { approvals: approvals.length, failedTools: failedTools.length, locate: locateAttention }
+          : undefined}
+        jump={view !== 'chat' ? undefined : readingPoint
+          ? { kind: 'return', label: '返回阅读位置', ariaLabel: '返回阅读位置', onClick: returnToReading }
+          : jumpState ? {
+              ...jumpState,
+              kind: approvals.length ? 'approval' : 'latest',
+              onClick: approvals.length ? locateAttention : jumpToLatest,
+            } : undefined
         }
       />
       {helpOpen ? <ShortcutHelpDialog onClose={() => setHelpOpen(false)} /> : null}

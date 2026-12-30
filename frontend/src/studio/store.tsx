@@ -9,6 +9,7 @@ import {
 } from 'react'
 import type {
   ConversationProjection,
+  Project,
   StudioGeneration,
   StudioGenerationState,
   StudioInput,
@@ -106,11 +107,14 @@ import {
 } from './attachments'
 import { appendAnnotationNotes } from './conversation/imageAnnotation'
 import { conversationTargetIdentity } from './conversation/targetIdentity'
+import { EditorBuffers, checkoutLabel, hasUnsavedChanges, type EditorBuffer } from './ide/editorBuffers'
+import type { WorkflowDraft } from './pages/workflowSpaces'
 import {
   imageSupportForModel,
   validateAttachmentSend,
 } from './conversation/attachmentPolicy'
 import {
+  isSessionPermissionMode,
   isStudioToolCallState,
   normalizeSessionPermissionState,
   permissionChangeNotice,
@@ -513,6 +517,10 @@ function readStoredDrafts(): Record<string, DraftState> {
       const draft: DraftRecord = {
         ...base,
         body,
+        ...(isDraftKey(key) && typeof rawDraft.closedAt === 'number' && rawDraft.closedAt > 0
+          ? { closedAt: rawDraft.closedAt } : {}),
+        ...(isDraftKey(key) && isSessionPermissionMode(rawDraft.initialPermission)
+          ? { initialPermission: rawDraft.initialPermission } : {}),
         attachments,
         skillBindings: filterActiveSkillBindings(
           normalizeSkillBindings(rawDraft.skillBindings),
@@ -556,11 +564,12 @@ function writePrefs(state: StudioInternalState): void {
   }
 }
 
-function writeDrafts(drafts: Record<string, DraftState>): void {
+function writeDrafts(drafts: Record<string, DraftState>): boolean {
   try {
     window.localStorage.setItem(DRAFTS_KEY, JSON.stringify(drafts))
+    return true
   } catch {
-    // ignore storage failures
+    return false
   }
 }
 
@@ -595,6 +604,7 @@ const initialState: StudioInternalState = {
   benchOpen: initialPrefs.benchOpen ?? false,
   benchAutoCollapsed: false,
   benchTab: initialPrefs.benchTab ?? 'diff',
+  toolProjectPins: {},
   navWidth: initialPrefs.navWidth ?? 0,
   benchWidth: initialPrefs.benchWidth ?? 0,
   theme: initialTheme,
@@ -622,6 +632,9 @@ const initialState: StudioInternalState = {
 type Listener = () => void
 
 export class StudioStore {
+  workflowDraft: WorkflowDraft | null = null
+  readonly editorBuffers = new EditorBuffers()
+  readonly expandedMessages = new Set<string>()
   private state: StudioInternalState = { ...initialState, drafts: { ...initialDrafts } }
   private listeners = new Set<Listener>()
   private bootPromise: Promise<void> | null = null
@@ -665,17 +678,26 @@ export class StudioStore {
   ): void {
     const next = typeof patch === 'function' ? patch(this.state) : patch
     const tabChanged = next.activeTab !== undefined && next.activeTab !== this.state.activeTab
+    if (next.tabs && next.tabs !== this.state.tabs) {
+      const open = new Set(next.tabs)
+      const pins = Object.entries(this.state.toolProjectPins).filter(([key]) => open.has(key))
+      next.toolProjectPins = Object.fromEntries(pins)
+    }
     this.state = { ...this.state, ...next }
     if (tabChanged) this.state.lastError = null
+    if (tabChanged || next.benchOpen === false) this.state.benchSection = undefined
+    if (tabChanged || (next.page && next.page !== 'spaces' && next.page !== 'orchestration')) {
+      this.workflowDraft = null
+    }
     for (const listener of this.listeners) listener()
   }
 
-  private setDraft(key: string, draft: DraftRecord, uploadProgress = false): void {
+  private setDraft(key: string, draft: DraftRecord, metadataOnly = false): boolean {
     const drafts = { ...this.state.drafts, [key]: draft }
-    // Upload status advances the submitted draft without creating a user edit.
-    const stillSending = uploadProgress && this.state.sendingDraft === this.state.drafts[key]
+    // Upload progress and tab visibility are not edits to the message being sent.
+    const stillSending = metadataOnly && this.state.sendingDraft === this.state.drafts[key]
     this.set(stillSending ? { drafts, sendingDraft: draft } : { drafts })
-    writeDrafts(drafts)
+    return writeDrafts(drafts)
   }
 
   private removeDraft(key: string): void {
@@ -1428,11 +1450,8 @@ export class StudioStore {
         this.ensureEvents()
         this.ensurePolling()
         this.bindHash()
-        // Restore every persisted draft tab with content, regardless of which
-        // tab/hash was active when the app was closed (conversation deep link,
-        // settings page, or conversation home). Draft tabs are part of the
-        // working set and must stay reachable from the title-bar tab strip.
-        const persistedDraftKeys = contentDraftKeys(this.state.drafts)
+        // Older drafts have no closedAt marker and retain their original startup behavior.
+        const persistedDraftKeys = contentDraftKeys(this.state.drafts).filter((key) => !this.state.drafts[key].closedAt)
         const initialRoute = parseStudioHash(window.location.hash)
         if (initialRoute.known && initialRoute.page !== 'conversation') {
           if (persistedDraftKeys.length) {
@@ -1547,7 +1566,10 @@ export class StudioStore {
     }
   }
 
-  refreshProjects = async (): Promise<void> => {
+  refreshProjects = async (registered?: Project): Promise<void> => {
+    if (registered && !this.state.projects.some((project) => project.id === registered.id)) {
+      this.set({ projects: [...this.state.projects, registered] })
+    }
     try {
       const bootstrap = await getBootstrap()
       this.set({
@@ -1719,7 +1741,8 @@ export class StudioStore {
         writePrefs(this.state)
       }
     }
-    const existingInitial = Object.keys(this.state.drafts).find((key) => key === 'draft:new')
+    const initial = this.state.drafts['draft:new']
+    const existingInitial = initial && !initial.closedAt
     const key = existingInitial && !this.state.tabs.includes('draft:new') ? 'draft:new' : `draft:${newClientKey('d')}`
     const existingDraft = this.state.drafts[key] as DraftRecord | undefined
     if (existingDraft) {
@@ -1763,7 +1786,9 @@ export class StudioStore {
   setActiveTab = (key: string): void => {
     if (isDraftKey(key)) {
       const tabs = this.state.tabs.includes(key) ? this.state.tabs : [...this.state.tabs, key]
-      if (!this.state.drafts[key]) this.setDraft(key, this.makeDraftRecord())
+      const draft = this.state.drafts[key]
+      if (!draft) this.setDraft(key, this.makeDraftRecord())
+      else if (draft.closedAt) this.setDraft(key, { ...draft, closedAt: undefined }, true)
       this.set({ tabs, activeTab: key, page: 'conversation', replayAt: null })
       this.setHash('#/conversations')
     } else {
@@ -1772,6 +1797,36 @@ export class StudioStore {
   }
 
   closeTab = (key: string): void => {
+    if (!this.state.tabs.includes(key)) return
+    for (const item of this.state.projections[key]?.items ?? []) this.expandedMessages.delete(item.id)
+    if (isDraftKey(key)) {
+      const draft = this.state.drafts[key]
+      if (draftHasContent(draft)) {
+        const persisted = this.setDraft(key, { ...draft, closedAt: Date.now() }, true)
+        this.pushToast(
+          persisted ? '草稿已收起' : '草稿仅保留在当前窗口',
+          persisted ? '可在标签菜单或快捷搜索中找回。' : '本地存储不可用，请在退出前保留副本。',
+          persisted ? 'info' : 'warn',
+          { label: '撤销', onClick: () => {
+            if (this.state.drafts[key]?.closedAt) this.setActiveTab(key)
+          } },
+        )
+      } else {
+        this.removeDraft(key)
+      }
+    } else {
+      this.editorBuffers.closeConversation(key)
+      const count = this.editorBuffers.getDirtyCount(key)
+      if (count) {
+        this.pushToast(`已保留 ${count} 个未保存文件`, '重新打开会话可继续编辑。', 'info', {
+          label: '返回编辑器',
+          onClick: () => {
+            const [buffer] = this.editorBuffers.unsaved(key)
+            if (buffer) this.revealEditorFile(buffer)
+          },
+        })
+      }
+    }
     const tabs = this.state.tabs.filter((item) => item !== key)
     if (key === this.state.activeTab) {
       const index = this.state.tabs.indexOf(key)
@@ -1791,7 +1846,6 @@ export class StudioStore {
     } else {
       this.set({ tabs })
     }
-    if (isDraftKey(key)) this.removeDraft(key)
   }
 
   setPage = (page: StudioPage): void => {
@@ -2165,8 +2219,10 @@ export class StudioStore {
         selection: 'explicit',
       }
     }
+    const initialPermission = isDraft ? currentDraft.initialPermission : undefined
     const fingerprint = JSON.stringify({
       key,
+      initialPermission,
       body: text,
       target: input.target,
       route: input.route,
@@ -2191,6 +2247,10 @@ export class StudioStore {
     input.clientId = pending.clientId
     try {
       if (isDraft) {
+        const creation = {
+          ...(input.projectIds.length ? { projectIds: input.projectIds } : {}),
+          ...(initialPermission ? { initialPermission } : {}),
+        }
         let newId: string
         if (draftAttachments.length > 0) {
           // Attachments need a conversation id before upload. Reuse the empty
@@ -2200,10 +2260,7 @@ export class StudioStore {
             draftAttachments.find((attachment) => attachment.uploadConversationId)?.uploadConversationId ?? null
           let uploadAttachments = draftAttachments
           if (!targetConversationId) {
-            const empty = await createStudioConversation(
-              input.projectIds.length ? { projectIds: input.projectIds } : {},
-              pending.key,
-            )
+            const empty = await createStudioConversation(creation, pending.key)
             targetConversationId = empty.conversation.id
             uploadAttachments = draftAttachments.map((attachment) => ({
               ...attachment,
@@ -2221,6 +2278,10 @@ export class StudioStore {
             ...(uploaded.attachmentIds.length ? { attachmentIds: uploaded.attachmentIds } : {}),
           }
           let projection = await getConversationProjection(targetConversationId)
+          if (initialPermission && initialPermission !== projection.studio?.sessionPermission?.mode) {
+            // An upload retry may reuse an empty conversation created before the user changed the permission.
+            await updateStudioSessionPermission(targetConversationId, { mode: initialPermission })
+          }
           let submitted = false
           for (let attempt = 0; attempt < 2 && !submitted; attempt += 1) {
             try {
@@ -2241,23 +2302,29 @@ export class StudioStore {
           }
           newId = targetConversationId
         } else {
-          const result = await createStudioConversation({
-            ...(input.projectIds.length ? { projectIds: input.projectIds } : {}),
-            input,
-          }, pending.key)
+          const result = await createStudioConversation({ ...creation, input }, pending.key)
           newId = result.conversation.id
         }
         this.pendingRequests.delete(fingerprint)
         const tabs = this.state.tabs.map((tab) => (tab === key ? newId : tab))
         const stillActive = this.state.activeTab === key
-        this.setDraft(newId, draftAfterSend())
+        const continueTyping = stillActive && this.state.page === 'conversation' &&
+          typeof document !== 'undefined' && document.activeElement?.id === 'message'
+        this.setDraft(newId, { ...draftAfterSend(), closedAt: undefined, initialPermission: undefined })
         this.removeDraft(key)
         this.set({ tabs: [...new Set(tabs)], ...(stillActive ? { activeTab: newId } : {}) })
         if (stillActive && this.state.page === 'conversation') {
           this.setHash(`#/conversations/${encodeURIComponent(newId)}`, true)
         }
-        await this.refreshConversations()
-        await this.refreshProjection(newId)
+        await Promise.all([this.refreshConversations(), this.refreshProjection(newId)])
+        if (continueTyping) {
+          window.requestAnimationFrame(() => {
+            if (this.state.activeTab !== newId || this.state.page !== 'conversation') return
+            if (document.activeElement !== document.body || document.querySelector('dialog[open]')) return
+            if (window.getSelection()?.isCollapsed === false) return
+            document.querySelector<HTMLTextAreaElement>('#message')?.focus({ preventScroll: true })
+          })
+        }
       } else {
         let projection = this.state.projections[key] ?? await this.refreshProjection(key)
         if (!projection) throw new Error('无法读取会话当前版本')
@@ -2852,8 +2919,43 @@ export class StudioStore {
     writePrefs(this.state)
   }
 
-  setBenchTab = (tab: BenchTab): void => {
-    this.set({ benchTab: tab, benchOpen: true, benchAutoCollapsed: false })
+  pinToolProject = (tab: string, tool: 'git' | 'editor', projectId: string): void => {
+    const pins = this.state.toolProjectPins
+    this.set({ toolProjectPins: { ...pins, [tab]: { ...pins[tab], [tool]: projectId } } })
+  }
+
+  unsavedEditorFiles = () => {
+    const files: Array<{ key: string; path: string; detail: string; buffer: EditorBuffer }> = []
+    for (const buffer of this.editorBuffers.unsaved()) {
+      const { conversationId, workspace } = buffer
+      const title = this.state.projections[conversationId]?.conversation.title ?? conversationId
+      for (const tab of buffer.getState().tabs.filter(hasUnsavedChanges)) {
+        files.push({
+          key: `file:${conversationId}:${workspace.locationId}:${tab.path}`,
+          path: tab.path,
+          detail: checkoutLabel(workspace) + ' · ' + title,
+          buffer,
+        })
+      }
+    }
+    return files
+  }
+
+  revealEditorFile = (buffer: EditorBuffer, path?: string): void => {
+    const { conversationId, workspace } = buffer
+    const { tabs, activePath } = buffer.getState()
+    const dirty = tabs.filter(hasUnsavedChanges)
+    const file = dirty.find((tab) => tab.path === (path ?? activePath)) ?? dirty[0]
+    if (!file) return
+    buffer.update(workspace.projectId, (state) => ({ ...state, activePath: file.path }))
+    this.set({ quickSwitchOpen: false, pendingOpen: false })
+    this.setActiveTab(conversationId)
+    this.pinToolProject(conversationId, 'editor', workspace.projectId)
+    this.setBenchTab('editor', { locationId: workspace.locationId, path: file.path })
+  }
+
+  setBenchTab = (tab: BenchTab, section?: StudioState['benchSection']): void => {
+    this.set({ benchTab: tab, benchOpen: true, benchAutoCollapsed: false, benchSection: section })
     writePrefs(this.state)
   }
 
@@ -2973,6 +3075,7 @@ export class StudioStore {
     setBenchCompact: this.setBenchCompact,
     syncSystemOneBench: this.syncSystemOneBench,
     setBenchTab: this.setBenchTab,
+    pinToolProject: this.pinToolProject,
     toggleBench: this.toggleBench,
     toggleNav: this.toggleNav,
     setNavWidth: this.setNavWidth,

@@ -186,7 +186,8 @@
 }
 
 .tw .tw-placeholder > span:not(.tw-placeholder__icon) {
-  max-width: 420px;
+  max-width: min(420px, 100%);
+  overflow-wrap: anywhere;
   text-wrap: pretty;
 }
 

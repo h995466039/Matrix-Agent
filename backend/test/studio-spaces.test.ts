@@ -623,6 +623,122 @@ test('Studio space validation rejects relative, linked, overlapping paths and in
   )
 })
 
+test('the editor and Git follow the bound member checkout and reject stale saves after detaching', async context => {
+  const { root, instance, app, db } = await setup('relay-studio-space-editor-')
+  context.after(instance.close)
+  const api = await registerRepo(app, root, 'API')
+  const web = await registerRepo(app, root, 'WEB')
+  const space = await createSpace(app, {
+    name: '退款联调',
+    exchangeParentDir: path.join(root, 'exchange-root'),
+    members: [member(api.id, AGENT_TARGET, 'space'), member(web.id)],
+  })
+  const conversation = await createEmptyStudio(app)
+  const binding = { space: { id: space.id, version: space.version }, expectedConversationRevision: 0 }
+  const bound = await putSpace(app, conversation.id, binding)
+  assert.equal(bound.statusCode, 200, bound.body)
+  const base = `/api/v1/studio/conversations/${conversation.id}`
+  const read = async (url: string) => {
+    const response = await app.inject({ method: 'GET', url: base + url })
+    assert.equal(response.statusCode, 200, response.body)
+    return response.json().data
+  }
+  const file = (projectId: string) => `/workspace/file?projectId=${projectId}&path=README.md`
+  const save = (expectedLocationId: string, expectedSha256: string, content: string) => app.inject({
+    method: 'PUT', url: base + '/workspace/file', headers: { 'idempotency-key': key('save') },
+    payload: { projectId: api.id, path: 'README.md', expectedLocationId, expectedSha256, content },
+  })
+  const mainFile = path.join(api.path, 'README.md')
+  const original = fs.readFileSync(mainFile, 'utf8')
+  const checkout = space.members[0].worktree
+  const spaceFile = path.join(checkout.worktreePath, 'README.md')
+  // Git can convert line endings when it creates the linked checkout on Windows.
+  fs.writeFileSync(spaceFile, original)
+  const opened = await read(file(api.id))
+  assert.equal(opened.workspace.rootKind, 'space')
+  assert.equal(opened.workspace.branch, checkout.branch)
+  assert.equal((await read(file(web.id))).workspace.rootKind, 'project_root')
+  const { locationId, worktreeId } = opened.workspace
+  const saved = await save(locationId, opened.sha256, 'Only in the space\n')
+  assert.equal(saved.statusCode, 200, saved.body)
+  assert.equal(fs.readFileSync(spaceFile, 'utf8'), 'Only in the space\n')
+  assert.equal(fs.readFileSync(mainFile, 'utf8'), original)
+  const scope = { conversationId: conversation.id, projectId: api.id }
+  const query = new URLSearchParams(scope)
+  const status = await read(`/git/status?${query}`)
+  assert.equal(status.worktreeId, worktreeId)
+  assert.equal(status.locationId, locationId)
+  assert.equal(status.files[0].path, 'README.md')
+  assert.match((await read(`/git/diff?${query}`)).diff, /Only in the space/)
+  const trees = await app.inject({ method: 'GET', url: `/api/v1/studio/projects/${api.id}/worktrees` })
+  assert.equal(trees.statusCode, 200, trees.body)
+  assert.equal(trees.json().data.items.find((item: { id: string }) => item.id === worktreeId)?.canDelete, false)
+
+  // Identical file contents, index and commit must not authorize a cross-tree write.
+  fs.writeFileSync(spaceFile, original)
+  const unbound = await putSpace(app, conversation.id, { expectedConversationRevision: 1, space: null })
+  assert.equal(unbound.statusCode, 200, unbound.body)
+  assert.equal((await read(file(api.id))).sha256, opened.sha256)
+  const stale = await save(locationId, opened.sha256, 'wrong directory')
+  assert.equal(stale.statusCode, 409, stale.body)
+  assert.equal(stale.json().error.details.reason, 'workspace_changed')
+  const staged = await app.inject({
+    method: 'POST', url: base + '/git/actions', headers: { 'idempotency-key': key('stage') },
+    payload: { scope, action: 'stage', expectedHead: status.head, indexDigest: status.indexDigest,
+      paths: ['README.md'], expectedLocationId: locationId },
+  })
+  assert.equal(staged.statusCode, 409, staged.body)
+  assert.equal(staged.json().error.details.reason, 'workspace_changed')
+  assert.equal(fs.readFileSync(mainFile, 'utf8'), original)
+
+  const rebound = await putSpace(app, conversation.id, { ...binding, expectedConversationRevision: 2 })
+  assert.equal(rebound.statusCode, 200, rebound.body)
+
+  const patchedSpace = await app.inject({
+    method: 'PATCH', url: `/api/v1/studio/spaces/${space.id}`,
+    headers: { 'idempotency-key': key('patch-space') },
+    payload: { expectedVersion: 1, name: '退款联调（更名）' },
+  })
+  assert.equal(patchedSpace.statusCode, 200, patchedSpace.body)
+  assert.equal(patchedSpace.json().data.item.version, 2)
+  const staleProjection = await app.inject({
+    method: 'GET', url: `/api/v1/conversations/${conversation.id}`,
+  })
+  assert.equal(staleProjection.statusCode, 200, staleProjection.body)
+  const staleStudio = staleProjection.json().data.studio
+  assert.equal(staleStudio.boundSpaceVersion, 1)
+  assert.deepEqual(
+    staleStudio.checkouts.map((item: { projectId: string }) => item.projectId).sort(),
+    [api.id, web.id].sort(),
+  )
+  for (const item of staleStudio.checkouts) assert.equal(item.rootKind, 'unavailable')
+  const staleRead = await app.inject({ method: 'GET', url: base + file(api.id) })
+  assert.equal(staleRead.statusCode, 409, staleRead.body)
+  assert.equal(staleRead.json().error.details.reason, 'workspace_changed')
+
+  const reboundVersion2 = await putSpace(
+    app,
+    conversation.id,
+    { space: { id: space.id, version: 2 }, expectedConversationRevision: 3 },
+    key('rebind-v2'),
+  )
+  assert.equal(reboundVersion2.statusCode, 200, reboundVersion2.body)
+  const currentProjection = await app.inject({
+    method: 'GET', url: `/api/v1/conversations/${conversation.id}`,
+  })
+  assert.equal(currentProjection.statusCode, 200, currentProjection.body)
+  assert.equal(currentProjection.json().data.studio.boundSpaceVersion, 2)
+  const reopened = await read(file(api.id))
+  assert.equal(reopened.workspace.rootKind, 'space')
+  assert.equal(reopened.workspace.branch, checkout.branch)
+  assert.equal(reopened.sha256, opened.sha256)
+
+  db.prepare('DELETE FROM studio_space_worktrees WHERE space_id = ? AND project_id = ?').run(space.id, api.id)
+  const missing = await app.inject({ method: 'GET', url: base + file(api.id) })
+  assert.equal(missing.statusCode, 409, missing.body)
+  assert.equal(missing.json().error.details.reason, 'STUDIO_SPACE_WORKTREE_MISSING')
+})
+
 test('PUT conversation space binds missing projects, reuses Mission and exits cleanly', async context => {
   const { root, instance, app, db } = await setup('relay-studio-space-bind-')
   context.after(instance.close)
@@ -1254,6 +1370,13 @@ test('POST forks creates real independent worktrees per member, stores them, and
     const forkMember = forkData.members.find((entry: any) => entry.projectId === project.id)
     assert.ok(worktree, `fork worktree for ${project.code}`)
     assert.ok(forkMember)
+    const tree = await app.inject({
+      method: 'GET',
+      url: `/api/v1/studio/conversations/${forkId}/workspace/tree?projectId=${project.id}`,
+    })
+    assert.equal(tree.statusCode, 200, tree.body)
+    assert.equal(tree.json().data.workspace.rootKind, 'fork')
+    assert.equal(tree.json().data.workspace.branch, worktree.branch)
     assert.equal(worktree.memberId, forkMember.id)
     assert.equal(worktree.branch, `matrix/fork/${forkId.toLowerCase()}/${project.code}/${worktree.branch.split('/').pop()}`)
     assert.match(worktree.branch, /^matrix\/fork\//)

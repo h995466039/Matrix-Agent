@@ -43,6 +43,7 @@ import {
   listProjectWorktrees,
   peekOpenTerminalTarget,
   type StudioWorktreeItem,
+  type StudioWorktreeList,
 } from './gitWorktreesApi'
 import {
   NoConversation,
@@ -51,6 +52,7 @@ import {
   toolError,
   toolErrorBrief,
   useConversationProjection,
+  useScopedMembers,
   useToolProjects,
   type PillTone,
   type ToolProject,
@@ -237,7 +239,7 @@ export interface TerminalWorkbenchProps {
 export default function TerminalWorkbench({ conversationId, projects }: TerminalWorkbenchProps) {
   if (!conversationId) {
     return (
-      <NoConversation detail="打开一个会话后即可启动本机终端（默认使用本机主目录，不绑定项目）。" />
+      <NoConversation detail="打开会话后，可以在项目工作树或本机主目录中启动终端。" />
     )
   }
   if (projects) {
@@ -249,7 +251,7 @@ export default function TerminalWorkbench({ conversationId, projects }: Terminal
 function TerminalWorkbenchConnected({ conversationId }: { conversationId: string }) {
   const projection = useConversationProjection(conversationId)
   const projects = useToolProjects(projection)
-  const visible = useStudio((state) => state.benchOpen && state.benchTab === 'terminal')
+  const visible = useStudio((state) => state.page === 'conversation' && state.benchOpen && state.benchTab === 'terminal')
   return <TerminalWorkbenchView conversationId={conversationId} projects={projects} visible={visible} />
 }
 
@@ -262,16 +264,14 @@ function TerminalWorkbenchView({
   projects: ToolProject[]
   visible?: boolean
 }) {
-  const [projectChoice, selectProject] = useState('')
-  const selectedProject = useMemo(
-    () => (projects.some((project) => project.id === projectChoice) ? projectChoice : ''),
-    [projects, projectChoice],
-  )
+  const [projectChoice, selectProject] = useState<string | null>(null)
+  const scopedMembers = useScopedMembers(projects, conversationId)
+  const suggestedProject = projects.find((project) => project.id === scopedMembers[0])
   const isWindows = useMemo(() => isWindowsPlatform(), [])
   const shells = useMemo(() => shellChoices(isWindows), [isWindows])
   const [shell, setShell] = useState(() => (isWindows ? 'powershell' : 'bash'))
-  const [worktrees, setWorktrees] = useState<StudioWorktreeItem[]>([])
-  const [worktreesProject, setWorktreesProject] = useState('')
+  const [worktreeList, setWorktreeList] = useState<StudioWorktreeList | null>(null)
+  const [worktreeRefresh, setWorktreeRefresh] = useState(0)
   const [worktreesLoading, setWorktreesLoading] = useState(false)
   const [worktreeError, setWorktreeError] = useState<string | null>(null)
   const [selectedWorktree, setSelectedWorktree] = useState('')
@@ -294,6 +294,7 @@ function TerminalWorkbenchView({
   const cursorRef = useRef(0)
   const queueRef = useRef<Promise<void>>(Promise.resolve())
   const creatingRef = useRef(false)
+  const startButtonRef = useRef<HTMLButtonElement>(null)
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const termHostRef = useRef<HTMLDivElement | null>(null)
   const termRef = useRef<XTerminal | null>(null)
@@ -312,11 +313,22 @@ function TerminalWorkbenchView({
   const pollActive =
     meta !== null && (meta.state === 'running' || meta.state === 'exiting') && !lost
   const viewportActive = visible && meta !== null && meta.state === 'running' && !lost
-  const canStart = !busyStart && !activeSession && !worktreesLoading
-  const visibleWorktrees = useMemo(
-    () => (worktreesProject === selectedProject ? worktrees : []),
-    [worktrees, worktreesProject, selectedProject],
-  )
+  // A running terminal keeps the directory it launched in even if the composer changes scope.
+  const following = !activeSession && projectChoice === null && Boolean(suggestedProject)
+  const choice = projectChoice === null ? suggestedProject : projects.find((project) => project.id === projectChoice)
+  const selectedProject = (activeSession ? meta.projectId : choice?.id) ?? ''
+  const checkoutKey = useStudio((state) => {
+    const projection = state.projections[conversationId]
+    const checkout = projection?.studio?.checkouts?.find((item) => item.projectId === selectedProject)
+    return checkout?.locationId ?? checkout?.rootKind ?? projection?.conversation.spaceId
+  })
+  const worktreesProject = worktreeList?.projectId
+  const currentList = worktreesProject === selectedProject ? worktreeList : null
+  const conversationTree = currentList?.conversationWorktreeId ?? 'main'
+  const expectedLocationId = selectedWorktree ? undefined : currentList?.conversationLocationId
+  const projectReady = !selectedProject || (currentList !== null && !worktreeError)
+  const canStart = projectReady && !busyStart && !activeSession && !worktreesLoading
+  const visibleWorktrees = useMemo(() => currentList?.items ?? [], [currentList])
   const worktreeOptions = useMemo(
     () =>
       visibleWorktrees.filter(
@@ -333,9 +345,10 @@ function TerminalWorkbenchView({
     () => visibleWorktrees.find((item) => item.isMain) ?? null,
     [visibleWorktrees],
   )
-  const selectedWorktreeItem = selectedWorktree
-    ? visibleWorktrees.find((item) => item.id === selectedWorktree) ?? null
-    : null
+  const selectedTreeId = selectedWorktree || conversationTree
+  const selectedWorktreeItem = selectedTreeId === 'main'
+    ? null
+    : visibleWorktrees.find((item) => item.id === selectedTreeId) ?? null
   const activeWorktreeItem = meta
     ? meta.worktreeId
       ? visibleWorktrees.find((item) => item.id === meta.worktreeId) ?? null
@@ -644,8 +657,10 @@ function TerminalWorkbenchView({
         scope: {
           conversationId,
           ...(selectedProject ? { projectId: selectedProject } : {}),
-          ...(selectedProject && selectedWorktree ? { worktreeId: selectedWorktree } : {}),
+          ...(selectedProject && selectedWorktree && selectedWorktree !== 'main' ? { worktreeId: selectedWorktree } : {}),
         },
+        ...(selectedProject && selectedWorktree === 'main' ? { useProjectRoot: true } : {}),
+        expectedLocationId,
         shell,
         cols: dims.cols,
         rows: dims.rows,
@@ -658,10 +673,10 @@ function TerminalWorkbenchView({
           ? '已连接真实 PTY 会话（ConPTY / POSIX PTY）；直接在终端画布中输入，输出会流式同步。'
           : `已创建真实管道 fallback 终端（无 PTY${snapshot.capabilities.fallbackReason ? `：${snapshot.capabilities.fallbackReason}` : ''}）；resize 不可用，Ctrl+C 会中断并结束当前会话。`,
       )
-      window.setTimeout(() => termRef.current?.focus(), 0)
     } catch (caught) {
       setError(toolError(caught))
       commitMeta(null)
+      if (selectedProject) setWorktreeRefresh((value) => value + 1)
     } finally {
       creatingRef.current = false
       setBusyStart(false)
@@ -670,6 +685,7 @@ function TerminalWorkbenchView({
     conversationId,
     selectedProject,
     selectedWorktree,
+    expectedLocationId,
     shell,
     measureDims,
     applySnapshot,
@@ -711,6 +727,13 @@ function TerminalWorkbenchView({
     pendingOutputRef.current = ''
     pendingResetRef.current = false
     termRef.current?.reset()
+    // The toolbar preserves xterm focus while running. Give shortcuts back after close.
+    if (termHostRef.current?.contains(document.activeElement)) {
+      termRef.current?.blur()
+      window.requestAnimationFrame(() => {
+        if (document.activeElement === document.body) startButtonRef.current?.focus({ preventScroll: true })
+      })
+    }
   }, [conversationId, performAction, commitLost, commitMeta])
 
   const changeFontSize = useCallback((delta: number) => {
@@ -1008,6 +1031,7 @@ function TerminalWorkbenchView({
     setPending(0)
     setBusyStart(false)
     setHasSelection(false)
+    selectProject(null)
     setSelectedWorktree('')
     termRef.current?.reset()
   }, [conversationId])
@@ -1022,7 +1046,7 @@ function TerminalWorkbenchView({
     const target = peekOpenTerminalTarget(conversationId)
     if (!target) return
     if (activeSession || busyStart) {
-      if (metaRef.current?.projectId !== target.projectId || (metaRef.current?.worktreeId ?? '') !== target.worktreeId) {
+      if (metaRef.current?.projectId !== target.projectId || (metaRef.current?.worktreeId ?? 'main') !== target.worktreeId) {
         setNotice('当前终端正在运行。停止后可切换到所选工作树。')
       }
       return
@@ -1032,12 +1056,11 @@ function TerminalWorkbenchView({
     setSelectedWorktree(target.worktreeId)
   }, [visible, conversationId, projects, activeSession, busyStart])
 
-  // Load real local worktrees for the selected member project. Project changes
-  // reset the selection to the main workspace unless a handoff selected one.
+  // An empty worktree selection follows the conversation checkout until launch.
   useEffect(() => {
+    if (!visible) return
     if (!selectedProject) {
-      setWorktrees([])
-      setWorktreesProject('')
+      setWorktreeList(null)
       setWorktreeError(null)
       setWorktreesLoading(false)
       return
@@ -1048,10 +1071,9 @@ function TerminalWorkbenchView({
     void listProjectWorktrees(selectedProject, conversationId)
       .then((list) => {
         if (cancelled) return
-        setWorktrees(list.items)
-        setWorktreesProject(selectedProject)
+        setWorktreeList(list)
         setSelectedWorktree((current) =>
-          current &&
+          current === 'main' || current &&
           list.items.some(
             (item) =>
               item.id === current &&
@@ -1067,8 +1089,7 @@ function TerminalWorkbenchView({
       })
       .catch((caught) => {
         if (cancelled) return
-        setWorktrees([])
-        setWorktreesProject(selectedProject)
+        setWorktreeList(null)
         setWorktreeError(toolError(caught))
         setSelectedWorktree('')
       })
@@ -1078,11 +1099,11 @@ function TerminalWorkbenchView({
     return () => {
       cancelled = true
     }
-  }, [conversationId, selectedProject])
+  }, [conversationId, selectedProject, checkoutKey, visible, worktreeRefresh])
 
   // Confirm the handoff only after the target project is selected and its real
   // worktree list has settled. If the requested worktree vanished, the loader
-  // falls back to the main workspace and the handoff is still consumed so it
+  // falls back to the conversation checkout and the handoff is still consumed so it
   // cannot linger or override a later manual selection.
   useEffect(() => {
     if (!visible) return
@@ -1091,7 +1112,7 @@ function TerminalWorkbenchView({
     if (selectedProject !== target.projectId) return
     if (worktreesLoading || worktreesProject !== selectedProject) return
     const targetAvailable =
-      !target.worktreeId || worktreeOptions.some((item) => item.id === target.worktreeId)
+      !target.worktreeId || target.worktreeId === 'main' || worktreeOptions.some((item) => item.id === target.worktreeId)
     const expectedWorktree = targetAvailable ? target.worktreeId : ''
     if (selectedWorktree !== expectedWorktree) return
     consumeOpenTerminalTarget(conversationId, target.handoffId)
@@ -1128,7 +1149,7 @@ function TerminalWorkbenchView({
       <div className="mt-bar tw-bar">
         <label
           className="mt-pick tw-project-pick"
-          title="终端工作目录：默认本机主目录，或绑定到会话成员项目"
+          title="选择本轮项目、固定项目或本机主目录"
         >
           {selectedProject ? (
             <GitBranch size={14} aria-hidden="true" />
@@ -1139,15 +1160,16 @@ function TerminalWorkbenchView({
           <select
             className="mt-select"
             aria-label="终端绑定项目"
-            value={selectedProject}
+            value={following ? 'follow' : selectedProject}
             onChange={(event) => {
               clearOpenTerminalTarget(conversationId)
-              selectProject(event.target.value)
+              selectProject(event.target.value === 'follow' ? null : event.target.value)
               setSelectedWorktree('')
             }}
             disabled={activeSession || busyStart}
           >
             <option value="">本机主目录（不绑定项目）</option>
+            {suggestedProject ? <option value="follow">跟随本轮 · {suggestedProject.code}</option> : null}
             {projects.map((project) => (
               <option key={project.id} value={project.id}>
                 {project.code}
@@ -1172,6 +1194,7 @@ function TerminalWorkbenchView({
             value={selectedProject ? selectedWorktree : ''}
             onChange={(event) => {
               clearOpenTerminalTarget(conversationId)
+              if (event.target.value) selectProject(selectedProject)
               setSelectedWorktree(event.target.value)
             }}
             disabled={activeSession || busyStart || worktreesLoading || !selectedProject}
@@ -1182,10 +1205,13 @@ function TerminalWorkbenchView({
             }
           >
             <option value="">
-              {selectedProject
-                ? `主工作区${mainWorktree?.branch ? ` · ${mainWorktree.branch}` : ''}`
-                : '主工作区（未绑定项目）'}
+              {!selectedProject ? '主工作区（未绑定项目）' : conversationTree === 'main'
+                ? `主工作区${mainWorktree?.branch ? ' · ' + mainWorktree.branch : ''}`
+                : '跟随会话 · ' + (visibleWorktrees.find((item) => item.id === conversationTree)?.branch || '当前工作树')}
             </option>
+            {conversationTree !== 'main' || selectedWorktree === 'main' ? (
+              <option value="main">主工作区 · {mainWorktree?.branch || 'HEAD'}</option>
+            ) : null}
             {worktreeOptions.map((item) => (
               <option key={item.id} value={item.id}>
                 {worktreeOptionLabel(item)}
@@ -1240,6 +1266,7 @@ function TerminalWorkbenchView({
         ) : (
           <button
             type="button"
+            ref={startButtonRef}
             className="mt-btn mt-primary tw-lifecycle"
             onClick={() => void startTerminal()}
             disabled={!canStart}
@@ -1288,7 +1315,9 @@ function TerminalWorkbenchView({
       <div className="tw-body">
         {error ? <Notice tone="error">{error}</Notice> : null}
         {worktreeError ? (
-          <Notice tone="warn">工作树列表读取失败，当前仅可启动到主工作区：{worktreeError}</Notice>
+          <Notice tone="warn" action={
+            <button type="button" className="mt-btn" onClick={() => setWorktreeRefresh((value) => value + 1)}>重试</button>
+          }>无法核实会话工作树：{worktreeError}</Notice>
         ) : null}
         {notice ? <Notice tone="info">{notice}</Notice> : null}
         {truncated ? (
@@ -1390,7 +1419,7 @@ function TerminalWorkbenchView({
         </div>
 
         <div className="tw-viewport" ref={viewportRef}>
-          <div className="tw-xterm-host" ref={termHostRef} />
+          <div className="tw-xterm-host" ref={termHostRef} inert={!meta} />
           {pending > 0 ? (
             <span className="tw-pending" role="status">
               <LoaderCircle size={12} className="mt-spin" aria-hidden="true" />
@@ -1404,8 +1433,9 @@ function TerminalWorkbenchView({
               </span>
               <strong>本机终端</strong>
               <span>
-                默认在本机主目录启动，不强制绑定项目；也可以选择会话成员项目或受控工作树作为工作目录。
-                终端不接受任意绝对路径；支持真实 PTY 交互、ANSI 颜色与实时字号/窗口重排。
+                {selectedProject
+                  ? selectedWorktreeItem?.path ?? mainWorktree?.path ?? '正在核对工作目录…'
+                  : '将在本机主目录中启动。'}
               </span>
             </div>
           ) : null}
