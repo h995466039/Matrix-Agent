@@ -528,7 +528,7 @@ export function P2McpTab({ locale, conversationId, onChanged }: P2TabProps) {
                   >
                     {action.busy === 'probe-server'
                       ? t(locale, '探测中…', 'Probing…')
-                      : t(locale, '探测 Probe', 'Probe')}
+                      : t(locale, '探测', 'Probe')}
                   </button>
                   <button
                     type="button"
@@ -538,7 +538,7 @@ export function P2McpTab({ locale, conversationId, onChanged }: P2TabProps) {
                   >
                     {action.busy === 'sync-server'
                       ? t(locale, '同步中…', 'Syncing…')
-                      : t(locale, '同步 Sync', 'Sync')}
+                      : t(locale, '同步', 'Sync')}
                   </button>
                 </div>
               </div>
@@ -547,7 +547,7 @@ export function P2McpTab({ locale, conversationId, onChanged }: P2TabProps) {
                 {selected.connectionRevision} · tools rev {selected.toolsRevision}
               </div>
               {!selected.enabled ? (
-                <Hint>{t(locale, '服务器已停用，不能探测或同步；可在 PATCH 中重新启用。', 'Server is disabled; probe/sync is blocked until re-enabled.')}</Hint>
+                <Hint>{t(locale, '服务器已停用，无法探测或同步；请先启用服务器。', 'Server is disabled; enable it before probing or syncing.')}</Hint>
               ) : null}
               {probeInfo && probeInfo.serverId === selected.id ? (
                 <div className="studio-p2-probe">
@@ -564,8 +564,8 @@ export function P2McpTab({ locale, conversationId, onChanged }: P2TabProps) {
                 <Hint>
                   {t(
                     locale,
-                    '尚未发现工具。点击 Probe 或 Sync 拉取工具列表后再授权。',
-                    'No tools discovered yet. Probe or Sync to fetch the tool list before authorizing.',
+                    '尚未发现工具。请先探测或同步以获取工具列表，再配置授权。',
+                    'No tools discovered yet. Probe or sync to fetch the tool list before authorizing.',
                   )}
                 </Hint>
               ) : (
@@ -607,7 +607,7 @@ export function P2McpTab({ locale, conversationId, onChanged }: P2TabProps) {
                     : t(locale, `保存授权 (${checkedTools.length})`, `Save authorization (${checkedTools.length})`)}
                 </button>
                 <span className="studio-p2-hint">
-                  PATCH expectedVersion {selected.version} · toolsRevision {selected.toolsRevision}
+                  {t(locale, '保存后仅允许调用已勾选的工具。', 'Only checked tools can be called after saving.')}
                 </span>
               </div>
             </div>
@@ -616,7 +616,7 @@ export function P2McpTab({ locale, conversationId, onChanged }: P2TabProps) {
       </div>
 
       <section className="studio-p2-card">
-        <h3>{t(locale, '测试调用 MCP 工具', 'Test MCP tool call')}</h3>
+        <h3>{t(locale, '调用工具', 'Call tool')}</h3>
         {!selected ? (
           <Hint>{t(locale, '先选择服务器。', 'Select a server first.')}</Hint>
         ) : !selected.enabled ? (
@@ -625,8 +625,8 @@ export function P2McpTab({ locale, conversationId, onChanged }: P2TabProps) {
           <Hint>
             {t(
               locale,
-              '当前服务器没有已授权工具；请先 Probe/Sync、勾选并保存授权。',
-              'No authorized tools on this server; Probe/Sync, check tools, and save authorization first.',
+              '当前服务器没有已授权工具；请先探测或同步、勾选并保存授权。',
+              'No authorized tools on this server; probe or sync, check tools, and save authorization first.',
             )}
           </Hint>
         ) : (
@@ -644,7 +644,7 @@ export function P2McpTab({ locale, conversationId, onChanged }: P2TabProps) {
                   ))}
                 </select>
               </Field>
-              <Field label={t(locale, '目标 target (kind:id:version)', 'Target (kind:id:version)')}>
+              <Field label={t(locale, '目标（kind:id:version）', 'Target (kind:id:version)')}>
                 <input
                   type="text"
                   value={callTarget}
@@ -658,7 +658,7 @@ export function P2McpTab({ locale, conversationId, onChanged }: P2TabProps) {
                 </div>
               </div>
             </div>
-            <Field label={t(locale, '参数 arguments (JSON 对象)', 'Arguments (JSON object)')}>
+            <Field label={t(locale, '参数（JSON 对象）', 'Arguments (JSON object)')}>
               <textarea
                 rows={3}
                 value={callArgs}
@@ -676,7 +676,6 @@ export function P2McpTab({ locale, conversationId, onChanged }: P2TabProps) {
                   ? t(locale, '调用中…', 'Calling…')
                   : t(locale, '调用工具', 'Call tool')}
               </button>
-              <span className="studio-p2-hint">projectIds: []</span>
             </div>
           </form>
         )}

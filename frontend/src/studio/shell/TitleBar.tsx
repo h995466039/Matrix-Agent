@@ -8,7 +8,6 @@ import {
   useSyncExternalStore,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
-  type MouseEvent as ReactMouseEvent,
   type RefObject,
 } from 'react'
 import {
@@ -24,7 +23,6 @@ import {
   Layers,
   LoaderCircle,
   MessageSquare,
-  Minus,
   Moon,
   PanelLeft,
   Pause,
@@ -32,7 +30,6 @@ import {
   Plus,
   Search,
   ShieldAlert,
-  Square,
   Sun,
   X,
 } from 'lucide-react'
@@ -46,23 +43,7 @@ import {
   type SessionStatus,
 } from './sessionStatus'
 import { modLabel, preserveComposerFocus, resolveScope, tabTitle } from './utils'
-
-interface DesktopBridge {
-  minimize?: () => void
-  toggleMaximize?: () => void
-  close?: () => void
-}
-
-function getDesktopBridge(): DesktopBridge | undefined {
-  if (typeof window === 'undefined') return undefined
-  return (window as unknown as { relayDesktop?: DesktopBridge }).relayDesktop
-}
-
-function hasTauriDragRegionRuntime(): boolean {
-  if (typeof window === 'undefined') return false
-  const internals = (window as unknown as Record<string, unknown>)['__TAURI_INTERNALS__']
-  return Boolean(internals)
-}
+import { useWindowControls } from './useWindowControls'
 
 function findTabButton(key: string | null): HTMLButtonElement | null {
   if (typeof document === 'undefined') return null
@@ -358,41 +339,7 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
     }
   }, [menu])
 
-  const toggleMaximize = () => {
-    const bridge = getDesktopBridge()
-    if (bridge?.toggleMaximize) {
-      bridge.toggleMaximize()
-      return
-    }
-    if (typeof document === 'undefined') return
-    if (document.fullscreenElement) {
-      void document.exitFullscreen().catch(() => actions.showToast('无法退出全屏', undefined, 'warn'))
-    } else if (document.documentElement.requestFullscreen) {
-      void document.documentElement
-        .requestFullscreen()
-        .catch(() => actions.showToast('当前环境不支持全屏', undefined, 'warn'))
-    } else {
-      actions.showToast('当前环境不支持全屏', undefined, 'info')
-    }
-  }
-
-  const minimizeWindow = () => {
-    const bridge = getDesktopBridge()
-    if (bridge?.minimize) {
-      bridge.minimize()
-      return
-    }
-    actions.showToast('窗口已最小化（预览）', '窗口控制仅在桌面应用中可用。', 'info')
-  }
-
-  const closeWindow = () => {
-    const bridge = getDesktopBridge()
-    if (bridge?.close) {
-      bridge.close()
-      return
-    }
-    actions.showToast('关闭窗口', '当前在浏览器中运行，请直接关闭浏览器标签页。', 'info')
-  }
+  const { onBarDoubleClick, windowControls } = useWindowControls()
 
   const toggleNavPane = () => {
     const next = !navOpen
@@ -415,17 +362,6 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
       actions.toggleNav(false)
     }
     actions.setQuickSwitchOpen(true)
-  }
-
-  const onBarDoubleClick = (event: ReactMouseEvent<HTMLElement>) => {
-    const target = event.target as HTMLElement
-    if (target.closest('button, .title-tab, .studio-menu')) return
-    // Tauri's native drag-region handler already toggles maximize for targets
-    // carrying data-tauri-drag-region. Calling the bridge here as well toggles
-    // twice (maximize then immediately restore), so defer to the native
-    // handler for those elements and keep this fallback for the rest.
-    if (hasTauriDragRegionRuntime() && target.hasAttribute('data-tauri-drag-region')) return
-    toggleMaximize()
   }
 
   const onTabStripKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -818,23 +754,7 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
         >
           <PanelLeft aria-hidden="true" />
         </button>
-        <div className="traffic" role="group" aria-label="窗口控制">
-          <button type="button" data-name="min" title="最小化" aria-label="最小化" onClick={minimizeWindow}>
-            <Minus aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            data-name="max"
-            title="最大化 / 还原窗口"
-            aria-label="最大化 / 还原窗口"
-            onClick={toggleMaximize}
-          >
-            <Square aria-hidden="true" />
-          </button>
-          <button type="button" data-name="close" title="关闭窗口" aria-label="关闭窗口" onClick={closeWindow}>
-            <X aria-hidden="true" />
-          </button>
-        </div>
+        {windowControls}
       </div>
     </header>
   )

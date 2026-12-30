@@ -95,10 +95,6 @@ function profileKindLabel(kind: StudioProfileKind, locale: Locale): string {
   return kind === 'agent' ? t(locale, 'Agent', 'Agent') : t(locale, 'Bot', 'Bot')
 }
 
-function boolLabel(value: boolean, locale: Locale): string {
-  return value ? t(locale, '是', 'Yes') : t(locale, '否', 'No')
-}
-
 export interface StudioSettingsProps {
   locale: Locale
   projects?: Project[]
@@ -701,7 +697,7 @@ export function StudioSettings({
                     data-testid={`studio-provider-test-${provider.id}`}
                   >
                     {busy === `provider-test-${provider.id}` ? <LoaderCircle size={12} className="v5-spin" /> : null}
-                    {t(locale, '测试', 'Test')}
+                    {t(locale, '检查连接', 'Check connection')}
                   </button>
                   <button
                     type="button"
@@ -738,7 +734,7 @@ export function StudioSettings({
               <p className="studio-settings-endpoint" title={provider.endpoint}>{provider.endpoint}</p>
               {test && (
                 <div className="studio-settings-inline-note" role="status">
-                  {t(locale, '连接测试', 'Connection test')}: <strong>{test.state}</strong>
+                  {t(locale, '连接检查', 'Connection check')}: <strong>{test.state}</strong>
                   {test.reason ? ` · ${test.reason}` : ''}
                   {test.checkedAt ? ` · ${test.checkedAt}` : ''}
                 </div>
@@ -989,8 +985,8 @@ export function StudioSettings({
             </div>
             <div className="studio-settings-meta">
               <span>{t(locale, `上下文 ${formatTokens(model.contextWindow)} tokens`, `Context ${formatTokens(model.contextWindow)} tokens`)}</span>
-              <span>{t(locale, `图文：${boolLabel(model.vision, locale)}`, `Vision: ${boolLabel(model.vision, locale)}`)}</span>
-              <span>{t(locale, `推理：${boolLabel(model.reasoning, locale)}`, `Reasoning: ${boolLabel(model.reasoning, locale)}`)}</span>
+              {model.vision ? <span>{t(locale, '支持图文', 'Vision')}</span> : null}
+              {model.reasoning ? <span>{t(locale, '支持推理', 'Reasoning')}</span> : null}
               {model.reasoning ? (
                 <span>
                   {t(

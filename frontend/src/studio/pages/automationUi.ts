@@ -8,7 +8,7 @@ export function automationFormalRunBlockReason(input: {
   automationsEnabled: boolean
   itemEnabled: boolean
 }): string | null {
-  if (!input.automationsEnabled) return '当前后端未开启自动化能力。'
+  if (!input.automationsEnabled) return '当前未开启自动化功能。'
   if (!input.itemEnabled) {
     return '任务已停用，不能正式运行；请先启用任务或改用试运行。'
   }
@@ -17,5 +17,5 @@ export function automationFormalRunBlockReason(input: {
 
 export function automationActiveRunsNotice(activeRunCount: number): string | null {
   if (activeRunCount <= 0) return null
-  return `存在 ${activeRunCount} 条活动运行，完成或停止前无法删除；超时会由后端停止并记录失败。`
+  return `存在 ${activeRunCount} 条活动运行，完成或停止前无法删除；超时会自动停止并记录失败。`
 }

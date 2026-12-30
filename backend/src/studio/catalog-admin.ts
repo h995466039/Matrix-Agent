@@ -98,6 +98,10 @@ const VISION_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp']
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024
 const PROBE_TTL_MS = 5 * 60 * 1000
 const BUILTIN_PROFILE_IDS = new Set(['ag-qh', 'ag-zy', 'bot-release', 'bot-review', 'matrix'])
+
+function isCatalogModelVisible(row: ModelRow): boolean {
+  return isStudioDemoCatalogEnabled() || (row.provider !== 'fixture' && !row.endpoint_ref.startsWith('fixture://'))
+}
 // Explicit role instructions are separate from the display-only `bio`.
 // They are length-limited text only and never grant tools or project access.
 const MAX_ROLE_INSTRUCTIONS = 8000
@@ -967,8 +971,8 @@ export class StudioCatalogAdminService {
       throw new ApiError(
         422,
         'INVALID_STATE_TRANSITION',
-        '供应商已停用，无法测试连接。',
-        'The provider is disabled and cannot be tested.',
+        '供应商已停用，无法检查连接。',
+        'The provider is disabled, so its connection cannot be checked.',
         { providerId, enabled: false },
       )
     }
@@ -976,8 +980,8 @@ export class StudioCatalogAdminService {
       throw new ApiError(
         422,
         'CAPABILITY_UNSUPPORTED',
-        `暂不支持协议 ${row.protocol} 的测试连接；当前仅支持 OpenAI Chat Completions 兼容接口与 OpenAI Responses 接口。`,
-        `Connection testing is not supported for protocol ${row.protocol}; only OpenAI Chat Completions compatible (openai-compatible) and OpenAI Responses (openai-responses) are supported.`,
+        `暂不支持协议 ${row.protocol} 的连接检查；当前仅支持 OpenAI Chat Completions 兼容接口与 OpenAI Responses 接口。`,
+        `Connection checks are not supported for protocol ${row.protocol}; only OpenAI Chat Completions compatible (openai-compatible) and OpenAI Responses (openai-responses) interfaces are supported.`,
         { providerId, protocol: row.protocol, supported: ['openai-compatible', 'openai-responses'] },
       )
     }
@@ -1247,7 +1251,7 @@ export class StudioCatalogAdminService {
       .all() as unknown as ModelRow[]
     // The fixed OpenCode Go model is an explicit cloud-cost choice and never a
     // silent default for new profiles.
-    const available = rows.filter((row) => row.id !== OPENCODE_GO_MODEL_ID)
+    const available = rows.filter((row) => row.id !== OPENCODE_GO_MODEL_ID && isCatalogModelVisible(row))
     if (!available.length) {
       throw new ApiError(
         422,
@@ -1266,7 +1270,7 @@ export class StudioCatalogAdminService {
 
   private validateProfileModelRow(modelId: string): ModelRow {
     const model = this.findLatestModelRow(modelId)
-    if (!model) {
+    if (!model || !isCatalogModelVisible(model)) {
       invalid('modelId 引用的模型不存在。', 'modelId references an unknown model.', {
         field: 'modelId',
       })
@@ -1285,7 +1289,7 @@ export class StudioCatalogAdminService {
 
   private requireLatestModelRow(modelId: string): ModelRow {
     const row = this.findLatestModelRow(modelId)
-    if (!row) throw notFound('Model', modelId)
+    if (!row || !isCatalogModelVisible(row)) throw notFound('Model', modelId)
     return row
   }
 
@@ -1541,6 +1545,7 @@ export class StudioCatalogAdminService {
       )
       .all() as unknown as ModelRow[]
     const items = rows
+      .filter(isCatalogModelVisible)
       .filter(
         (row) => row.id !== OPENCODE_GO_MODEL_ID || isOpencodeCliInstalled(),
       )
@@ -1859,6 +1864,7 @@ export class StudioCatalogAdminService {
   // ---------------------------------------------------------------------------
 
   private ensureBuiltinProfiles(): void {
+    if (!isStudioDemoCatalogEnabled()) return
     this.db.transaction(() => {
       const rows = this.db
         .prepare(
@@ -2228,6 +2234,10 @@ export class StudioCatalogAdminService {
     this.ensureBuiltinProfiles()
     const input = (query ?? {}) as Record<string, unknown>
     const clauses: string[] = []
+    if (!isStudioDemoCatalogEnabled()) {
+      // Leave edited profiles accessible so their owner can select a new model.
+      clauses.push("NOT (id IN ('ag-qh', 'bot-release') AND version = 1)")
+    }
     const params: string[] = []
     if (input.kind !== undefined && input.kind !== null && input.kind !== '') {
       const kind = requireEnum(input.kind, ['agent', 'bot'] as const, 'kind')
@@ -2637,8 +2647,8 @@ export class StudioCatalogAdminService {
       throw new ApiError(
         503,
         'CAPABILITY_UNSUPPORTED',
-        'Studio 会话服务尚未接入，无法真实创建或复用会话；本次请求未受理。',
-        'The Studio conversation service is not connected; the request was not accepted.',
+        'Studio 会话服务暂不可用，无法创建或复用会话；本次请求未受理。',
+        'The Studio conversation service is unavailable, so a conversation cannot be created or reused; the request was not accepted.',
         { profileId, requestId, reason: 'studio_unavailable' },
       )
     }
@@ -2848,8 +2858,8 @@ export class StudioCatalogAdminService {
           throw new ApiError(
             500,
             'INTERNAL_ERROR',
-            '角色请求未能创建真实的回复回合。',
-            'The profile request did not create a real reply turn.',
+            '角色请求未能创建回复回合。',
+            'The profile request did not create a reply turn.',
             { profileId, requestId },
           )
         }
@@ -2884,8 +2894,8 @@ export class StudioCatalogAdminService {
       throw new ApiError(
         409,
         'INVALID_STATE_TRANSITION',
-        '请求状态已变化，答复未登记；已创建的真实回合保留在会话中。',
-        'The request changed before the answer was recorded; the real turn remains in the conversation.',
+        '请求状态已变化，答复未登记；已创建的回合保留在会话中。',
+        'The request changed before the answer was recorded; the created turn remains in the conversation.',
         { requestId, conversationId: receipt.conversationId, turnId: receipt.turnId },
       )
     }

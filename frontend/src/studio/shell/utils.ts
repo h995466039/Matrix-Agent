@@ -84,7 +84,7 @@ export function tabTitle(
 
 export function targetSummary(target: StudioTarget): string {
   if (target.kind === 'model' && target.bio?.includes('fixture 适配器')) {
-    return target.defaultModelId === 'mdl-vision' ? '本地演示，可发送文字和图片' : '本地演示，可发送文字'
+    return target.defaultModelId === 'mdl-vision' ? '离线模板，支持文字和图片' : '离线模板，支持文字'
   }
   return target.bio ?? ''
 }

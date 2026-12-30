@@ -322,8 +322,8 @@ export function SpacesTab({ locale, conversationId, projection, revision, onChan
         title={t(locale, '协作空间', 'Collaboration spaces')}
         subtitle={t(
           locale,
-          '绑定空间会把空间成员中的缺失项目整批加入当前会话；退出传 space:null。',
-          'Binding adds any missing space projects to this conversation; exiting sends space:null.',
+          '绑定空间会将空间成员中尚未加入的项目加入当前会话；退出绑定仅解除当前会话与空间的关联。',
+          'Binding adds any missing space projects to this conversation; exiting removes the binding for this conversation.',
         )}
         actions={
           <button type="button" className="studio-p1-btn" onClick={() => void loadSpaces()} disabled={spacesLoading}>
@@ -335,7 +335,6 @@ export function SpacesTab({ locale, conversationId, projection, revision, onChan
           <div className="studio-p1-kv">
             <span className="studio-p1-field-label">{t(locale, '当前绑定', 'Current binding')}</span>
             <span className="studio-p1-mono">{conversationSpaceId ?? t(locale, '未绑定', 'none')}</span>
-            <span className="studio-p1-hint">expectedConversationRevision = {revision}</span>
           </div>
           <button
             type="button"
@@ -343,7 +342,7 @@ export function SpacesTab({ locale, conversationId, projection, revision, onChan
             onClick={() => void bindSpace(null)}
             disabled={bindBusy !== '' || conversationSpaceId === null}
           >
-            {bindBusy === 'unbind' ? t(locale, '退出中…', 'Clearing…') : t(locale, '退出空间绑定 (space:null)', 'Exit space (space:null)')}
+            {bindBusy === 'unbind' ? t(locale, '退出中…', 'Clearing…') : t(locale, '退出空间绑定', 'Exit space binding')}
           </button>
         </div>
         <ErrorNotice message={bindError} />
@@ -407,8 +406,8 @@ export function SpacesTab({ locale, conversationId, projection, revision, onChan
         title={t(locale, '新建空间', 'Create space')}
         subtitle={t(
           locale,
-          'exchangeParentDir 必须是本机独立的绝对目录，不能与仓库或工作树重叠。',
-          'exchangeParentDir must be a dedicated absolute local directory without repo/worktree overlap.',
+          '交换目录必须是本机独立的绝对路径，不能与仓库或工作树重叠。',
+          'The exchange directory must be a dedicated absolute local path outside repositories and worktrees.',
         )}
       >
         <div className="studio-p1-grid">
@@ -430,7 +429,7 @@ export function SpacesTab({ locale, conversationId, projection, revision, onChan
 
         <h4 className="studio-p1-subhead">{t(locale, '成员（来自会话成员项目）', 'Members (from conversation projects)')}</h4>
         {members.length === 0 ? (
-          <p className="studio-p1-empty">{t(locale, '会话投影尚未加载成员。', 'Conversation members are not loaded yet.')}</p>
+          <p className="studio-p1-empty">{t(locale, '会话数据尚未加载成员。', 'Conversation members are not loaded yet.')}</p>
         ) : (
           <ul className="studio-p1-list">
             {members.map(member => {
@@ -515,8 +514,8 @@ export function SpacesTab({ locale, conversationId, projection, revision, onChan
         title={t(locale, '派生会话（Fork）', 'Fork conversation')}
         subtitle={t(
           locale,
-          '仅当前可见且已完成的历史条目可按 throughSeq 截断派生；新会话为独立分支。',
-          'Derives from visible completed public items up to throughSeq; the fork is an independent branch.',
+          '仅可从当前可见且已完成的历史条目截断派生；新会话为独立分支。',
+          'Derives from visible completed public items up to the selected point; the fork is an independent branch.',
         )}
       >
         <div className="studio-p1-grid">
@@ -546,7 +545,7 @@ export function SpacesTab({ locale, conversationId, projection, revision, onChan
 
         {forkCandidates.length === 0 ? (
           <p className="studio-p1-empty">
-            {t(locale, '当前投影没有可派生的已完成公开条目。', 'No visible completed public items to fork from in this projection.')}
+            {t(locale, '当前会话没有可派生的已完成公开条目。', 'No visible completed public items to fork from in this conversation.')}
           </p>
         ) : (
           <ul className="studio-p1-list" aria-label={t(locale, '可派生条目', 'Forkable items')}>
@@ -576,7 +575,6 @@ export function SpacesTab({ locale, conversationId, projection, revision, onChan
           >
             {forkBusy ? t(locale, '派生中…', 'Forking…') : t(locale, '派生会话', 'Fork conversation')}
           </button>
-          <span className="studio-p1-hint">expectedConversationRevision = {revision}</span>
         </div>
         <ErrorNotice message={forkError} />
         <OkNotice message={forkOk} />

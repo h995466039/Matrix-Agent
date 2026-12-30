@@ -23,6 +23,27 @@ let server = null
 let browser = null
 let context = null
 const errors = []
+const RELEASE_FORBIDDEN_TEXT = [
+  '演示模式',
+  '演示模型',
+  '演示数据',
+  '测试版',
+  '内测',
+  'fixture',
+  'mock',
+  '占位',
+  '开发版',
+  '预览版',
+]
+
+function assertReleaseCopy(text, surface) {
+  for (const forbidden of RELEASE_FORBIDDEN_TEXT) {
+    assert.ok(
+      !text.toLowerCase().includes(forbidden.toLowerCase()),
+      `${surface} must not show release-excluded copy "${forbidden}"`,
+    )
+  }
+}
 
 async function main() {
   server = await startRelay({ root, demoCatalog: false, fakeHarnesses: true })
@@ -61,10 +82,16 @@ async function main() {
   const fresh = page.locator('.new-thread')
   await fresh.waitFor({ state: 'visible' })
   await fresh.getByRole('heading', { level: 1, name: '从哪里开始？' }).waitFor({ state: 'visible' })
+  assert.equal(
+    await page.locator('#bar .traffic [data-name="min"]').count(),
+    0,
+    'browser shell must not show an unavailable minimize button',
+  )
 
   // 1. Default new draft uses the built-in real HTTP model, never demo mode.
   const defaultBadge = fresh.locator('.conv-recipient .conv-source-badge[data-source="real"]')
   await defaultBadge.waitFor({ state: 'visible' })
+  assert.equal((await defaultBadge.innerText()).trim(), 'API')
   assert.match(
     `${await defaultBadge.innerText()} ${(await fresh.locator('.recipient').getAttribute('title')) ?? ''}`,
     /Magpie OpenCode Go/,
@@ -108,6 +135,7 @@ async function main() {
   await fresh.locator('.recipient').click()
   const picker = page.locator('.conv-pop--recipient')
   await picker.waitFor({ state: 'visible' })
+  assertReleaseCopy(await picker.innerText(), 'model picker')
   for (const kind of ['agent', 'bot', 'team']) {
     assert.equal(
       await picker.locator(`.conv-picker-tab[data-kind="${kind}"]`).count(),
@@ -146,7 +174,8 @@ async function main() {
   await chatSettings.waitFor({ state: 'hidden' })
 
   const defaultBodyText = await page.locator('body').innerText()
-  for (const forbidden of ['演示模式', '演示模型', '演示数据', '图文对话', '发布简报', '青禾']) {
+  assertReleaseCopy(defaultBodyText, 'production first run')
+  for (const forbidden of ['图文对话', '发布简报', '青禾']) {
     assert.ok(!defaultBodyText.includes(forbidden), `production first run must not show "${forbidden}"`)
   }
   const defaultNavText = await page.locator('#hNav').innerText()
@@ -190,7 +219,8 @@ async function main() {
   )
   assert.equal(await fresh.locator('.conv-source-banner').count(), 0)
   const bodyText = await page.locator('body').innerText()
-  for (const forbidden of ['演示模式', '演示模型', '演示数据', '图文对话', '发布简报', '青禾']) {
+  assertReleaseCopy(bodyText, 'onboarding fallback')
+  for (const forbidden of ['图文对话', '发布简报', '青禾']) {
     assert.ok(!bodyText.includes(forbidden), `onboarding fallback must not show "${forbidden}"`)
   }
   assert.equal(await page.locator('.studio-model-source').count(), 0)
@@ -217,6 +247,7 @@ async function main() {
   await page.locator('#panel.preferences').waitFor({ state: 'visible' })
   await page.locator('.cat-page[data-page="providers"]').waitFor({ state: 'visible' })
   const providersText = await page.locator('#prefContent').innerText()
+  assertReleaseCopy(providersText, 'provider settings')
   assert.match(providersText, /添加供应商/)
   assert.match(providersText, /Magpie OpenCode Go/)
   assert.match(providersText, /OpenCode Go/)

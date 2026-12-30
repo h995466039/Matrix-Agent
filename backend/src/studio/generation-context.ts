@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { RelayDatabase } from '../db.js'
 import { parseJson } from '../util.js'
+import { isStudioDemoCatalogEnabled } from './catalog.js'
 import type { StudioReasoningEffort } from '../types/studio.js'
 import type { ReplyAdapterAttachment, ReplyAdapterHistoryEntry } from './reply-adapter.js'
 import { OPENCODE_GO_MODEL_ID, OPENCODE_GO_REASONING_OPTIONS } from './opencode-go-adapter.js'
@@ -277,6 +278,9 @@ export function resolveGenerationModel(
   let isFixture = row
     ? row.provider === 'fixture' || String(row.endpoint_ref ?? '').startsWith('fixture://')
     : modelId === 'mdl-chat' || modelId === 'mdl-vision'
+  if (isFixture && !isStudioDemoCatalogEnabled()) {
+    throw new StudioGenerationFailure('MODEL_UNAVAILABLE', '该会话的模型不可用，请选择其他模型。', false)
+  }
   if (modelId === OPENCODE_GO_MODEL_ID) {
     // The fixed OpenCode Go model is always routed through the dedicated
     // text-only CLI adapter, regardless of broader catalog metadata.
@@ -837,7 +841,7 @@ function loadAnchorHistory(args: {
   if (row.source_type === 'studio_reply') {
     const turn = findTurnForReplyRow(db, row, generation.cid)
     if (!turn || turn.route !== 'reply' || isFixtureTurn(db, turn, cache)) {
-      throw new StudioGenerationFailure('CONTEXT_UNAVAILABLE', '不能把演示或非对话记录作为真实模型上下文。', false)
+      throw new StudioGenerationFailure('CONTEXT_UNAVAILABLE', '该记录无法作为对话上下文，请选择其他消息。', false)
     }
     if (!row.source_id) {
       throw new StudioGenerationFailure('CONTEXT_UNAVAILABLE', '被引用的回复缺少生成记录。', false)
@@ -852,7 +856,7 @@ function loadAnchorHistory(args: {
       throw new StudioGenerationFailure('CONTEXT_UNAVAILABLE', '被引用的回复不是已完成的公开记录。', false)
     }
     if (!isCompletedReplyRow(row) || isDemoReplyRow(db, row, cache)) {
-      throw new StudioGenerationFailure('CONTEXT_UNAVAILABLE', '不能引用演示回复或未完成回复。', false)
+      throw new StudioGenerationFailure('CONTEXT_UNAVAILABLE', '只能引用已完成的模型回复。', false)
     }
     const userRow = getItemById(db, turn.user_item_id, generation.cid)
     const replyText = bodyTextOf(row)
@@ -893,11 +897,11 @@ function loadAnchorHistory(args: {
   if (row.source_type === 'studio_user') {
     const turn = findTurnByUserItem(db, generation.cid, row.id)
     if (!turn || turn.route !== 'reply' || isFixtureTurn(db, turn, cache)) {
-      throw new StudioGenerationFailure('CONTEXT_UNAVAILABLE', '不能把演示或非对话记录作为真实模型上下文。', false)
+      throw new StudioGenerationFailure('CONTEXT_UNAVAILABLE', '该记录无法作为对话上下文，请选择其他消息。', false)
     }
     const eligible = loadEligibleTurn(db, turn, cache, { allowEmptyUserText: vision })
     if (!eligible || eligible.userRow.id !== row.id) {
-      throw new StudioGenerationFailure('CONTEXT_UNAVAILABLE', '被引用的提问没有已完成的真实回复。', false)
+      throw new StudioGenerationFailure('CONTEXT_UNAVAILABLE', '被引用的提问还没有可用的模型回复。', false)
     }
     const turnSnapshot = parseJson<Record<string, unknown>>(turn.target_snapshot_json, {})
     const images = vision
@@ -912,7 +916,7 @@ function loadAnchorHistory(args: {
         })
       : []
     if (!eligible.userText && images.length === 0) {
-      throw new StudioGenerationFailure('CONTEXT_UNAVAILABLE', '被引用的提问没有已完成的真实回复。', false)
+      throw new StudioGenerationFailure('CONTEXT_UNAVAILABLE', '被引用的提问还没有可用的模型回复。', false)
     }
     return [
       {

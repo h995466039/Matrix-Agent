@@ -137,8 +137,8 @@ function sanitizeConfig(
     throw new ApiError(
       422,
       'CAPABILITY_UNSUPPORTED',
-      '后端不使用模拟执行；liveSimulation 必须为 false。',
-      'The backend does not simulate execution; liveSimulation must be false.',
+      '请关闭模拟模式后再保存配置。',
+      'Turn off simulation mode before saving the configuration.',
     )
   }
   if (!Array.isArray(incoming.harnesses) || incoming.harnesses.length !== HARNESS_NAMES.length) {

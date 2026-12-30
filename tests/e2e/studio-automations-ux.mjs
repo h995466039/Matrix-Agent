@@ -165,22 +165,34 @@ async function main() {
 
   // 1. Scheduler state is explicit and immediately reversible.
   const schedulerNotice = page.locator('.page-auto-toolbar').locator('..').locator('.page-notice').first()
+  await schedulerNotice.getByText(/定时自动调度已开启 · 5000 ms/).waitFor()
+  assert.match(await schedulerNotice.innerText(), /关闭后将暂停 1 个任务的 1 条待执行重试/)
+  const schedulerToggle = page.getByRole('checkbox', { name: '定时自动调度', exact: true })
+  assert.equal(await schedulerToggle.isChecked(), true)
+  assert.equal(
+    ok(await api('GET', '/studio/automations/runtime'), 'read default runtime').runtime.scheduleEnabled,
+    true,
+  )
+  await schedulerToggle.click()
   await schedulerNotice.getByText(/定时自动调度未开启/).waitFor()
   assert.match(await schedulerNotice.innerText(), /开启后将恢复 1 个任务的 1 条待执行重试/)
-  const schedulerToggle = page.locator('.ow-scheduler-toggle input[type="checkbox"]')
   assert.equal(await schedulerToggle.isChecked(), false)
+  assert.equal(
+    ok(await api('GET', '/studio/automations/runtime'), 'read disabled runtime').runtime.scheduleEnabled,
+    false,
+  )
   await schedulerToggle.click()
   await schedulerNotice.getByText(/定时自动调度已开启 · 5000 ms/).waitFor()
   assert.equal(await schedulerToggle.isChecked(), true)
   assert.equal(
-    ok(await api('GET', '/studio/automations/runtime'), 'read enabled runtime').runtime.scheduleEnabled,
+    ok(await api('GET', '/studio/automations/runtime'), 'read re-enabled runtime').runtime.scheduleEnabled,
     true,
   )
   await schedulerToggle.click()
   await schedulerNotice.getByText(/定时自动调度未开启/).waitFor()
   assert.equal(await schedulerToggle.isChecked(), false)
   assert.equal(
-    ok(await api('GET', '/studio/automations/runtime'), 'read disabled runtime').runtime.scheduleEnabled,
+    ok(await api('GET', '/studio/automations/runtime'), 'read final disabled runtime').runtime.scheduleEnabled,
     false,
   )
 

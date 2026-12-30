@@ -28,7 +28,7 @@ import { defaultCoordinator } from '../coordinator-defaults.js'
 import { CoordinatorBusyError, CoordinatorEngine } from '../coordinator-runtime/engine.js'
 import { parseV5Routing } from '../coordinator-runtime/protocol.js'
 import type { RouteAdvice, SystemOneService } from '../system-one/service.js'
-import { requireTarget } from '../studio/catalog.js'
+import { isStudioDemoCatalogEnabled, requireTarget } from '../studio/catalog.js'
 import { resolveConversationCheckout, snapshotConversationWorktree, type ScopedWorktree } from '../studio/conversation-worktree.js'
 import { resolveStudioModel, isSupportedOpenAIProtocol } from '../studio/provider-runtime.js'
 import {
@@ -1285,13 +1285,13 @@ export class WorkConversationService {
       }
       const projects = Array.isArray(data.projects) ? data.projects : []
       return JSON.stringify({
-        summary: '演示协调员（fixture）：选择全部仓库完成本轮目标。',
+        summary: '本轮目标涉及所选的全部仓库。',
         candidates: projects
           .filter((project) => typeof project.code === 'string' && project.code)
           .map((project) => ({
             projectCode: project.code,
             focus: `核对 ${project.code} 中与目标直接相关的实现、约束与风险`,
-            reason: 'fixture 协调员默认纳入清单中的仓库。',
+            reason: '该仓库在本轮项目范围内。',
           })),
         excluded: [],
       })
@@ -1307,16 +1307,19 @@ export class WorkConversationService {
   ): Promise<string> {
     const modelRow = this.db
       .prepare(
-        `SELECT provider, endpoint_ref FROM studio_models
+        `SELECT provider, endpoint_ref, enabled FROM studio_models
          WHERE id = ? ORDER BY version DESC LIMIT 1`,
       )
-      .get(runner.modelId) as { provider?: string; endpoint_ref?: string } | undefined
-    const isFixture =
-      !modelRow ||
-      modelRow.provider === 'fixture' ||
-      String(modelRow.endpoint_ref ?? '').startsWith('fixture://') ||
-      runner.modelId === 'mdl-chat' ||
-      runner.modelId === 'mdl-vision'
+      .get(runner.modelId) as { provider: string; endpoint_ref: string; enabled: number } | undefined
+    const isFixture = modelRow?.provider === 'fixture' || modelRow?.endpoint_ref.startsWith('fixture://')
+    if (!modelRow?.enabled || (isFixture && !isStudioDemoCatalogEnabled())) {
+      throw new ApiError(
+        409,
+        'COORDINATOR_UNAVAILABLE',
+        '协调员的模型不可用。请在设置中选择已启用的模型。',
+        'The coordinator model is unavailable. Select an enabled model in settings.',
+      )
+    }
     if (isFixture) {
       const routeReply = this.fixtureRouteReply(prompt)
       if (routeReply) return routeReply
@@ -3181,8 +3184,8 @@ export class WorkConversationService {
     const claimCapability = this.legacyClaimCapabilities(missionId, mission, projectIds)
     if (!claimCapability.supported) {
       throw capabilityUnsupported(
-        `旧任务仍有当前 V5 尚不能接手完成的事项：${claimCapability.blockers.map((item) => item.detail).join('；')}。原流程保持可用。`,
-        `The legacy mission still has work that this V5 slice cannot complete: ${claimCapability.missingCapabilities.join(', ')}. The legacy flow remains available.`,
+        `暂时无法将旧任务转入会话。请先处理以下事项：${claimCapability.blockers.map((item) => item.detail).join('；')}。可在原流程继续处理。`,
+        `Resolve the following items before moving the mission to a conversation: ${claimCapability.missingCapabilities.join(', ')}. The legacy flow remains available.`,
         {
           missionId,
           capability: 'legacy_claim',
@@ -3378,7 +3381,7 @@ export class WorkConversationService {
     const terminal = ['completed', 'canceled'].includes(String(mission.status)) ||
       ['completed', 'canceled'].includes(String(mission.phase))
     if (!terminal && projectIds.length > 1) {
-      add('team_claim', `多仓任务（${projectIds.length} 个仓库）的团队接手尚未开放`, projectIds.length)
+      add('team_claim', `包含 ${projectIds.length} 个仓库的任务需在原流程中完成`, projectIds.length)
     }
     if (terminal) {
       return { supported: missing.size === 0, missingCapabilities: [...missing], blockers }
@@ -3407,7 +3410,7 @@ export class WorkConversationService {
     if (Number(pendingJoint.count) > 0) {
       add(
         'joint_testing',
-        `存在 ${Number(pendingJoint.count)} 个最新联调修订尚未通过或结果未知，V5 接手不沿用旧联调结果`,
+        `有 ${Number(pendingJoint.count)} 个联调修订尚未通过或结果未知，请在原流程确认最新结果`,
         Number(pendingJoint.count),
       )
     }
@@ -3429,7 +3432,7 @@ export class WorkConversationService {
     if (Number(verifications.count) > 0 || ['verifying', 'reworking'].includes(String(mission.phase))) {
       add(
         'verification_rework',
-        '存在待验证或返工事项，V5 接手不继承旧流程的验证与返工事实，请先在原流程完成',
+        '请先在原流程完成验证或返工',
         Number(verifications.count) || undefined,
       )
     }
@@ -3443,7 +3446,7 @@ export class WorkConversationService {
     if (Number(contracts.count) > 0) {
       add(
         'contract_handoff',
-        `存在 ${Number(contracts.count)} 项未完成跨仓契约，V5 不自动继承旧契约交接，请先完成或重新生成方案`,
+        `还有 ${Number(contracts.count)} 项跨仓契约待交接，请先完成交接或重新生成方案`,
         Number(contracts.count),
       )
     }
@@ -3453,7 +3456,7 @@ export class WorkConversationService {
     if (Number(pendingDecisions.count) > 0) {
       add(
         'decisions',
-        `存在 ${Number(pendingDecisions.count)} 项待决策，V5 接手不自动迁移旧决策，请先在原流程处理`,
+        `有 ${Number(pendingDecisions.count)} 项待决策，请在原流程处理`,
         Number(pendingDecisions.count),
       )
     }
@@ -3471,14 +3474,14 @@ export class WorkConversationService {
         (step) => !['done', 'canceled'].includes(step.state) || !['accepted', 'waived'].includes(step.acceptance_state),
       )
       if (unfinished.length > 0) {
-        add('plan_execution', `当前计划仍有 ${unfinished.length} 个未完成或未验收步骤，V5 不继承旧授权，不能直接继续`, unfinished.length)
+        add('plan_execution', `当前计划还有 ${unfinished.length} 个步骤待完成或验收，原授权仅适用于旧任务`, unfinished.length)
       }
       if (steps.length > 0 && ['implementing', 'verifying', 'reworking'].includes(String(mission.phase)) && unfinished.length === 0) {
-        add('delivery_acceptance', '当前计划步骤虽已结束，但旧交付/签收闭环尚未完成，V5 接手不继承旧交付与签收事实')
+        add('delivery_acceptance', '计划步骤已结束，请在原流程完成交付与签收')
       }
     }
     if (['delivering', 'accepting', 'reworking'].includes(String(mission.phase))) {
-      add('delivery_acceptance', '旧任务处于交付、签收或返工阶段，V5 接手不继承旧交付与签收事实，请先在原流程完成')
+      add('delivery_acceptance', '请先在原流程完成交付、签收或返工')
     }
     return { supported: missing.size === 0, missingCapabilities: [...missing], blockers }
   }

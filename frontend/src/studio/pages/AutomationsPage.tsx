@@ -870,7 +870,7 @@ export default function AutomationsPage() {
       })
     }
     if (!automationsEnabled) {
-      setFormError({ kind: 'validation', message: '当前后端未开启自动化能力。' })
+      setFormError({ kind: 'validation', message: '当前未开启自动化功能。' })
       return
     }
     if (fSpaceId && (!formSpace || formSpace.conflict || formSpace.version != null)) {
@@ -1171,7 +1171,7 @@ export default function AutomationsPage() {
         current.map((entry) => (entry.runId === run.runId ? { ...entry, ...result.run } : entry)),
       )
       setRunsTick((tick) => tick + 1)
-      setRunActionNotice(`已取消运行 #${run.runId}；正在执行的本地回合或远程 SSH 任务会收到真实停止信号。`)
+      setRunActionNotice(`已取消运行 #${run.runId}；正在执行的本地回合或远程 SSH 任务会收到停止信号。`)
       actions.showToast('已取消运行', `运行 #${run.runId} 已标记为已取消。`, 'ok')
       await refreshRuntimeStatus()
     } catch (caught) {
@@ -1208,7 +1208,7 @@ export default function AutomationsPage() {
       setRunsTick((tick) => tick + 1)
       setRunActionNotice(
         action === 'approve'
-          ? `已批准运行 #${run.runId}，后端已开始派发远程 SSH 任务。`
+          ? `已批准运行 #${run.runId}，已开始派发远程 SSH 任务。`
           : `已拒绝运行 #${run.runId}，不会创建远程 SSH 任务。`,
       )
       actions.showToast(action === 'approve' ? '已批准远程运行' : '已拒绝远程运行', `运行 #${run.runId}`, 'ok')
@@ -1241,9 +1241,9 @@ export default function AutomationsPage() {
           ? daemon?.running
             ? `常驻进程运行中（PID ${daemon.pid}），应用退出后仍会继续调度到期任务。`
             : daemon?.lastError ?? daemon?.isDaemonProcess
-              ? `未在当前进程中启动常驻守护：${daemon?.lastError ?? 'daemon 进程内不递归启动'}。`
+              ? `未在当前进程中启动常驻守护：${daemon?.lastError ?? '当前已是常驻守护进程，无需重复启动'}。`
               : `常驻守护设置已保存；若后台暂未就绪请查看 ${daemon?.logFile ?? '守护日志'}。`
-          : '常驻守护已停止；定时任务仅在主应用后端运行期间触发。',
+          : '常驻守护已停止；定时任务仅在主应用运行期间触发。',
         next ? 'ok' : 'info',
       )
     } catch (caught) {
@@ -1492,7 +1492,7 @@ export default function AutomationsPage() {
                       runtime.scheduleEnabled
                         ? `每 ${runtime.scheduleIntervalMs} ms 检查一次，仅在应用运行时触发。`
                         : runtime.invalidValue
-                          ? `环境变量 ${runtime.envVar}=${runtime.configuredValue} 无效；请改为正整数毫秒并重启后端。`
+                          ? `环境变量 ${runtime.envVar}=${runtime.configuredValue} 无效；请改为正整数毫秒并重启应用。`
                           : '定时规则仅保存定义，不会自动执行；手动运行仍由应用内推进循环同步。'
                     }
                   >
@@ -1526,7 +1526,7 @@ export default function AutomationsPage() {
                     {runtime.residentDaemon ? (
                       <label
                         className="cat-check ow-scheduler-toggle"
-                        title="开启后由独立的无头后端进程常驻调度，桌面窗口/主后端退出后仍会按规则触发"
+                        title="开启后由独立后台进程常驻调度，桌面窗口或应用退出后仍会按规则触发"
                       >
                         <input
                           type="checkbox"
@@ -1562,7 +1562,7 @@ export default function AutomationsPage() {
 
                 {!automationsEnabled ? (
                   <p className="page-notice page-notice--warn" role="status">
-                    当前后端未开启自动化能力（capabilities.automations=false）。
+                    当前未开启自动化功能。
                   </p>
                 ) : null}
 
@@ -2202,7 +2202,7 @@ export default function AutomationsPage() {
                             </div>
                           </div>
                           <small className="muted">
-                            执行指令会作为远程任务 prompt；工作树 ID 与远端路径只能填一个，路径由后端在派发前校验必须位于远程项目根目录内。手动正式运行视为操作员已批准；并发预算用尽时运行进入排队，由调度循环自动补位。SSH 模式下忽略“定时任务会话权限”。
+                            执行指令会作为远程任务 prompt；工作树 ID 与远端路径只能填一个，路径会在派发前校验，必须位于远程项目根目录内。手动正式运行视为操作员已批准；并发预算用尽时运行进入排队，由调度循环自动补位。SSH 模式下忽略“定时任务会话权限”。
                           </small>
                         </div>
                       ) : null}
@@ -3009,7 +3009,7 @@ export default function AutomationsPage() {
                                 </div>
                               ) : run.state === 'skipped_precheck' ? (
                                 <small className="muted">
-                                  预检未执行（旧记录）：该历史运行记录于受管预检执行器接入之前，未伪造退出码，也未启动受控回合。
+                                  预检未执行（旧记录）：该记录早于预检功能上线，没有预检结果，也未启动执行。
                                 </small>
                               ) : null}
                               {(run as AutomationRunView).preview || run.state === 'previewed' ? (

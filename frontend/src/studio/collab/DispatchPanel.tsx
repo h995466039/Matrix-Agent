@@ -862,30 +862,30 @@ export function DispatchDialog({ run, participants, tasks, initialSuggestion, on
           完成后自动结算
         </label>
         <details className="cf-tech-details cf-dispatch-advanced">
-          <summary>高级参数与命名说明</summary>
+          <summary>派发选项说明</summary>
           <dl className="cf-tech-list">
             <div>
               <dt>已有会话</dt>
               <dd>
-                接口模式 <code>session</code>，接收者字段 <code>recipientSessionId</code>
+                向 Run 内已有参与者会话发送派发指令。
               </dd>
             </div>
             <div>
               <dt>启动新 Worker</dt>
               <dd>
-                接口模式 <code>spawn</code>，工作树模式 <code>dedicated / new / reuse</code>
+                启动新的 Agent Worker，可选择独立工作树、新建工作树或复用现有工作树。
               </dd>
             </div>
             <div>
               <dt>完成后自动结算</dt>
               <dd>
-                参数 <code>autoSettle</code>：Worker 空闲且有输出后自动结束本次派发
+                Worker 空闲且有输出后自动结束本次派发。
               </dd>
             </div>
             <div>
               <dt>保持打开</dt>
               <dd>
-                参数 <code>keepOpen / keep_open</code>：完成后保留 Worker 以继续接收消息
+                完成后保留 Worker，以便继续接收消息。
               </dd>
             </div>
           </dl>
@@ -1248,8 +1248,7 @@ export default function DispatchPanel({ run, participants, onOpenSession }: Disp
             <div>
               <dt>模式</dt>
               <dd>
-                <code>{dispatch.mode}</code>（
-                {dispatch.mode === 'spawn' ? '启动新 Worker' : '已有会话'}）
+                {dispatch.mode === 'spawn' ? '启动新 Worker' : '已有会话'}
               </dd>
             </div>
             {dispatch.workerSessionId ? (
@@ -1263,13 +1262,13 @@ export default function DispatchPanel({ run, participants, onOpenSession }: Disp
             <div>
               <dt>隔离代次</dt>
               <dd>
-                <code>fenceEpoch {dispatch.fenceEpoch}</code>
+                第 <code>{dispatch.fenceEpoch}</code> 代
               </dd>
             </div>
             <div>
               <dt>保持打开</dt>
               <dd>
-                <code>keepOpen / keep_open</code>：{dispatch.keepOpen ? '是' : '否'}
+                {dispatch.keepOpen ? '是' : '否'}
               </dd>
             </div>
             {dispatch.settledAt ? (
@@ -1424,18 +1423,18 @@ export default function DispatchPanel({ run, participants, onOpenSession }: Disp
               每次派发保留状态与隔离代次；停止或放弃后，旧 Worker 的迟到输出不会再覆盖当前记录。
             </p>
             <details className="cf-tech-details cf-dispatch-tech">
-              <summary>参数与截断说明</summary>
+              <summary>隔离与读取说明</summary>
               <dl className="cf-tech-list">
                 <div>
                   <dt>隔离代次</dt>
                   <dd>
-                    <code>fenceEpoch / fence epoch</code> 用于拒绝旧 Worker 的迟到事件
+                    每次派发递增隔离代次，用于拒绝旧 Worker 的迟到事件
                   </dd>
                 </div>
                 <div>
                   <dt>保持打开</dt>
                   <dd>
-                    <code>keepOpen / keep_open</code>：完成后保留 Worker 以继续接收消息
+                    完成后保留 Worker 以继续接收消息
                   </dd>
                 </div>
                 <div>

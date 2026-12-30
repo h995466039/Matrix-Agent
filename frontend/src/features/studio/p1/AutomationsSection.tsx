@@ -218,8 +218,8 @@ export function AutomationsSection({ locale, projection }: AutomationsSectionPro
       setRunOk(
         t(
           locale,
-          `${dryRun ? '试跑' : '正式运行'} ${item.name}：runId=${result.runId}，state=${result.state}${result.error ? `，error=${result.error}` : ''}。`,
-          `${dryRun ? 'Preview' : 'Formal run'} ${item.name}: runId=${result.runId}, state=${result.state}${result.error ? `, error=${result.error}` : ''}.`,
+          `${dryRun ? '试跑' : '正式运行'} ${item.name}（运行 ${result.runId}）：状态 ${result.state}${result.error ? `，错误：${result.error}` : ''}。`,
+          `${dryRun ? 'Preview' : 'Formal run'} ${item.name} (run ${result.runId}): state ${result.state}${result.error ? `, error: ${result.error}` : ''}.`,
         ),
       )
       await loadRuns(item.id)
@@ -236,15 +236,15 @@ export function AutomationsSection({ locale, projection }: AutomationsSectionPro
   return (
     <div className="studio-p1-stack">
       <Section
-        title={t(locale, '定时任务 Automations', 'Automations')}
+        title={t(locale, '定时任务', 'Automations')}
         subtitle={t(
           locale,
-          'POST /studio/automations：at 为 HH:MM，timeZone 为 IANA 时区；手动运行传 {expectedVersion, dryRun}。',
-          'POST /studio/automations: at is HH:MM and timeZone is an IANA zone; manual runs send {expectedVersion, dryRun}.',
+          '使用 HH:MM 时间与 IANA 时区设置调度；可先试跑确认效果，再正式运行。',
+          'Use HH:MM times and an IANA timezone for scheduling; preview before running for real.',
         )}
       >
         <div className="studio-p1-grid">
-          <Field label={t(locale, '名称 name', 'Name')}>
+          <Field label={t(locale, '名称', 'Name')}>
             <input value={name} onChange={event => setName(event.target.value)} placeholder={t(locale, '例如：工作日回归简报', 'e.g. Weekday regression brief')} />
           </Field>
           <Field label="owner">
@@ -309,8 +309,8 @@ export function AutomationsSection({ locale, projection }: AutomationsSectionPro
             />
           </Field>
           <Field
-            label={t(locale, 'precheck command（可选）', 'precheck command (optional)')}
-            hint={t(locale, '留空则不设置 precheck；试跑跳过预检。', 'Leave empty for no precheck; dry runs skip precheck.')}
+            label={t(locale, '预检命令（可选）', 'Precheck command (optional)')}
+            hint={t(locale, '留空则不设置预检；试跑会跳过预检。', 'Leave empty for no precheck; previews skip the precheck.')}
           >
             <input
               value={precheckCommand}
@@ -319,7 +319,7 @@ export function AutomationsSection({ locale, projection }: AutomationsSectionPro
             />
           </Field>
           <Field
-            label={t(locale, 'instruction', 'instruction')}
+            label={t(locale, '执行指令', 'Instruction')}
             className="studio-p1-field--wide"
           >
             <textarea
@@ -334,7 +334,7 @@ export function AutomationsSection({ locale, projection }: AutomationsSectionPro
         <fieldset className="studio-p1-fieldset">
           <legend>{t(locale, '项目（来自会话成员）', 'Projects (from conversation members)')}</legend>
           {members.length === 0 ? (
-            <p className="studio-p1-empty">{t(locale, '会话投影尚未加载成员项目。', 'Conversation member projects are not loaded yet.')}</p>
+            <p className="studio-p1-empty">{t(locale, '会话数据尚未加载成员项目。', 'Conversation member projects are not loaded yet.')}</p>
           ) : (
             <div className="studio-p1-checks">
               {members.map(member => (
@@ -351,7 +351,7 @@ export function AutomationsSection({ locale, projection }: AutomationsSectionPro
 
         <div className="studio-p1-actions">
           <CheckField
-            label={t(locale, 'reuse（复用上次会话）', 'reuse (reuse prior conversation)')}
+            label={t(locale, '复用上次会话', 'Reuse prior conversation')}
             checked={reuse}
             onChange={setReuse}
           />
@@ -404,7 +404,7 @@ export function AutomationsSection({ locale, projection }: AutomationsSectionPro
                         onClick={() => void triggerRun(item, true)}
                         disabled={runBusy !== ''}
                       >
-                        {dryBusy ? t(locale, '试跑中…', 'Previewing…') : t(locale, '试跑 dryRun:true', 'Preview (dryRun)')}
+                        {dryBusy ? t(locale, '试跑中…', 'Previewing…') : t(locale, '试跑', 'Preview')}
                       </button>
                       <button
                         type="button"
@@ -412,7 +412,7 @@ export function AutomationsSection({ locale, projection }: AutomationsSectionPro
                         onClick={() => void triggerRun(item, false)}
                         disabled={runBusy !== ''}
                       >
-                        {formalBusy ? t(locale, '运行中…', 'Running…') : t(locale, '正式运行 dryRun:false', 'Run (dryRun:false)')}
+                        {formalBusy ? t(locale, '运行中…', 'Running…') : t(locale, '正式运行', 'Run')}
                       </button>
                       <button
                         type="button"
@@ -452,10 +452,7 @@ export function AutomationsSection({ locale, projection }: AutomationsSectionPro
       {openRunsFor ? (
         <Section
           title={t(locale, `运行记录 · ${openItem?.name ?? openRunsFor}`, `Runs · ${openItem?.name ?? openRunsFor}`)}
-          subtitle={
-            t(locale, 'GET /studio/automations/:id/runs', 'GET /studio/automations/:id/runs') +
-            ` · ${openRunsFor}`
-          }
+          subtitle={t(locale, '查看该定时任务的历史运行记录。', 'Run history for this automation.')}
           actions={
             <>
               <button

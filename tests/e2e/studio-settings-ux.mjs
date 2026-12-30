@@ -339,7 +339,7 @@ async function main() {
       }),
     })
   })
-  await page.locator('#prefContent').getByRole('button', { name: '测试连接', exact: true }).click()
+  await page.locator('#prefContent').getByRole('button', { name: '检查连接', exact: true }).click()
   const providerTestResult = page.locator('#prefContent .pp-test-result')
   await providerTestResult.waitFor({ state: 'visible' })
   const providerTestText = await providerTestResult.innerText()

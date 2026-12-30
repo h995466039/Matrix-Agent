@@ -197,7 +197,7 @@ async function main() {
     assert.equal(await page.locator('.af-goal').count(), 0, 'goal should not repeat below the summary')
     const summaryText = await summary.innerText()
     assert.match(summaryText, /CORE/)
-    assert.match(summaryText, /目标驱动 · 真实执行/)
+    assert.match(summaryText, /目标驱动 · 正式执行/)
 
     await summary.getByRole('button', { name: '展开目标', exact: true }).click()
     assert.equal(

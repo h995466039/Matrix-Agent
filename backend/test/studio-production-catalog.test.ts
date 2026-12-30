@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { STUDIO_DEMO_CATALOG_ENV } from '../src/studio/catalog.js'
+import { isStudioDemoCatalogEnabled, requireTarget, STUDIO_DEMO_CATALOG_ENV } from '../src/studio/catalog.js'
+import { resolveGenerationModel } from '../src/studio/generation-context.js'
 import { BUILTIN_MAGPIE_OPENCODE_GO } from '../src/studio/opencode-go.js'
 import { resolveStudioModel } from '../src/studio/provider-runtime.js'
 import { createTestApp, makeTempDir } from './helper.js'
@@ -42,7 +43,12 @@ test('production catalog starts clean: no fixture models, targets or built-in de
     for (const fixtureId of ['mdl-chat', 'mdl-vision', 'ag-qh', 'bot-release']) {
       assert.equal(targetIds.includes(fixtureId), false, `${fixtureId} must not be seeded in production`)
     }
-    assert.equal(targetIds.includes('matrix'), true, 'real collaboration team remains available')
+    const matrix = targetData.items.find((item: any) => item.id === 'matrix')
+    assert.deepEqual(matrix.routes, ['task'])
+    assert.throws(
+      () => resolveGenerationModel(instance.services.db, { kind: 'team', id: 'matrix' }),
+      { code: 'MODEL_UNAVAILABLE' },
+    )
     for (const engineId of ['eng-pi', 'eng-dsh', 'eng-opencode']) {
       const engine = targetData.items.find((item: any) => item.id === engineId)
       assert.ok(engine, `${engineId} remains available for engineering tasks`)
@@ -100,6 +106,15 @@ test('production catalog starts clean: no fixture models, targets or built-in de
   })
 })
 
+test('only an explicit opt-in enables local templates', async () => {
+  for (const value of [undefined, '', '0', 'false', 'off', 'unexpected']) {
+    await withDemoFlag(value, async () => assert.equal(isStudioDemoCatalogEnabled(), false))
+  }
+  for (const value of ['1', 'true', 'YES', ' on ']) {
+    await withDemoFlag(value, async () => assert.equal(isStudioDemoCatalogEnabled(), true))
+  }
+})
+
 test('demo catalog stays explicitly opt-in for deterministic demo/test runs', async (context) => {
   await withDemoFlag('1', async () => {
     const root = makeTempDir('relay-studio-demo-catalog-')
@@ -130,55 +145,96 @@ test('pristine legacy demo catalog is migrated to production on restart; user da
   dataOf(await read(first.app, '/api/v1/studio/profiles'))
   await first.close()
 
-  const second = await withDemoFlag(undefined, () => createTestApp(root))
-  context.after(second.close)
-  const targetData = dataOf(await read(second.app, '/api/v1/studio/targets?limit=100'))
-  const targetIds = targetData.items.map((item: any) => item.id)
-  for (const fixtureId of ['mdl-chat', 'mdl-vision', 'ag-qh', 'bot-release']) {
-    assert.equal(targetIds.includes(fixtureId), false, `${fixtureId} removed from migrated production catalog`)
-  }
-  const pi = targetData.items.find((item: any) => item.id === 'eng-pi')
-  assert.deepEqual(pi.routes, ['task'])
-  assert.deepEqual(pi.models, [])
-  assert.ok(
-    targetIds.includes(BUILTIN_MAGPIE_OPENCODE_GO.modelId),
-    'migration seeds the built-in production HTTP OpenCode Go target',
-  )
-  const modelData = dataOf(await read(second.app, '/api/v1/studio/models'))
-  assert.equal(
-    modelData.items.some((item: any) => item.providerId === 'fixture' || item.id === 'mdl-chat' || item.id === 'mdl-vision'),
-    false,
-  )
-  assert.deepEqual(dataOf(await read(second.app, '/api/v1/studio/profiles')).items, [])
+  await withDemoFlag(undefined, async () => {
+    const second = await createTestApp(root)
+    context.after(second.close)
+    const targetData = dataOf(await read(second.app, '/api/v1/studio/targets?limit=100'))
+    const targetIds = targetData.items.map((item: any) => item.id)
+    for (const fixtureId of ['mdl-chat', 'mdl-vision', 'ag-qh', 'bot-release']) {
+      assert.equal(targetIds.includes(fixtureId), false, `${fixtureId} removed from migrated production catalog`)
+    }
+    const pi = targetData.items.find((item: any) => item.id === 'eng-pi')
+    assert.deepEqual(pi.routes, ['task'])
+    assert.deepEqual(pi.models, [])
+    assert.ok(
+      targetIds.includes(BUILTIN_MAGPIE_OPENCODE_GO.modelId),
+      'migration seeds the built-in production HTTP OpenCode Go target',
+    )
+    const modelData = dataOf(await read(second.app, '/api/v1/studio/models'))
+    assert.equal(
+      modelData.items.some((item: any) => item.providerId === 'fixture' || item.id === 'mdl-chat' || item.id === 'mdl-vision'),
+      false,
+    )
+    assert.deepEqual(dataOf(await read(second.app, '/api/v1/studio/profiles')).items, [])
+    assert.equal(second.services.db.prepare("SELECT id FROM studio_models WHERE id = 'mdl-chat'").get(), undefined)
+  })
 })
 
-test('production restart keeps a legacy catalog intact once user providers exist', async (context) => {
+test('production restart preserves history and user providers but excludes local templates from new work', async (context) => {
   const root = makeTempDir('relay-studio-demo-legacy-')
-  const first = await withDemoFlag('1', () => createTestApp(root))
-  const created = await first.app.inject({
-    method: 'POST',
-    url: '/api/v1/studio/providers',
-    headers: { 'idempotency-key': 'legacy-provider-create' },
-    payload: {
-      name: '用户供应商',
-      protocol: 'openai-compatible',
-      endpoint: 'http://127.0.0.1:9/v1',
-    },
+  const target = { kind: 'model', id: 'mdl-chat', version: 1 } as const
+  const input = { clientId: 'legacy-user', body: '保留这条会话记录', target, route: 'reply', projectIds: [] }
+  const { providerId, conversationId } = await withDemoFlag('1', async () => {
+    const first = await createTestApp(root)
+    try {
+      dataOf(await read(first.app, '/api/v1/studio/profiles'))
+      const provider = dataOf(await first.app.inject({
+        method: 'POST',
+        url: '/api/v1/studio/providers',
+        headers: { 'idempotency-key': 'legacy-provider-create' },
+        payload: {
+          name: '用户供应商',
+          protocol: 'openai-compatible',
+          endpoint: 'http://127.0.0.1:9/v1',
+        },
+      }))
+      const created = dataOf(await first.app.inject({
+        method: 'POST',
+        url: '/api/v1/studio/conversations',
+        headers: { 'idempotency-key': 'legacy-conversation' },
+        payload: { input },
+      }))
+      return { providerId: provider.item.id, conversationId: created.conversation.id }
+    } finally {
+      await first.close()
+    }
   })
-  assert.ok(created.statusCode < 400, created.body)
-  const providerId = created.json().data.item.id
-  await first.close()
 
-  const second = await withDemoFlag(undefined, () => createTestApp(root))
-  context.after(second.close)
-  const providers = dataOf(await read(second.app, '/api/v1/studio/providers')).items
-  assert.ok(providers.some((item: any) => item.id === providerId), 'user provider survives restart')
-  assert.ok(
-    providers.some((item: any) => item.id === BUILTIN_MAGPIE_OPENCODE_GO.providerId),
-    'built-in default provider is added even to legacy databases',
-  )
-  const targetIds = dataOf(await read(second.app, '/api/v1/studio/targets?limit=100')).items.map(
-    (item: any) => item.id,
-  )
-  assert.equal(targetIds.includes('mdl-chat'), true, 'legacy demo rows remain when user data may reference them')
+  await withDemoFlag(undefined, async () => {
+    const { app, services, close } = await createTestApp(root)
+    context.after(close)
+    const providers = dataOf(await read(app, '/api/v1/studio/providers')).items
+    assert.ok(providers.some((item: any) => item.id === providerId))
+    assert.ok(providers.some((item: any) => item.id === BUILTIN_MAGPIE_OPENCODE_GO.providerId))
+    assert.ok(services.db.prepare('SELECT id FROM studio_models WHERE id = ?').get(target.id))
+    const history = dataOf(await read(app, `/api/v1/conversations/${conversationId}`))
+    assert.ok(history.items.some((item: any) => item.body === input.body && item.payload.modelId === target.id))
+
+    const targets = dataOf(await read(app, '/api/v1/studio/targets?limit=100')).items
+    assert.ok(targets.some((item: any) => item.id === BUILTIN_MAGPIE_OPENCODE_GO.modelId))
+    for (const id of ['matrix', 'eng-pi', 'eng-dsh', 'eng-opencode']) {
+      const tool = targets.find((item: any) => item.id === id)
+      assert.deepEqual(tool.routes, ['task'])
+      assert.deepEqual(tool.models, [])
+      assert.equal(tool.defaultModelId, null)
+    }
+    const models = dataOf(await read(app, '/api/v1/studio/models')).items
+    const profiles = dataOf(await read(app, '/api/v1/studio/profiles')).items
+    for (const id of ['mdl-chat', 'mdl-vision', 'ag-qh', 'bot-release']) {
+      assert.ok(![...targets, ...models, ...profiles].some((item: any) => item.id === id))
+      const results = dataOf(await read(app, `/api/v1/studio/search?q=${id}`))
+      const group = results.groups.find((entry: any) => entry.type === 'targets')
+      assert.ok(!group?.items.some((item: any) => item.id === id))
+    }
+    assert.throws(() => requireTarget(services.db, target), { code: 'TARGET_CHANGED' })
+    assert.throws(() => resolveGenerationModel(services.db, { modelId: target.id }), { code: 'MODEL_UNAVAILABLE' })
+    const rejected = await app.inject({
+      method: 'POST',
+      url: '/api/v1/studio/conversations',
+      headers: { 'idempotency-key': 'new-conversation' },
+      payload: { input },
+    })
+    assert.equal(rejected.statusCode, 409, rejected.body)
+    assert.equal(rejected.json().error.code, 'TARGET_CHANGED')
+  })
 })

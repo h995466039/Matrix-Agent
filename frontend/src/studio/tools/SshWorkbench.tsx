@@ -1274,7 +1274,7 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
       return `${sentence(`SSH 连接失败：${error}`)}请检查主机、凭据与网络后点击「连接 / 新会话」重试。`
     }
     if (connecting) return '正在连接 SSH 主机…'
-    return '尚未连接。选择主机后点击「连接 / 新会话」；输出仅来自真实 ssh 子进程，不会伪造。'
+    return '尚未连接。选择主机后点击「连接 / 新会话」；输出来自远程 SSH 会话。'
   })()
 
   const workspaceRootPlaceholder = selectedProject
@@ -1304,7 +1304,7 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
         case 'starting':
           return '正在建立远程 SSH 任务进程并等待固定脚本启动…'
         case 'running':
-          return '远程任务已启动，等待真实远端输出…'
+          return '远程任务已启动，等待远端输出…'
         case 'completed':
           return `${sentence(`远程任务已完成${exit}${reason}`)}当前没有收到远端输出。`
         case 'failed':
@@ -1314,7 +1314,7 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
         case 'closed':
           return `${sentence(`远程任务已关闭${reason}`)}可点击「重新开始」再次启动。`
         case 'lost':
-          return `${sentence(`远程任务状态未知（服务重启或所属资源已变化）${reason}`)}不会伪装为运行中。`
+          return `${sentence(`远程任务状态未知（服务重启或所属资源已变化）${reason}`)}当前无法确认任务状态，可点击「重新开始」再次启动。`
       }
     }
     if (taskCreating) return '正在创建远程任务并发送固定 stdin 配置…'
@@ -1322,7 +1322,7 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
     if (!selectedProject) {
       return '请先在上方「远程项目」中选择一个远程项目；远程 SSH 任务只能在受控项目根目录及其 Git 工作树中运行。'
     }
-    return '尚未启动远程任务。选择引擎并输入任务描述 / 命令后点击「启动远程任务」；输出仅来自真实 SSH 远程进程，不会伪造。'
+    return '尚未启动远程任务。选择引擎并输入任务描述 / 命令后点击「启动远程任务」；输出来自远程进程。'
   })()
 
   return (
@@ -1372,7 +1372,7 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
           ) : (
             <Plug size={14} aria-hidden="true" />
           )}
-          {testState.busy ? '测试中…' : '测试连接'}
+          {testState.busy ? '检查中…' : '检查连接'}
         </button>
         <button
           type="button"
@@ -1431,7 +1431,7 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
       {testState.error ? (
         <div className="ssh-workbench__notice is-error" role="alert">
           <CircleAlert size={14} aria-hidden="true" />
-          <span>测试请求失败：{testState.error}</span>
+          <span>检查请求失败：{testState.error}</span>
         </div>
       ) : testState.result ? (
         <div
@@ -1447,10 +1447,10 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
           )}
           <span>
             {testState.result.state === 'ok'
-              ? '连接测试通过'
+              ? '连接检查通过'
               : testState.result.state === 'blocked'
                 ? '连接已阻断'
-                : '连接测试失败'}
+                : '连接检查失败'}
             {' · '}
             {testState.result.latencyMs}ms
             {testState.result.fingerprint ? ` · 指纹 ${testState.result.fingerprint}` : ''}
@@ -1647,8 +1647,8 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
                 </div>
               ) : null}
               <div className="ssh-field-hint ssh-project-form__hint">
-                创建时会通过固定 SSH 脚本校验远程路径存在、位于主机目录内且是真实 Git
-                仓库根目录，并返回默认分支与真实 status 摘要。
+                创建时会通过 SSH 脚本校验远程路径存在、位于主机目录内且是 Git
+                仓库根目录，并返回默认分支与 status 摘要。
               </div>
             </form>
           ) : null}
@@ -1717,7 +1717,7 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
           </pre>
 
           <div className="ssh-workbench__limitation" role="note">
-            {limitation} 连接测试固定 <code>StrictHostKeyChecking=yes</code>、<code>BatchMode=yes</code>，需先由受控{' '}
+            {limitation} 连接检查固定 <code>StrictHostKeyChecking=yes</code>、<code>BatchMode=yes</code>，需先由受控{' '}
             <code>known_hosts</code> 确认主机密钥；不支持明文密码。
           </div>
 
@@ -2277,7 +2277,7 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
                         className="mt-input"
                         value={wtBranch}
                         onChange={(event) => setWtBranch(event.target.value)}
-                        placeholder="feature/demo"
+                        placeholder="feature/update"
                         aria-label="工作树分支名"
                         disabled={wtBusy !== null}
                         autoComplete="off"
@@ -2310,7 +2310,7 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
                   </button>
                 </form>
                 <div className="ssh-git-card__hint">
-                  工作树只允许创建/移除在受控根目录内；移除操作不使用 <code>--force</code>，脏工作树或未注册目录会返回真实 git 失败信息。
+                  工作树只允许创建/移除在受控根目录内；移除操作不使用 <code>--force</code>，脏工作树或未注册目录会返回 git 失败信息。
                 </div>
               </section>
             </div>
@@ -2451,8 +2451,8 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
                 </div>
               )}
               <div className="ssh-git-card__hint">
-                端口转发使用真实 <code>ssh -N -L/-R</code> 子进程（固定 <code>ExitOnForwardFailure=yes</code>），仅绑定
-                127.0.0.1；停止转发会终止对应 ssh 子进程。转发状态来自后端真实子进程状态。
+                端口转发使用 <code>ssh -N -L/-R</code> 子进程（固定 <code>ExitOnForwardFailure=yes</code>），仅绑定
+                127.0.0.1；停止转发会终止对应 ssh 子进程。转发状态来自对应子进程状态。
               </div>
             </div>
           )}
@@ -2465,7 +2465,7 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
               <Play size={14} aria-hidden="true" /> 远程 SSH 任务
             </span>
             <span className="ssh-task-disclaimer" role="note">
-              真实启动远端 CLI；与本地 Studio 调度器 / 自动任务尚未合并，不会进入本地任务队列。
+              在远端主机运行 CLI 任务；任务仅在远端执行，不进入本地任务队列。
             </span>
             <span className="mt-grow" />
             <button
@@ -2653,7 +2653,7 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
                 </div>
                 <div className="ssh-field-hint ssh-task-hint">
                   {taskEngineOption.hint}。固定调用模板 + stdin/base64
-                  传递参数；远端缺失 CLI 或执行失败会显示真实退出码与错误，不降级、不伪造输出。需要远端已安装对应
+                  传递参数；远端缺失 CLI 或执行失败会显示退出码与错误信息。需要远端已安装对应
                   CLI 并完成登录。
                 </div>
               </form>
@@ -2719,7 +2719,7 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
                 {taskOutput.length > 0 ? taskOutput : taskEmptyText}
               </pre>
               <div className="ssh-git-card__hint">
-                运行任务使用真实 <code>ssh -T</code> 子进程（固定 <code>StrictHostKeyChecking=yes</code>、
+                运行任务使用 <code>ssh -T</code> 子进程（固定 <code>StrictHostKeyChecking=yes</code>、
                 <code>BatchMode=yes</code>），引擎命令与参数来自固定模板，prompt
                 不会拼入 ssh 命令行；取消/关闭/超时会终止本地 ssh
                 并触发远端脚本清理，服务或所属项目/主机被删除时也会清理任务。

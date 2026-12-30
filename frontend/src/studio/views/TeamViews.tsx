@@ -492,7 +492,7 @@ function StarLens({
       {nodes.length === 0 ? (
         <p className="ev-star-empty-tip">
           <Info size={13} />
-          把项目加入会话或生成方案后，星图会按真实成员显示分工、绑定与执行状态。
+          把项目加入会话或生成方案后，星图会按项目成员显示分工、绑定与执行状态。
         </p>
       ) : null}
     </div>

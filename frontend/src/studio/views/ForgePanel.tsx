@@ -510,8 +510,8 @@ export default function ForgePanel({
       </div>
 
       <p className="ev-muted ev-forge-note">
-        仅检测本机 <code>gh</code> / <code>glab</code> 的安装与版本，不联网探测登录状态，也不会伪造已登录；读取 Issue、创建 PR/MR、查询 Checks
-        只在你显式点击后由 CLI 真实执行，失败时展示真实脱敏错误。
+        仅检测本机 <code>gh</code> / <code>glab</code> 的安装与版本，不联网检测登录状态；读取 Issue、创建 PR/MR、查询 Checks
+        仅在你显式点击后调用 CLI，失败时展示脱敏错误。
       </p>
 
       {selectable.length > 1 ? (
@@ -605,7 +605,7 @@ export default function ForgePanel({
                   : '未指定项目'}
             </span>
             <span className="ev-muted">
-              登录状态未探测（authChecked=false）；不伪造已登录，真实调用时由 CLI 返回真实结果或错误。
+              登录状态未检测，调用时由 CLI 返回结果或错误。
             </span>
           </div>
         </div>
@@ -622,7 +622,7 @@ export default function ForgePanel({
             disabled={!issueCheck.ok || issueLoading}
             title={
               issueCheck.ok
-                ? `通过 ${issueCheck.provider === 'github' ? 'gh issue view' : 'glab issue view'} 读取真实 Issue（只读，不落库原文）`
+                ? `通过 ${issueCheck.provider === 'github' ? 'gh issue view' : 'glab issue view'} 读取 Issue（只读，不落库原文）`
                 : issueCheck.error ?? '请先填写合法的 GitHub / GitLab Issue 链接'
             }
           >
@@ -639,13 +639,13 @@ export default function ForgePanel({
               </span>
             ) : (
               <span className="ev-muted">
-                将由 {issueCheck.provider === 'github' ? 'gh issue view' : 'glab issue view'} 读取真实数据，不落库原文
+                将由 {issueCheck.provider === 'github' ? 'gh issue view' : 'glab issue view'} 读取 Issue 数据，不落库原文
               </span>
             )}
           </div>
         ) : (
           <p className="ev-muted ev-handoff-hint">
-            在上方“关联 Issue / PR 链接”填写 GitHub / GitLab Issue 链接（仅 http/https）后，可在此读取真实标题、状态、标签与正文摘要。
+            在上方“关联 Issue / PR 链接”填写 GitHub / GitLab Issue 链接（仅 http/https）后，可在此读取标题、状态、标签与正文摘要。
           </p>
         )}
         {issueError ? (
@@ -680,7 +680,7 @@ export default function ForgePanel({
                 title="仅在你点击时于新标签打开，不会自动访问"
               >
                 <ExternalLink size={12} aria-hidden="true" />
-                打开真实 Issue #{issueResult.number}
+                打开 Issue #{issueResult.number}
               </a>
               <span className="ev-muted">
                 来源：{issueResult.provider === 'github' ? 'gh' : 'glab'} · {issueResult.repository}
@@ -694,7 +694,7 @@ export default function ForgePanel({
       {/* Create PR / MR --------------------------------------------------- */}
       <div className="ev-forge-block">
         <div className="ev-forge-block-head">
-          <h5>创建 PR / MR（确认后真实调用 CLI）</h5>
+          <h5>创建 PR / MR（确认后调用 CLI）</h5>
           <button
             type="button"
             className="ev-btn ev-btn--sm"
@@ -707,16 +707,16 @@ export default function ForgePanel({
           </button>
         </div>
         <p className="ev-muted ev-handoff-hint">
-          不会自动 push；需要本地提交/分支已在远端或由你后续处理，CLI 将真实调用 gh/glab。确认前不会调用创建 API。
+          不会自动 push；需要本地提交/分支已在远端或由你后续处理，确认后调用 gh/glab。确认前不会调用创建 API。
         </p>
 
         {selectedProject && status && !status.available ? (
           <InlineNotice tone="warn" icon={<AlertTriangle size={14} />}>
-            <strong>CLI 不可用或远端不受支持，无法真实创建。</strong>
+            <strong>CLI 不可用或远端不受支持，无法创建。</strong>
             <span>
               {' '}
               {provider ? `${cli ?? 'gh/glab'} 未安装或不在 PATH 中。` : '当前远端不是 GitHub / GitLab。'}
-              可先复制新建 PR 链接或交接 Markdown 作为回退；安装/登录 CLI 后重新检测即可真实创建。
+              可先复制新建 PR 链接或交接 Markdown 作为回退；安装/登录 CLI 后重新检测即可创建。
             </span>
             <div className="ev-form-actions ev-forge-fallback-actions">
               <button
@@ -832,7 +832,7 @@ export default function ForgePanel({
               <span className="ev-muted">
                 {checks.available
                   ? `共 ${checks.summary.total} · 通过 ${checks.summary.passed} · 失败 ${checks.summary.failed} · 等待 ${checks.summary.pending} · 跳过 ${checks.summary.skipped}`
-                  : '未取得真实 Checks 数据'}
+                  : '未取得 Checks 数据'}
               </span>
               {checks.target.branch ? (
                 <span className="ev-handoff-chip">
@@ -883,7 +883,7 @@ export default function ForgePanel({
           </div>
         ) : !checksLoading && !checksError ? (
           <p className="ev-muted ev-handoff-hint">
-            点击“刷新 Checks”只读查询当前 PR/MR 的 checks 状态；没有任何结果时会明确返回错误而不是伪造成功。
+            点击“刷新 Checks”只读查询当前 PR/MR 的 checks 状态；无结果时返回错误。
           </p>
         ) : null}
       </div>
@@ -945,7 +945,7 @@ export default function ForgePanel({
                       ) : null}
                       {prResult.url ? (
                         <>
-                          <p className="ev-muted">真实 PR/MR 链接（来自 CLI 输出）：</p>
+                          <p className="ev-muted">PR/MR 链接（来自 CLI 输出）：</p>
                           <a
                             className="ev-handoff-link ev-forge-result-link"
                             href={prResult.url}
@@ -1019,19 +1019,19 @@ export default function ForgePanel({
                         <strong>确认前不会调用创建 API。</strong>
                         <span>
                           {' '}
-                          不会自动 push；需要本地提交/分支已在远端或由你后续处理，CLI 将真实调用 gh/glab。创建时不会加
+                          不会自动 push；需要本地提交/分支已在远端或由你后续处理，确认后调用 gh/glab。创建时不会加
                           --fill、不会 force：gh 显式传 --head 以避免推送/分叉提示，glab 显式传 --push=false。
                         </span>
                       </InlineNotice>
 
                       {cliBlocked ? (
                         <div className="ev-forge-fallback" role="status">
-                          <strong>当前 CLI 不可用，无法真实创建。</strong>
+                          <strong>当前 CLI 不可用，无法创建。</strong>
                           <span className="ev-muted">
                             {provider
                               ? `${cli ?? 'gh/glab'} 未安装或不在 PATH 中。`
                               : '当前项目未检测到 GitHub / GitLab 远端。'}
-                            可复制新建 PR 链接或交接 Markdown 作为回退；安装/登录 CLI 后重新检测即可真实创建。
+                            可复制新建 PR 链接或交接 Markdown 作为回退；安装/登录 CLI 后重新检测即可创建。
                           </span>
                           <div className="ev-form-actions ev-forge-fallback-actions">
                             <button
@@ -1263,7 +1263,7 @@ export default function ForgePanel({
                               title={
                                 cliBlocked
                                   ? 'CLI 不可用'
-                                  : formError ?? '确认后将真实调用 gh/glab 创建 PR/MR'
+                                  : formError ?? '确认后调用 gh/glab 创建 PR/MR'
                               }
                               data-testid="forge-pr-confirm"
                             >
@@ -1274,7 +1274,7 @@ export default function ForgePanel({
                           </div>
                           <p className="ev-muted ev-forge-modal-foot">
                             点击“确认并创建”前不会调用创建 API；确认后才会携带 Idempotency-Key
-                            调用后端并真实执行 CLI。不会保存任何 token。
+                            调用后端执行 CLI。不会保存任何 token。
                           </p>
                         </>
                       )}

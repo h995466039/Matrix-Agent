@@ -423,7 +423,7 @@ function TerminalWorkbenchView({
       commitMeta(snapshot)
       if (snapshot.stale) {
         commitLost(true)
-        setError('该终端句柄已失效（服务端无对应活动会话），不会伪造输出；请重新启动终端。')
+        setError('该终端句柄已失效（服务端无对应活动会话），请重新启动终端。')
       }
       if (snapshot.truncated) setTruncated(true)
     },
@@ -670,8 +670,8 @@ function TerminalWorkbenchView({
       applySnapshot(snapshot, false)
       setNotice(
         snapshot.pty
-          ? '已连接真实 PTY 会话（ConPTY / POSIX PTY）；直接在终端画布中输入，输出会流式同步。'
-          : `已创建真实管道 fallback 终端（无 PTY${snapshot.capabilities.fallbackReason ? `：${snapshot.capabilities.fallbackReason}` : ''}）；resize 不可用，Ctrl+C 会中断并结束当前会话。`,
+          ? '已连接 PTY 会话（ConPTY / POSIX PTY）；直接在终端画布中输入，输出会流式同步。'
+          : `已创建管道模式终端（无 PTY${snapshot.capabilities.fallbackReason ? `：${snapshot.capabilities.fallbackReason}` : ''}）；不支持调整终端尺寸，Ctrl+C 会中断并结束当前会话。`,
       )
     } catch (caught) {
       setError(toolError(caught))
@@ -994,7 +994,7 @@ function TerminalWorkbenchView({
         if (cancelled) return
         if (caught instanceof P2ApiError && caught.status === 404) {
           commitLost(true)
-          setError('终端会话已失效或不存在；不会伪造输出，请重新启动终端。')
+          setError('终端会话已失效或不存在，请重新启动终端。')
           return
         }
         setError(toolError(caught))
@@ -1139,8 +1139,8 @@ function TerminalWorkbenchView({
 
   const exitInfo = meta ? exitSummary(meta) : null
   const capabilityNote =
-    meta && meta.capabilities
-      ? `${meta.capabilities.resize.note} ${meta.capabilities.interrupt.note}`
+    meta && !meta.pty
+      ? '管道模式不支持调整终端尺寸；中断会结束当前终端会话。'
       : null
   const running = meta?.state === 'running' && !lost
 
@@ -1307,7 +1307,7 @@ function TerminalWorkbenchView({
         )}
         {meta ? (
           <span className="tw-meta" title={`终端 ${meta.terminalId}`}>
-            {meta.terminalId} · {meta.pty ? 'PTY' : '管道 fallback'} · {meta.cols}×{meta.rows}
+            {meta.terminalId} · {meta.pty ? 'PTY' : '管道模式'} · {meta.cols}×{meta.rows}
           </span>
         ) : null}
       </div>
@@ -1322,7 +1322,7 @@ function TerminalWorkbenchView({
         {notice ? <Notice tone="info">{notice}</Notice> : null}
         {truncated ? (
           <Notice tone="warn">
-            终端输出较多，较早内容已按服务端有界缓冲截断；当前仅保留最近一段真实输出。
+            终端输出较多，较早内容已按服务端有界缓冲截断；当前仅保留最近一段输出。
           </Notice>
         ) : null}
 

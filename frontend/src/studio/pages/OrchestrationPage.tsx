@@ -145,7 +145,7 @@ function isConflictError(error: unknown): boolean {
 const PLAN_SAMPLES: Array<[string, string]> = [
   ['跨仓排查', '排查重复下单与退款回调，分项目回放，再由审查助手汇总风险。'],
   ['灰度发布', '核对交易服务和支付平台的发布变更，等我批准后起草灰度公告。'],
-  ['回归测试', '并行检查所有项目的回归用例，列出失败样例和复现步骤。'],
+  ['回归检查', '并行检查所有项目的回归用例，列出失败样例和复现步骤。'],
 ]
 
 interface RecentRun {
@@ -1061,7 +1061,7 @@ export default function OrchestrationPage() {
   async function submitPlan() {
     if (planBusy) return
     if (!workflowsEnabled) {
-      setFormError('当前后端未开启编排能力。')
+      setFormError('当前未开启编排功能。')
       return
     }
     const goalValue = goal.trim()
@@ -1087,7 +1087,7 @@ export default function OrchestrationPage() {
       return
     }
     if (planExecute && (!conversationId || needsBinding)) {
-      setFormError('真实执行需要先打开或新建一个会话，并确保会话已关联所选项目。')
+      setFormError('正式执行需要先打开或新建一个会话，并确保会话已关联所选项目。')
       return
     }
     let workers: P1WorkflowPlanBody['workers'] = { mode: workersMode }
@@ -1130,7 +1130,7 @@ export default function OrchestrationPage() {
       if (planExecute) {
         const failed = result.state === 'failed'
         actions.showToast(
-          failed ? '运行已创建但未能派发' : '已创建并派发真实运行',
+          failed ? '运行已创建但未能派发' : '已创建并派发正式运行',
           `${result.runId} · ${runStateLabel(result.state)} · 修订 ${result.revision}${
             resultView.dispatched ? ' · 已派发' : ' · 未派发'
           }`,
@@ -1814,7 +1814,7 @@ export default function OrchestrationPage() {
     setTab('definitions')
     actions.showToast(
       '已导入手动工作流编辑器',
-      '请核对目标、项目、负责人和步骤，点击「创建定义」保存后，再在已打开会话中运行并走真实审批流程。',
+      '请核对目标、项目、负责人和步骤，点击「创建定义」保存后，再在已打开会话中运行并走审批流程。',
       'ok',
     )
   }
@@ -1902,19 +1902,19 @@ export default function OrchestrationPage() {
     ? runPreview
       ? '预演计划'
       : run.workflowId
-        ? '手动工作流 · 真实执行'
+        ? '手动工作流 · 正式执行'
         : run.execute
-          ? '目标驱动 · 真实执行'
+          ? '目标驱动 · 正式执行'
           : '目标驱动 · 仅计划'
     : planExecute
-      ? '真实执行'
+      ? '正式执行'
       : '预演计划'
   const compactComposerTitle =
     tab === 'runs' && run ? currentRunTitle : '目标驱动编排'
   const compactComposerProject =
     tab === 'runs' && run ? currentRunProject : currentSpace?.name || '未选择空间'
   const compactComposerMode =
-    tab === 'runs' && run ? currentRunMode : planExecute ? '真实执行' : '预演计划'
+    tab === 'runs' && run ? currentRunMode : planExecute ? '正式执行' : '预演计划'
   const compactGoalIsLong =
     compactComposerTitle.length > 44 || compactComposerTitle.includes('\n')
   const showRunGoalInBody = !!run?.goal?.trim() && !showCompactComposer
@@ -2132,8 +2132,8 @@ export default function OrchestrationPage() {
                     <small className="dt-grow">
                       {planExecute
                         ? conversationId && !needsBinding
-                          ? '真实执行 · 已绑定当前会话'
-                          : '真实执行 · 请先绑定会话'
+                          ? '正式执行 · 已绑定当前会话'
+                          : '正式执行 · 请先绑定会话'
                         : '预演模式'}
                     </small>
                     <button type="button" className="btn" onClick={manageSpaces} disabled={!!planBusy}>
@@ -2296,7 +2296,7 @@ export default function OrchestrationPage() {
                           }}
                         >
                           <option value="preview">仅预演</option>
-                          <option value="execute">真实执行</option>
+                          <option value="execute">正式执行</option>
                         </select>
                       </label>
                       <button
@@ -2316,9 +2316,9 @@ export default function OrchestrationPage() {
                         }
                         title={
                           planExecute && !conversationId
-                            ? '真实执行需要先打开或新建会话，并在会话中关联所选项目'
+                            ? '正式执行需要先打开或新建会话，并在会话中关联所选项目'
                             : planExecute
-                              ? '创建真实工作流运行并提交受控任务调度器（不会自动放权）'
+                              ? '创建正式工作流运行并提交受控任务调度器（不会自动放权）'
                               : '生成规则预演计划，不派发也不执行'
                         }
                         onClick={() => void submitPlan()}
@@ -2328,13 +2328,13 @@ export default function OrchestrationPage() {
                         ) : (
                           <Play size={14} />
                         )}
-                        {planExecute ? '创建并派发真实运行' : '生成预演计划'}
+                        {planExecute ? '创建并派发正式运行' : '生成预演计划'}
                       </button>
                     </div>
                     {planExecute && (!conversationId || needsBinding) ? (
                       <div className="af-notice" role="status">
                         {!conversationId
-                          ? '真实执行需要先打开已关联所选项目的会话。'
+                          ? '正式执行需要先打开已关联所选项目的会话。'
                           : fixedCheckout
                             ? '当前会话使用独立的本地或派生工作树。请换用绑定到所选空间的会话。'
                             : '请在管理空间中将当前会话绑定到所选空间的最新版本。'}
@@ -2343,7 +2343,7 @@ export default function OrchestrationPage() {
                     {planExecute ? (
                       <small
                         className="page-inline-note"
-                        title="真实执行需要已打开且关联所选项目的会话，审批门仍需人工批准；不会自动放权或扩展项目范围。"
+                        title="正式执行需要已打开且关联所选项目的会话，审批门仍需人工批准；不会自动放权或扩展项目范围。"
                       >
                         审批门仍需人工批准，不会自动扩大项目范围。
                       </small>
@@ -2351,7 +2351,7 @@ export default function OrchestrationPage() {
                   </div>
                   {!workflowsEnabled ? (
                     <div className="af-notice" role="status">
-                      当前后端未开启编排能力，暂时不能创建或运行编排计划。
+                      当前未开启编排功能，暂时不能创建或运行编排计划。
                     </div>
                   ) : null}
                   {spacesError ? (
@@ -2579,7 +2579,7 @@ export default function OrchestrationPage() {
                                   type="button"
                                   className="btn primary"
                                   onClick={importPreviewToManualEditor}
-                                  title="将当前预演计划导入现有手动工作流步骤编辑器，核对目标与项目后保存定义再走真实审批执行"
+                                  title="将当前预演计划导入现有手动工作流步骤编辑器，核对目标与项目后保存定义，经审批后正式执行"
                                 >
                                   <ListTree size={14} />
                                   导入手动工作流编辑器
@@ -3508,7 +3508,7 @@ export default function OrchestrationPage() {
                       ) : null}
                       {!workflowsEnabled ? (
                         <p className="page-notice page-notice--warn" role="status">
-                          当前后端未开启手动工作流执行，仍可查看已有定义。
+                          当前未开启手动工作流执行，仍可查看已有定义。
                         </p>
                       ) : null}
                       {!defsInitialLoading &&

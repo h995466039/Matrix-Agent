@@ -610,7 +610,7 @@ export default function AgentTerminal({ session, onSessionHint }: Props) {
           <CfPill tone="warn" title="终端输出为 PTY 原始输出，没有经过结构化解析">
             PTY · 未结构化原始输出
           </CfPill>
-          <CfPill tone="muted">{backend}</CfPill>
+          <CfPill tone="muted">{backend === 'pipe' ? '管道模式' : 'PTY'}</CfPill>
           <small className="cf-mono cf-muted">
             {dims.cols || session.state ? `${dims.cols || '—'}×${dims.rows || '—'}` : ''} · 游标 {cursor}
           </small>
@@ -697,7 +697,7 @@ export default function AgentTerminal({ session, onSessionHint }: Props) {
       ) : null}
       {truncated ? (
         <p className="cf-notice cf-notice--warn">
-          终端输出较多，较早内容已按会话有界缓冲截断，仅保留最近一段真实输出。
+          终端输出较多，较早内容已按会话有界缓冲截断，仅保留最近一段输出。
         </p>
       ) : null}
       {notice ? <p className="cf-notice">{notice}</p> : null}
@@ -715,7 +715,7 @@ export default function AgentTerminal({ session, onSessionHint }: Props) {
         <div className="cf-terminal-host" ref={hostRef} />
         {!terminalReady ? (
           <div className="cf-terminal-placeholder" role="status">
-            正在初始化终端画布…若长时间无画面，可展开下方文本快照查看真实输出。
+            正在初始化终端画布…若长时间无画面，可展开下方文本快照查看输出。
           </div>
         ) : null}
       </div>

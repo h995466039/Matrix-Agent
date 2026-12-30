@@ -411,7 +411,7 @@ export const orchestrationTools: StudioToolSpec[] = [
     name: 'create_workflow',
     title: '创建工作流定义',
     description:
-      '创建 Workflow 定义（POST /studio/workflows）。必填：name、owner（目标引用 kind/id/version；也可用别名 target）、steps（步骤数组）。每个步骤必填 id、title、owner、projectId、output；可选 dependsOn、gate。可选 spaceId（可 null）、projectIds、goal（可 null）。后端会校验步骤图（非空、唯一 ID、依赖存在且无环）与目标/项目/空间作用域；失败返回真实错误。',
+      '创建 Workflow 定义（POST /studio/workflows）。必填：name、owner（目标引用 kind/id/version；也可用别名 target）、steps（步骤数组）。每个步骤必填 id、title、owner、projectId、output；可选 dependsOn、gate。可选 spaceId（可 null）、projectIds、goal（可 null）。服务端会校验步骤图（非空、唯一 ID、依赖存在且无环）与目标/项目/空间作用域；校验失败会返回对应错误。',
     category: 'create',
     properties: {
       name: S('工作流名称（1–200 字符）。', { minLength: 1, maxLength: 200 }),
@@ -422,7 +422,7 @@ export const orchestrationTools: StudioToolSpec[] = [
         maxItems: 20,
       }),
       goal: nullable(S('可选：工作流目标说明（最多 4000 字符）。', { maxLength: 4000 })),
-      steps: A(workflowStepSchema, '工作流步骤列表（最多 200 个；空列表/重复 ID/依赖缺失/环由后端校验并返回真实错误）。', {
+      steps: A(workflowStepSchema, '工作流步骤列表（最多 200 个；空列表/重复 ID/依赖缺失/环由服务端校验并返回对应错误）。', {
         maxItems: 200,
       }),
     },
@@ -450,7 +450,7 @@ export const orchestrationTools: StudioToolSpec[] = [
     name: 'update_workflow',
     title: '更新工作流定义',
     description:
-      '更新 Workflow 定义（PATCH /studio/workflows/:wid）。workflowId 必填；expectedVersion 可选（省略时先读取当前版本再提交，冲突返回真实 VERSION_CONFLICT）。至少提供 name、owner（或 target）、spaceId、projectIds、goal、steps 之一。存在在途运行时后端会锁定编辑；更新会增加版本号并返回最新定义。',
+      '更新 Workflow 定义（PATCH /studio/workflows/:wid）。workflowId 必填；expectedVersion 可选（省略时先读取当前版本再提交，冲突返回 VERSION_CONFLICT）。至少提供 name、owner（或 target）、spaceId、projectIds、goal、steps 之一。存在在途运行时服务端会锁定编辑；更新会增加版本号并返回最新定义。',
     category: 'edit',
     properties: {
       workflowId: S('工作流 ID。', { minLength: 1, maxLength: 128 }),
@@ -463,7 +463,7 @@ export const orchestrationTools: StudioToolSpec[] = [
         maxItems: 20,
       }),
       goal: nullable(S('新的目标说明（最多 4000 字符，可传 null）。', { maxLength: 4000 })),
-      steps: A(workflowStepSchema, '新的完整步骤列表（最多 200 个；后端校验依赖图）。', {
+      steps: A(workflowStepSchema, '新的完整步骤列表（最多 200 个；服务端会校验依赖图）。', {
         maxItems: 200,
       }),
     },
@@ -501,7 +501,7 @@ export const orchestrationTools: StudioToolSpec[] = [
     name: 'run_workflow',
     title: '运行工作流',
     description:
-      '在当前会话触发一个已注册 Workflow 的真实运行（POST /studio/workflows/:wid/runs）。workflowId 必填；expectedVersion 可选（省略时先读取最新版本）。conversationId 固定为当前会话；后端校验步骤项目是否属于会话成员、执行目标是否支持受控调度，并立即派发就绪步骤。返回真实 runId/revision/state/steps；不会伪造运行成功，若调度器未接入或校验失败会返回真实错误。',
+      '在当前会话启动一个已注册 Workflow 的运行（POST /studio/workflows/:wid/runs）。workflowId 必填；expectedVersion 可选（省略时先读取最新版本）。conversationId 固定为当前会话；服务端会校验步骤项目是否属于会话成员、执行目标是否支持受控调度，并立即派发就绪步骤。返回 runId/revision/state/steps；若调度服务不可用或校验失败，会返回对应错误。',
     category: 'execute',
     properties: {
       workflowId: S('工作流 ID。', { minLength: 1, maxLength: 128 }),
@@ -559,7 +559,7 @@ export const orchestrationTools: StudioToolSpec[] = [
     name: 'workflow_run_action',
     title: '控制工作流运行',
     description:
-      '对 Workflow 运行执行控制动作（POST /studio/workflow-runs/:rid/actions）：action 支持 message / retry / pause / resume / stop / approve / reject。revision 可选（省略时先读取最新运行 revision，若过期后端返回 VERSION_CONFLICT）。message 动作需要 stepId + attemptId + message；retry 等动作可能需要 stepId/attemptId（按后端校验）。本工具整体归类 execute（审批门按 execute 处理），但 stop/reject 等动作会真实停止/拒绝运行。',
+      '对 Workflow 运行执行控制动作（POST /studio/workflow-runs/:rid/actions）：action 支持 message / retry / pause / resume / stop / approve / reject。revision 可选（省略时先读取最新运行 revision，若过期会返回 VERSION_CONFLICT）。message 动作需要 stepId + attemptId + message；retry 等动作可能需要 stepId/attemptId（按参数校验）。本工具按执行类操作处理（遵循执行审批门），其中 stop/reject 等动作会实际停止或拒绝运行。',
     category: 'execute',
     properties: {
       runId: S('工作流运行 ID。', { minLength: 1, maxLength: 128 }),
@@ -607,7 +607,7 @@ export const orchestrationTools: StudioToolSpec[] = [
     name: 'create_automation',
     title: '创建定时任务',
     description:
-      '创建 Studio Automation（POST /studio/automations）。必填：name、owner（目标引用 kind/id/version；可用别名 target）、instruction、schedule（weekdays/daily/weekly/hourly/manual/custom）、at（HH:MM，24 小时制；custom 可省略或使用推导展示时间）、timeZone（IANA 时区名，如 Asia/Shanghai）。可选：spaceId（可 null）、projectIds、weekday（0–7，可 null）、rrule（schedule=custom 时必填，RFC 5545 RRULE，如 FREQ=WEEKLY;BYDAY=MO,WE,FR;BYHOUR=9;BYMINUTE=0，支持 YEARLY/MONTHLY/WEEKLY/DAILY/HOURLY、INTERVAL、COUNT、UNTIL、BYDAY、BYMONTHDAY、BYMONTH、BYHOUR、BYMINUTE、BYSETPOS、WKST 等）、dtstart（可选 ISO 时间，缺省为当前时间）、enabled、precheck（{command, timeout} 或 null）、timeout（秒）、reuse。后端校验目标/空间/项目、时区与 RRULE。',
+      '创建 Studio Automation（POST /studio/automations）。必填：name、owner（目标引用 kind/id/version；可用别名 target）、instruction、schedule（weekdays/daily/weekly/hourly/manual/custom）、at（HH:MM，24 小时制；custom 可省略或使用推导展示时间）、timeZone（IANA 时区名，如 Asia/Shanghai）。可选：spaceId（可 null）、projectIds、weekday（0–7，可 null）、rrule（schedule=custom 时必填，RFC 5545 RRULE，如 FREQ=WEEKLY;BYDAY=MO,WE,FR;BYHOUR=9;BYMINUTE=0，支持 YEARLY/MONTHLY/WEEKLY/DAILY/HOURLY、INTERVAL、COUNT、UNTIL、BYDAY、BYMONTHDAY、BYMONTH、BYHOUR、BYMINUTE、BYSETPOS、WKST 等）、dtstart（可选 ISO 时间，缺省为当前时间）、enabled、precheck（{command, timeout} 或 null）、timeout（秒）、reuse。服务端会校验目标/空间/项目、时区与 RRULE。',
     category: 'create',
     properties: {
       name: S('定时任务名称（1–120 字符）。', { minLength: 1, maxLength: 120 }),
@@ -734,7 +734,7 @@ export const orchestrationTools: StudioToolSpec[] = [
     name: 'delete_automation',
     title: '删除定时任务',
     description:
-      '永久删除 Automation（DELETE /studio/automations/:id）。automationId 必填；expectedVersion 可选（省略时先读取当前版本）。有活动运行时后端会返回 RESOURCE_IN_USE 拒绝删除；删除会同时清除历史运行记录。此操作有破坏性，需审批。',
+      '永久删除 Automation（DELETE /studio/automations/:id）。automationId 必填；expectedVersion 可选（省略时先读取当前版本）。有活动运行时服务端会返回 RESOURCE_IN_USE 拒绝删除；删除会同时清除历史运行记录。此操作有破坏性，需审批。',
     category: 'destructive',
     properties: {
       automationId: S('定时任务 ID。', { minLength: 1, maxLength: 128 }),
@@ -763,14 +763,14 @@ export const orchestrationTools: StudioToolSpec[] = [
     name: 'run_automation',
     title: '运行定时任务',
     description:
-      '手动触发 Automation 运行（POST /studio/automations/:id/runs）。automationId 必填；expectedVersion 可选（省略时先读取当前版本）。dryRun 可选，默认 false：默认发起正式运行（dryRun:false，要求任务 enabled=true）；传 dryRun:true 仅生成预演计划（previewed）。可选 previousRunId、now（ISO 时间）。返回真实 runId/state/preview/conversationId/error 等，不伪造成功。',
+      '手动触发 Automation 运行（POST /studio/automations/:id/runs）。automationId 必填；expectedVersion 可选（省略时先读取当前版本）。dryRun 可选，默认 false：默认发起正式运行（dryRun:false，要求任务 enabled=true）；传 dryRun:true 仅生成预演计划（previewed）。可选 previousRunId、now（ISO 时间）。返回 runId/state/preview/conversationId/error 等实际结果。',
     category: 'execute',
     properties: {
       automationId: S('定时任务 ID。', { minLength: 1, maxLength: 128 }),
       expectedVersion: I('可选：期望的当前版本号；省略时自动读取。', { minimum: 1 }),
       dryRun: B('是否仅试运行（默认 false，即正式执行；正式执行要求任务已启用）。', { default: false }),
       previousRunId: S('可选：复用/参考的上一运行 ID。', { minLength: 1, maxLength: 128 }),
-      now: S('可选：覆盖当前时间的 ISO 时间戳（仅用于测试/回放）。', { minLength: 1, maxLength: 64 }),
+      now: S('可选：指定本次运行的基准时间（ISO 时间戳）。', { minLength: 1, maxLength: 64 }),
     },
     required: ['automationId'],
     summarize: (args) =>
@@ -803,7 +803,7 @@ export const orchestrationTools: StudioToolSpec[] = [
     name: 'browser_open',
     title: '打开隔离浏览器',
     description:
-      '在当前会话打开一个真实隔离浏览器会话（POST /studio/conversations/:cid/browsers），返回 browserId、state、url、title 等摘要。url 必填（仅 http/https，沿用后端 SSRF/私有网络/控制平面拦截策略，不允许内网或元数据地址，除非后端显式策略允许本地预览）。可选 projectId（必须是会话成员项目，用于 project profile scope 与作用域校验）、worktreeId、profileMode（ephemeral/persistent）、profileScope（conversation/project）、keepProfileOnClose、allowLocalPreview。启动失败（如本机无 Edge/Chrome）会返回真实错误。',
+      '在当前会话打开一个隔离浏览器会话（POST /studio/conversations/:cid/browsers），返回 browserId、state、url、title 等摘要。url 必填（仅 http/https，沿用现有 SSRF/私有网络/控制平面拦截策略，不允许内网或元数据地址，除非服务端显式策略允许本地预览）。可选 projectId（必须是会话成员项目，用于 project profile scope 与作用域校验）、worktreeId、profileMode（ephemeral/persistent）、profileScope（conversation/project）、keepProfileOnClose、allowLocalPreview。启动失败（如本机无 Edge/Chrome）会返回对应错误。',
     category: 'execute',
     properties: {
       url: S('要打开的 http/https URL（1–2048 字符）。', { minLength: 1, maxLength: 2048 }),
@@ -812,7 +812,7 @@ export const orchestrationTools: StudioToolSpec[] = [
       profileMode: E(['ephemeral', 'persistent'], '可选：浏览器 profile 模式（默认 ephemeral）。'),
       profileScope: E(['conversation', 'project'], '可选：profile 作用域（project 需要 projectId）。'),
       keepProfileOnClose: B('关闭时是否保留 profile。'),
-      allowLocalPreview: B('是否允许打开精确的本地回环预览源（受后端策略限制，仍禁止控制平面与元数据地址）。'),
+      allowLocalPreview: B('是否允许打开精确的本地回环预览源（受服务端策略限制，仍禁止控制平面与元数据地址）。'),
     },
     required: ['url'],
     summarize: (args) => `打开浏览器 ${summarizeArgs(args, ['url', 'projectId'], 120)}`,
@@ -850,7 +850,7 @@ export const orchestrationTools: StudioToolSpec[] = [
     name: 'browser_action',
     title: '执行浏览器动作',
     description:
-      '在已打开的浏览器会话上执行真实页面动作（POST .../browsers/:bid/actions）。browserId 与 action 必填。支持的 action：navigate（需 url）、back、forward、reload、refresh、click/dblclick/inspect（需 x,y）、drag（x,y,toX,toY）、type（text）、key/shortcut（key）、scroll（可选 x,y,deltaX,deltaY）、newTab（可选 url）、switchTab（需 tabId）、closeTab（可选 tabId）、close（可选 keepProfile）、clearData。可选 pageRevision 用于并发校验；navigate/newTab 可带 allowLocalPreview。URL 策略与 SSRF 限制沿用后端，不会绕过。返回执行后的页面状态/选中元素摘要（不返回 base64 图片）。',
+      '在已打开的浏览器会话上执行页面动作（POST .../browsers/:bid/actions）。browserId 与 action 必填。支持的 action：navigate（需 url）、back、forward、reload、refresh、click/dblclick/inspect（需 x,y）、drag（x,y,toX,toY）、type（text）、key/shortcut（key）、scroll（可选 x,y,deltaX,deltaY）、newTab（可选 url）、switchTab（需 tabId）、closeTab（可选 tabId）、close（可选 keepProfile）、clearData。可选 pageRevision 用于并发校验；navigate/newTab 可带 allowLocalPreview。URL 策略与 SSRF 限制沿用现有规则，不会绕过。返回执行后的页面状态/选中元素摘要（不返回 base64 图片）。',
     category: 'execute',
     properties: {
       browserId: S('浏览器会话 ID（来自 browser_open）。', { minLength: 1, maxLength: 128 }),
@@ -1033,7 +1033,7 @@ export const orchestrationTools: StudioToolSpec[] = [
     name: 'ssh_exec',
     title: 'SSH 一次性远程执行',
     description:
-      '在指定 SSH 主机上真实执行一次性远程命令（POST /studio/ssh-hosts/:hid/exec）。hostId 与 command 必填；cwd 可选（远端目录，受后端校验）；timeoutMs 可选（100–600000 毫秒）。返回真实 state/exitCode/signal/durationMs/timedOut 及脱敏截断的 stdout/stderr；不会伪造成功。',
+      '在指定 SSH 主机上执行一次性远程命令（POST /studio/ssh-hosts/:hid/exec）。hostId 与 command 必填；cwd 可选（远端目录，受服务端校验）；timeoutMs 可选（100–600000 毫秒）。返回 state/exitCode/signal/durationMs/timedOut 及脱敏截断的 stdout/stderr，结果以实际执行状态为准。',
     category: 'execute',
     properties: {
       hostId: S('SSH 主机 ID。', { minLength: 1, maxLength: 128 }),
@@ -1076,7 +1076,7 @@ export const orchestrationTools: StudioToolSpec[] = [
     name: 'ssh_start_task',
     title: '启动 SSH 远程任务',
     description:
-      '在 SSH 远程项目上启动受控远程任务（POST /studio/ssh-projects/:projectId/tasks）。projectId 为远程项目 ID（不是本地项目），engine 必填（pi/dsh/opencode/git/shell）；prompt 可选（最多 8000 字符）；args 可选（最多 16 个字符串）；worktreeId/remotePath 可选（可 null，受后端受控根校验）；timeoutMs 可选（100–600000）。返回真实 taskId/state/输出游标等，不伪造成功。',
+      '在 SSH 远程项目上启动受控远程任务（POST /studio/ssh-projects/:projectId/tasks）。projectId 为远程项目 ID（不是本地项目），engine 必填（pi/dsh/opencode/git/shell）；prompt 可选（最多 8000 字符）；args 可选（最多 16 个字符串）；worktreeId/remotePath 可选（可 null，受服务端受控根校验）；timeoutMs 可选（100–600000）。返回 taskId/state/输出游标等实际结果。',
     category: 'execute',
     properties: {
       projectId: S('SSH 远程项目 ID（来自 ssh_list_projects）。', { minLength: 1, maxLength: 100 }),
@@ -1142,7 +1142,7 @@ export const orchestrationTools: StudioToolSpec[] = [
     name: 'ssh_task_cancel',
     title: '取消 SSH 远程任务',
     description:
-      '取消一个正在运行的 SSH 远程任务（POST /studio/ssh-tasks/:tid/cancel，空 body）。taskId 必填。会真实发送取消信号并返回任务最新状态；不会伪造已取消。归类 execute。',
+      '取消一个正在运行的 SSH 远程任务（POST /studio/ssh-tasks/:tid/cancel，空 body）。taskId 必填。会发送取消信号并返回任务最新状态，取消结果以返回状态为准。',
     category: 'execute',
     properties: {
       taskId: S('SSH 远程任务 ID。', { minLength: 1, maxLength: 128 }),
@@ -1165,7 +1165,7 @@ export const orchestrationTools: StudioToolSpec[] = [
     name: 'ssh_list_files',
     title: '列出 SSH 远端目录',
     description:
-      '只读列出 SSH 主机受控远程工作区目录（GET /studio/ssh-hosts/:hid/fs/list）。hostId 必填；projectId/path/root 可选（需通过后端受控根解析）。返回条目（名称/路径/类型/大小），最多展示 300 项并标记 truncated。',
+      '只读列出 SSH 主机受控远程工作区目录（GET /studio/ssh-hosts/:hid/fs/list）。hostId 必填；projectId/path/root 可选（需通过服务端受控根解析）。返回条目（名称/路径/类型/大小），最多展示 300 项并标记 truncated。',
     category: 'read',
     properties: {
       hostId: S('SSH 主机 ID。', { minLength: 1, maxLength: 128 }),
@@ -1241,7 +1241,7 @@ export const orchestrationTools: StudioToolSpec[] = [
     name: 'ssh_write_file',
     title: '写入 SSH 远端文件',
     description:
-      '写入 SSH 主机受控远程工作区中的文件（POST /studio/ssh-hosts/:hid/fs/write）。hostId、path、content 必填；expectedSha256 可选（用于并发保护）；projectId/root 可选。路径与受控根由后端校验。归类 execute，因此在 accept_edits 等模式下也需要审批；不会自动绕过确认。',
+      '写入 SSH 主机受控远程工作区中的文件（POST /studio/ssh-hosts/:hid/fs/write）。hostId、path、content 必填；expectedSha256 可选（用于并发保护）；projectId/root 可选。路径与受控根由服务端校验。归类 execute，因此在 accept_edits 等模式下也需要审批；不会自动绕过确认。',
     category: 'execute',
     properties: {
       hostId: S('SSH 主机 ID。', { minLength: 1, maxLength: 128 }),
@@ -1353,7 +1353,7 @@ export const orchestrationTools: StudioToolSpec[] = [
     name: 'forge_read_issue',
     title: '读取 Forge Issue',
     description:
-      '只读读取 Forge Issue/PR 信息（POST /studio/forge/issues/read；虽为 POST 但只读）。url 必填（http/https 的 GitHub/GitLab 等 Forge 链接）；projectId 可选（提供时必须是当前会话成员项目）。实际调用本机 gh/glab CLI 读取，CLI 缺失、未登录或网络失败会返回真实错误。',
+      '只读读取 Forge Issue/PR 信息（POST /studio/forge/issues/read；虽为 POST 但只读）。url 必填（http/https 的 GitHub/GitLab 等 Forge 链接）；projectId 可选（提供时必须是当前会话成员项目）。通过本机 gh/glab CLI 读取，CLI 缺失、未登录或网络失败会返回对应错误。',
     category: 'read',
     properties: {
       url: S('Issue/PR 链接（1–2048 字符，不能内嵌凭据）。', { minLength: 1, maxLength: 2048 }),
@@ -1374,7 +1374,7 @@ export const orchestrationTools: StudioToolSpec[] = [
     name: 'forge_checks',
     title: '查询 Forge 检查状态',
     description:
-      '只读查询 Forge PR/分支的 CI 检查状态（POST /studio/forge/checks）。projectId 可选（提供时必须是当前会话成员项目）；url 可选（指定 PR/分支链接）。至少提供一个更符合预期；实际通过本机 gh/glab CLI 查询，CLI 缺失/未登录/网络失败会如实返回状态或真实错误。',
+      '只读查询 Forge PR/分支的 CI 检查状态（POST /studio/forge/checks）。projectId 可选（提供时必须是当前会话成员项目）；url 可选（指定 PR/分支链接）。至少提供一个更符合预期；通过本机 gh/glab CLI 查询，CLI 缺失/未登录/网络失败会如实返回状态或对应错误。',
     category: 'read',
     properties: {
       projectId: forgeProjectIdProp,
@@ -1396,7 +1396,7 @@ export const orchestrationTools: StudioToolSpec[] = [
     name: 'forge_create_pr',
     title: '创建 Forge PR/MR',
     description:
-      '为当前会话成员项目创建 PR/MR（POST /studio/forge/pr/create）。projectId、title、body 必填；base/head/draft/remoteName 可选；conversationId 自动使用当前会话。是否执行由审批门决定，执行器在审批通过后自动填入 confirm:true（模型不需要也不能传 confirm）。不会自动 git push；沿用后端真实校验（仓库/分支/远端/CLI 登录）。gh/glab 缺失、未登录、网络或分支校验失败会返回真实错误，不伪造创建成功。',
+      '为当前会话成员项目创建 PR/MR（POST /studio/forge/pr/create）。projectId、title、body 必填；base/head/draft/remoteName 可选；conversationId 自动使用当前会话。是否执行由审批门决定，执行器在审批通过后自动填入 confirm:true（模型不需要也不能传 confirm）。不会自动 git push；沿用服务端校验（仓库/分支/远端/CLI 登录）。gh/glab 缺失、未登录、网络或分支校验失败会返回对应错误，创建结果以实际状态为准。',
     category: 'create',
     properties: {
       projectId: S('必须属于当前会话成员项目的项目 ID。', { minLength: 1, maxLength: 100 }),

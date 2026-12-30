@@ -269,7 +269,7 @@ function executor(projection: ConversationProjection, assignment: { projectId: s
   const attempt = projection.attempts.find((item) =>
     item.id === assignment.attemptId && item.projectId === assignment.projectId,
   )
-  const model = attempt?.configSnapshot.model
+  const model = attempt?.configSnapshot?.model
   return join(attempt?.harness, typeof model === 'string' && model.trim())
 }
 

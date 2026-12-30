@@ -134,7 +134,7 @@ export default function SpacesPage() {
       mode === 'space'
         ? forkEnabled
           ? '空间独立工作树'
-          : '空间独立工作树（当前版本未开放）'
+          : '空间独立工作树（当前部署未启用）'
         : '主工作树',
     [forkEnabled],
   )
@@ -310,7 +310,7 @@ export default function SpacesPage() {
   const diagramStep = 52
   const diagramCenter = Math.max(1, diagramMembers.length) * (diagramStep / 2)
   const forkBlockedReason = !forkEnabled
-    ? '当前版本未开放派生会话。'
+    ? '当前部署未启用派生会话。'
     : !conversationId
       ? '请先打开一个会话。'
       : !selectedBound || outdatedBinding
@@ -878,7 +878,7 @@ export default function SpacesPage() {
                   >
                     <option value="base">主工作树</option>
                     <option value="space" disabled={!forkEnabled}>
-                      {forkEnabled ? '空间独立工作树' : '空间独立工作树（当前版本未开放）'}
+                      {forkEnabled ? '空间独立工作树' : '空间独立工作树（当前部署未启用）'}
                     </option>
                   </select>
                 </div>
@@ -1135,7 +1135,7 @@ export default function SpacesPage() {
 
                       {!canBind || fixedCheckout ? (
                         <p className="page-notice page-notice--warn">
-                          {fixedCheckout ? '当前会话已固定到本地工作树。请选择其他会话绑定空间。' : '当前版本未开放空间绑定。'}
+                          {fixedCheckout ? '当前会话已固定到本地工作树。请选择其他会话绑定空间。' : '当前部署未启用空间绑定。'}
                         </p>
                       ) : null}
 
@@ -1309,9 +1309,9 @@ export default function SpacesPage() {
                             )}
                           </div>
                           <details className="studio-diagnostic">
-                            <summary>派生诊断</summary>
+                            <summary>派生记录</summary>
                             <span>
-                              记录截止点 throughSeq {lastFork.throughSeq} · 父会话{' '}
+                              记录截止到第 {lastFork.throughSeq} 条 · 父会话{' '}
                               <code>{lastFork.parentId}</code>
                             </span>
                           </details>
@@ -1352,7 +1352,7 @@ export default function SpacesPage() {
                                         {member.treeMode === 'space'
                                           ? forkEnabled
                                             ? '独立工作树'
-                                            : '独立工作树（后端未开启）'
+                                            : '独立工作树（当前部署未启用）'
                                           : '主工作树'}
                                       </small>
                                     </span>
@@ -1435,12 +1435,11 @@ export default function SpacesPage() {
                                   )
                                 ) : null}
                                 <details className="studio-diagnostic">
-                                  <summary>冻结版本诊断</summary>
+                                  <summary>成员版本</summary>
                                   <span>
-                                    目标 {focusMember.target.kind}:{focusMember.target.id}@v
-                                    {focusMember.target.version} · 空间 v{selected.version}
+                                    目标 {targetLabelOf(focusMember.target)}（v{focusMember.target.version}） · 空间 v{selected.version}
                                     {focusMember.worktree?.baseCommit
-                                      ? ` · base ${focusMember.worktree.baseCommit.slice(0, 12)}`
+                                      ? ` · 基础提交 ${focusMember.worktree.baseCommit.slice(0, 12)}`
                                       : ''}
                                   </span>
                                 </details>

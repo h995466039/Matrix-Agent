@@ -125,7 +125,7 @@ const PERMISSION_OPTIONS: Array<{ value: StudioAgentPermission; label: string }>
 const TOOL_OPTIONS: Array<{ value: StudioBotTool; label: string; hint: string }> = [
   { value: 'files', label: '读取文件', hint: '项目引用和文件附件' },
   { value: 'images', label: '图片输入', hint: '需要图文模型' },
-  { value: 'checks', label: '运行检查', hint: '执行测试与检查' },
+  { value: 'checks', label: '运行检查', hint: '运行项目检查' },
   { value: 'preview', label: '预览', hint: '本地预览页面' },
   { value: 'write', label: '写入', hint: '需同时启用读取文件' },
 ]
@@ -190,6 +190,7 @@ function isDemoSource(value?: string | null): boolean {
     normalized === 'fixture' ||
     normalized === 'demo' ||
     normalized === 'mock' ||
+    normalized === 'offline' ||
     normalized === 'simulated' ||
     normalized === 'sample'
   )
@@ -240,13 +241,10 @@ function isDemoModel(
   )
 }
 
-function isDemoProbeResult(result: StudioProviderProbeResult, items: StudioProviderProbeItem[]): boolean {
-  return (
-    result.demo === true ||
-    isDemoSource(result.source) ||
-    result.state === 'demo' ||
-    items.some((item) => item.demo === true || isDemoSource(item.source))
-  )
+function providerModels(result: StudioProviderProbeResult): StudioProviderProbeItem[] {
+  if (result.demo || isDemoSource(result.source) || isDemoSource(result.state)) return []
+  if (!Array.isArray(result.items)) return []
+  return result.items.filter((item) => !item.demo && !isDemoSource(item.source))
 }
 
 function isDemoTestResult(result: StudioProviderTestResult): boolean {
@@ -366,8 +364,8 @@ function probeStateTone(state?: string | null): PillTone {
 function testStateLabel(state?: string | null): string {
   if (state === 'ok') return '通过'
   if (state === 'failed' || state === 'error') return '失败'
-  if (state === 'demo' || state === 'fixture' || state === 'simulated') return '演示结果（非真实连接）'
-  if (state === 'unsupported') return '协议未支持'
+  if (state === 'demo' || state === 'fixture' || state === 'simulated') return '未确认连接'
+  if (state === 'unsupported') return '协议不受支持'
   if (state === 'missing' || state === 'missing_credential') return '缺少凭据'
   return state || '未知'
 }
@@ -1121,12 +1119,12 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
             </select>
             <small>
               {engineStatusLoading || engineStatusOf(harness).loading
-                ? `正在通过后端探测本机 ${harness} CLI…`
+                ? `正在检查本机 ${harness} CLI…`
                 : engineStatusOf(harness).state === 'available'
-                  ? `后端探测：本机 ${harness} CLI 可用${engineStatusOf(harness).version ? `（${engineStatusOf(harness).version}）` : ''}；登录与模型可用性仍以实际执行为准。`
+                  ? `本机 ${harness} CLI 可用${engineStatusOf(harness).version ? `（${engineStatusOf(harness).version}）` : ''}；登录与模型可用性仍以实际执行为准。`
                   : engineStatusOf(harness).state === 'unavailable'
-                    ? `后端探测：本机 ${harness} 当前不可用${engineStatusOf(harness).reason ? `（${engineStatusOf(harness).reason}）` : ''}。保存配置不受限，但修复后该引擎才能执行工程任务，不应视为可用工程能力。`
-                    : '后端尚未给出明确的探测结果；未知状态不会自动判定为不可用，可点击「重新探测引擎并刷新目标」后复核（无需重启）。'}
+                    ? `本机 ${harness} 当前不可用${engineStatusOf(harness).reason ? `（${engineStatusOf(harness).reason}）` : ''}。可以保存配置。执行工程任务前请修复引擎。`
+                    : '暂时无法确认引擎状态，请重新探测。'}
             </small>
           </label>
         ) : (
@@ -1432,7 +1430,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
               : {
                   tone: 'muted',
                   label: '待探测',
-                  detail: `${engineSummary(profile.harness)}；尚未取得明确探测结果，未知状态不会判定为不可用。`,
+                  detail: `${engineSummary(profile.harness)}；引擎状态待确认。`,
                 }
         : null
     const allowedProjects = (profile.projectIds ?? [])
@@ -1641,7 +1639,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                     className="btn"
                     onClick={() => void refreshEngineStatuses()}
                     disabled={engineStatusLoading || !!busy}
-                    title="实际调用后端 probe 并刷新目标目录，无需重启 Matrix Studio"
+                    title="重新检测本机引擎并刷新可选对象"
                   >
                     {engineStatusLoading ? (
                       <Loader2 className="page-spin" size={13} />
@@ -1755,7 +1753,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                     ) : null}
                     {profile.command || profile.cwd ? (
                       <small className="pp-note muted">
-                        启动命令、参数与工作目录仅作档案展示，不用于 V5 工程执行；实际执行始终使用所选引擎的受管命令与隔离工作树，避免任意命令绕过审批。
+                        启动命令、参数与工作目录仅用于档案展示。工程任务使用所选引擎的受管命令和隔离工作树，并按设置请求审批。
                       </small>
                     ) : null}
                     <div className="pp-line">
@@ -1954,12 +1952,12 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                       <span className="pp-key">引擎检测</span>
                       <div className="flex">
                         {engineStatusOf(profile.harness).state === 'unavailable'
-                          ? `后端探测未检测到本机 ${profile.harness ?? 'PI'} CLI${engineStatusOf(profile.harness).reason ? `：${engineStatusOf(profile.harness).reason}` : ''}。安装并重启 Matrix Studio 前不可用于工程任务。`
+                          ? `未检测到本机 ${profile.harness ?? 'PI'} CLI${engineStatusOf(profile.harness).reason ? `：${engineStatusOf(profile.harness).reason}` : ''}。请安装后重新探测，再执行工程任务。`
                           : engineStatusOf(profile.harness).state === 'available'
-                            ? `后端已探测到本机 ${profile.harness ?? 'PI'} CLI 可执行${engineStatusOf(profile.harness).version ? `（${engineStatusOf(profile.harness).version}）` : ''}；登录与模型可用性仍以实际执行为准。`
+                            ? `已检测到本机 ${profile.harness ?? 'PI'} CLI 可执行${engineStatusOf(profile.harness).version ? `（${engineStatusOf(profile.harness).version}）` : ''}；登录与模型可用性仍以实际执行为准。`
                             : engineStatusLoading || engineStatusOf(profile.harness).loading
                               ? '正在探测本机 CLI…'
-                              : '尚未取得明确探测结果；未知状态不会自动判定为不可用。'}
+                              : '引擎状态待确认。'}
                       </div>
                     </div>
                     <div className="pp-line">
@@ -1985,7 +1983,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                       </div>
                     </div>
                     <small className="pp-note muted">
-                      以上启动字段仅保存与展示，不用于 V5 工程执行；实际命令由所选引擎受管配置决定，且不能绕过计划授权。
+                      以上字段仅用于档案展示。工程任务使用所选引擎的受管配置，执行前仍需计划授权。
                     </small>
                     <div className="pp-line">
                       <span className="pp-key">默认模型</span>
@@ -2241,7 +2239,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                   void refreshEngineStatuses()
                 }}
                 disabled={engineStatusLoading}
-                title="实际调用后端 probe 并刷新目标目录，无需重启 Matrix Studio"
+                title="重新检测本机引擎并刷新可选对象"
               >
                 {engineStatusLoading ? '探测中…' : '重新探测'}
               </button>
@@ -2260,7 +2258,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                   void refreshEngineStatuses()
                 }}
                 disabled={engineStatusLoading}
-                title="实际调用后端 probe 并刷新目标目录，无需重启 Matrix Studio"
+                title="重新检测本机引擎并刷新可选对象"
               >
                 {engineStatusLoading ? '探测中…' : '重新探测'}
               </button>
@@ -2634,12 +2632,12 @@ export function ModelsSettings() {
         ? openCodeFailureGuide({ code: (result.model.probe as { code?: string } | undefined)?.code, message: reason ?? '' })
         : null
       actions.showToast(
-        demo ? '演示模型探测' : openCodeGo ? (ok ? '已探测模型' : '模型探测未通过') : ok ? '模型探测通过' : '模型探测未通过',
+        ok ? (openCodeGo ? '已探测模型' : '模型探测通过') : '模型探测未通过',
         reason
           ? `${reason}${guide ? ` · ${guide}` : ''}`
           : openCodeGo
             ? `${result.model.name} · ${OPENCODE_GO_SOURCE_LABEL}（登录状态由本机 OpenCode 管理，未在此验证）`
-            : `${result.model.name} · ${demo ? '演示模型' : probeStateLabel(state)}`,
+            : `${result.model.name} · ${demo ? '未连接供应商' : probeStateLabel(state)}`,
         ok ? 'ok' : 'warn',
       )
       if (!ok && openCodeGo) {
@@ -2776,6 +2774,7 @@ export function ModelsSettings() {
             const current = editing === null && selectedModel?.id === model.id
             const openCodeGo = isOpenCodeGoModelItem(model, provider)
             const demo = isDemoModel(model, provider)
+            const origin = demo ? '离线模板' : provider?.name ?? model.provider ?? model.providerId
             const blocked = selectedModelProbeBlocked(model)
             const displayName = openCodeGo ? (model.name && /deepseek/i.test(model.name) ? model.name : OPENCODE_GO_DISPLAY_NAME) : model.name
             return (
@@ -2785,8 +2784,8 @@ export function ModelsSettings() {
                   className="pp-pick"
                   aria-current={current ? 'true' : undefined}
                   title={`${displayName} · ${
-                    openCodeGo ? OPENCODE_GO_SOURCE_LABEL : (provider?.name ?? model.provider ?? model.providerId)
-                  } · ${model.code}${demo ? ' · 演示模型' : ''}`}
+                    openCodeGo ? OPENCODE_GO_SOURCE_LABEL : origin
+                  } · ${model.code}`}
                   onClick={() => pickModel(model.id)}
                 >
                   <span className="avatar page-avatar-blue">
@@ -2797,14 +2796,10 @@ export function ModelsSettings() {
                     <small className="ellipsis">
                       {openCodeGo
                         ? OPENCODE_GO_SOURCE_LABEL
-                        : `${provider?.name ?? model.provider ?? model.providerId} · ${
-                            model.vision ? '图文' : '仅文本'
-                          }${demo ? ' · 演示' : ''}`}
+                        : `${origin} · ${model.vision ? '图文' : '仅文本'}`}
                     </small>
                   </span>
-                  {demo ? (
-                    <small className="warn">演示模型</small>
-                  ) : !model.enabled ? (
+                  {!model.enabled ? (
                     <small>已停用</small>
                   ) : openCodeGo ? (
                     model.probe?.state === 'failed' ? (
@@ -2813,7 +2808,9 @@ export function ModelsSettings() {
                       <small>云端生成</small>
                     )
                   ) : provider && !isSupportedProviderProtocol(provider.protocol) ? (
-                    <small className="warn">协议未支持</small>
+                    <small className="warn">协议不受支持</small>
+                  ) : demo ? (
+                    <small className="warn">未连接供应商</small>
                   ) : model.probe?.state === 'ok' ? (
                     <small className="ok">可用</small>
                   ) : model.probe?.state ? (
@@ -2956,7 +2953,7 @@ export function ModelsSettings() {
                       </option>
                     ))}
                   </select>
-                  <small>仅显示支持 OpenAI 兼容（Chat Completions）与 OpenAI Responses 协议的供应商；其他协议尚未接入。</small>
+                  <small>支持 OpenAI 兼容（Chat Completions）和 OpenAI Responses 两种协议。</small>
                 </label>
                 <label className="cat-field">
                   <span>模型 ID（code）</span>
@@ -3090,12 +3087,12 @@ export function ModelsSettings() {
                     <Pill tone={selectedModel.enabled ? 'ok' : 'muted'}>
                       {selectedModel.enabled ? '已启用' : '已停用'}
                     </Pill>
-                    {selectedModelDemo ? <Pill tone="warn">演示模型</Pill> : null}
+                    {selectedModelDemo ? <Pill tone="warn">离线模板</Pill> : null}
                     {selectedModelOpenCodeGo ? <Pill tone="info">云端生成</Pill> : null}
                     {selectedProvider &&
                     !selectedProviderOpenCodeGo &&
                     !isSupportedProviderProtocol(selectedProvider.protocol) ? (
-                      <Pill tone="warn">协议未支持</Pill>
+                      <Pill tone="warn">协议不受支持</Pill>
                     ) : null}
                     {selectedModelOpenCodeGo ? (
                       <Pill tone="muted" title="OpenCode Go 固定模型使用本机 CLI 登录；目录不读取、不验证登录状态，也不执行在线探测。">
@@ -3110,9 +3107,7 @@ export function ModelsSettings() {
                   <small>
                     {selectedModelOpenCodeGo
                       ? `${OPENCODE_GO_SOURCE_LABEL} · ${selectedModel.code}`
-                      : `${selectedProvider?.name ?? selectedModel.provider ?? selectedModel.providerId} · ${
-                          selectedModel.code
-                        }${selectedModelDemo ? ' · 演示模型，不代表真实供应商可用性' : ''}`}
+                      : `${selectedModelDemo ? '离线模板' : selectedProvider?.name ?? selectedModel.provider ?? selectedModel.providerId} · ${selectedModel.code}`}
                   </small>
                 </div>
                 <div className="row">
@@ -3153,11 +3148,6 @@ export function ModelsSettings() {
               </div>
 
               <div className="pp-content">
-                {selectedModelDemo ? (
-                  <p className="page-notice page-notice--warn" role="status">
-                    演示模型：来自演示/占位数据，不能证明已连接真实供应商，也不会产生真实模型回复。
-                  </p>
-                ) : null}
                 {selectedModelOpenCodeGo ? (
                   <p className="page-notice" role="status">
                     来源：{OPENCODE_GO_SOURCE_LABEL}。登录由本机 OpenCode Go 管理。仅在会话中选择该模型后，消息才会发往云端生成。
@@ -3167,7 +3157,7 @@ export function ModelsSettings() {
                 !selectedProviderOpenCodeGo &&
                 !isSupportedProviderProtocol(selectedProvider.protocol) ? (
                   <p className="cat-notice warn" role="status">
-                    当前供应商协议（{providerProtocolLabel(selectedProvider.protocol)}）尚未接入，无法用于对话或探测。
+                    当前供应商协议（{providerProtocolLabel(selectedProvider.protocol)}）不支持对话或探测。
                   </p>
                 ) : null}
                 <h3>能力与状态</h3>
@@ -3183,17 +3173,11 @@ export function ModelsSettings() {
                     <div className="flex">
                       {selectedModelOpenCodeGo
                         ? OPENCODE_GO_SOURCE_LABEL
-                        : `${selectedProvider?.name ?? selectedModel.provider ?? selectedModel.providerId}${
+                        : `${selectedModelDemo ? '离线模板' : selectedProvider?.name ?? selectedModel.provider ?? selectedModel.providerId}${
                             selectedProvider ? ` · ${providerProtocolLabel(selectedProvider.protocol)}` : ''
                           }`}
                     </div>
                   </div>
-                  {selectedModelDemo ? (
-                    <div className="pp-line">
-                      <span className="pp-key">来源</span>
-                      <div className="flex">演示模型（非真实供应商）</div>
-                    </div>
-                  ) : null}
                   {selectedModelOpenCodeGo ? (
                     <div className="pp-line">
                       <span className="pp-key">登录</span>
@@ -3591,8 +3575,8 @@ export function ProvidersSettings() {
         actions.showToast(
           credentialMissing ? '供应商已添加，但凭据不可用' : '供应商已添加',
           credentialMissing
-            ? result.item.credentialReason || '请按提示补齐环境变量与凭据引用，再测试连接。'
-            : `${result.item.name} · ${providerProtocolLabel(result.item.protocol)} · 下一步：测试连接`,
+            ? result.item.credentialReason || '请按提示补齐环境变量与凭据引用，再检查连接。'
+            : `${result.item.name} · ${providerProtocolLabel(result.item.protocol)} · 下一步：检查连接`,
           credentialMissing ? 'warn' : 'ok',
         )
       } else {
@@ -3620,8 +3604,8 @@ export function ProvidersSettings() {
         actions.showToast(
           credentialMissing ? '供应商已保存，但凭据不可用' : '供应商已保存',
           credentialMissing
-            ? result.item.credentialReason || '请按提示补齐环境变量与凭据引用，再重新测试连接。'
-            : `${result.item.name} · 下一步：重新测试连接并探测模型`,
+            ? result.item.credentialReason || '请按提示补齐环境变量与凭据引用，再重新检查连接。'
+            : `${result.item.name} · 下一步：重新检查连接并探测模型`,
           credentialMissing ? 'warn' : 'ok',
         )
       }
@@ -3659,7 +3643,7 @@ export function ProvidersSettings() {
       await actions.refreshTargets()
       actions.showToast(
         provider.enabled ? '供应商已停用' : '供应商已启用',
-        provider.enabled ? provider.name : `${provider.name} · 下一步：测试连接并探测模型`,
+        provider.enabled ? provider.name : `${provider.name} · 下一步：检查连接并探测模型`,
         'ok',
       )
     } catch (caught) {
@@ -3681,7 +3665,7 @@ export function ProvidersSettings() {
     if (!isSupportedProviderProtocol(provider.protocol) && !isOpenCodeGoProviderItem(provider)) {
       setActionError({
         providerId: provider.id,
-        message: `当前协议（${providerProtocolLabel(provider.protocol)}）尚未接入，无法测试。请先编辑并改为 OpenAI 兼容（Chat Completions）或 OpenAI Responses。`,
+        message: `当前协议（${providerProtocolLabel(provider.protocol)}）不支持连接检查。请先编辑并改为 OpenAI 兼容（Chat Completions）或 OpenAI Responses。`,
       })
       return
     }
@@ -3694,7 +3678,7 @@ export function ProvidersSettings() {
       const ok = result.state === 'ok' && !demo && !result.reason
       if (ok) {
         actions.showToast(
-          '连接测试通过',
+          '连接检查通过',
           `${provider.name}${result.latencyMs != null ? ` · ${result.latencyMs}ms` : ''}`,
           'ok',
         )
@@ -3719,7 +3703,7 @@ export function ProvidersSettings() {
     if (!isSupportedProviderProtocol(provider.protocol) && !isOpenCodeGoProviderItem(provider)) {
       setActionError({
         providerId: provider.id,
-        message: `当前协议（${providerProtocolLabel(provider.protocol)}）尚未接入，无法探测。请先编辑并改为 OpenAI 兼容（Chat Completions）或 OpenAI Responses。`,
+        message: `当前协议（${providerProtocolLabel(provider.protocol)}）不支持模型探测。请先编辑并改为 OpenAI 兼容（Chat Completions）或 OpenAI Responses。`,
       })
       return
     }
@@ -3733,13 +3717,9 @@ export function ProvidersSettings() {
         { expectedVersion: provider.version },
         newClientKey('studio-provider-probe'),
       )
-      const items = Array.isArray(result.items) ? result.items : []
-      const demo = isDemoProbeResult(result, items)
+      const items = providerModels(result)
       const emptyList = items.length === 0
-      const demoCandidates = demo && !emptyList && (
-        !result.state || result.state === 'ok' || isDemoSource(result.state)
-      )
-      const ok = result.state === 'ok' && !demo && !result.reason && !emptyList
+      const ok = result.state === 'ok' && !result.reason && !emptyList
       probeFocusPendingRef.current = true
       setProbe({
         providerId: provider.id,
@@ -3748,7 +3728,7 @@ export function ProvidersSettings() {
       })
       const emptyMessage =
         '供应商未返回任何模型。请确认服务地址指向 OpenAI 兼容（Chat Completions）或 OpenAI Responses 的 base URL（通常以 /v1 结尾），且服务已加载模型。'
-      if (!ok && !demoCandidates) {
+      if (!ok) {
         const message = result.reason || result.hint || (emptyList ? emptyMessage : testStateLabel(result.state))
         setActionError({ providerId: provider.id, message })
       }
@@ -3811,9 +3791,8 @@ export function ProvidersSettings() {
         newClientKey('studio-provider-import'),
       )
       const importedItems = Array.isArray(imported.items) ? imported.items : []
-      const count = importedItems.length
+      const count = importedItems.filter((item) => !isDemoModel(item, provider)).length
       const skipped = imported.skipped ?? 0
-      const demoCount = importedItems.filter((item) => isDemoModel(item, provider)).length
       setProbe(null)
       await load(true)
       // Refresh the global target directory immediately so imported models appear in session pickers without restart.
@@ -3821,14 +3800,14 @@ export function ProvidersSettings() {
       if (count === 0) {
         actions.showToast(
           '没有导入新模型',
-          skipped > 0 ? `所选模型均已存在，跳过 ${skipped} 个重复项。` : '后端未返回新导入的模型，请重新探测后重试。',
+          skipped > 0 ? `所选模型均已存在，跳过 ${skipped} 个重复项。` : '未找到可导入的新模型，请重新探测。',
           'warn',
         )
       } else {
         actions.showToast(
-          demoCount > 0 ? '已导入演示模型' : '已导入模型',
-          `导入 ${count} 个，跳过 ${skipped} 个重复项${demoCount > 0 ? `（其中 ${demoCount} 个为演示模型，非真实供应商）` : ''}。已刷新会话可选目标。`,
-          demoCount > 0 ? 'warn' : 'ok',
+          '已导入模型',
+          `导入 ${count} 个，跳过 ${skipped} 个重复项。可在会话中选择新模型。`,
+          'ok',
         )
       }
     } catch (caught) {
@@ -3887,21 +3866,15 @@ export function ProvidersSettings() {
   const renderProbePanel = (provider: StudioProviderItem) => {
     if (!probe || probe.providerId !== provider.id) return null
     const selectable = probe.result.items.filter((item) => !item.imported)
-    const probeDemo = isDemoProbeResult(probe.result, probe.result.items)
     const expiresAt = Date.parse(probe.result.expiresAt)
     const probeFailed =
-      Boolean(
-        probe.result.state &&
-          probe.result.state !== 'ok' &&
-          !isDemoSource(probe.result.state),
-      ) || (probe.result.items.length === 0 && Boolean(probe.result.reason))
-    const probeSummary = probeDemo
-      ? `已找到 ${probe.result.items.length} 个演示模型，${selectable.length} 个可导入`
-      : probeFailed
-        ? '探测失败 · 未导入任何模型'
-        : probe.result.items.length === 0
-          ? '探测完成 · 未返回可用模型'
-          : `已找到 ${probe.result.items.length} 个模型，${selectable.length} 个可导入`
+      (probe.result.state && probe.result.state !== 'ok') ||
+      (probe.result.items.length === 0 && Boolean(probe.result.reason))
+    const probeSummary = probeFailed
+      ? '探测失败 · 未导入任何模型'
+      : probe.result.items.length === 0
+        ? '探测完成 · 未返回可用模型'
+        : `已找到 ${probe.result.items.length} 个模型，${selectable.length} 个可导入`
     return (
       <div className="page-probe" role="region" aria-label="探测结果" tabIndex={-1} ref={focusProbe}>
         <div className="between">
@@ -3912,13 +3885,8 @@ export function ProvidersSettings() {
               : '批次有效期未知'}
           </small>
         </div>
-        {probeDemo ? (
-          <p className="page-notice page-notice--warn" role="status">
-            本次返回演示数据，导入后将标为演示模型。实际连接状态请通过「测试连接」检查。
-          </p>
-        ) : null}
         {probe.result.reason || probe.result.hint ? (
-          <p className="page-notice page-notice--warn" role={probeDemo ? 'status' : 'alert'}>
+          <p className="page-notice page-notice--warn" role="alert">
             {probe.result.reason || probe.result.hint}
           </p>
         ) : null}
@@ -3926,33 +3894,27 @@ export function ProvidersSettings() {
           <p className="page-muted">供应商没有返回可用模型。请检查服务地址、凭据引用与后端环境变量后重新探测。</p>
         ) : (
           <div className="page-probe-list">
-            {probe.result.items.map((item) => {
-              const itemDemo = probeDemo || item.demo === true || isDemoSource(item.source)
-              return (
-                <label
-                  className={`cat-check page-probe-item ${item.imported ? 'is-imported' : ''}`}
-                  key={item.code}
-                >
-                  <input
-                    type="checkbox"
-                    disabled={item.imported || busy === `import:${provider.id}`}
-                    checked={item.imported || probe.selected.includes(item.code)}
-                    onChange={() => toggleProbeCode(item.code)}
-                  />
-                  <span className="stack">
-                    <b>
-                      {item.name || item.code}
-                      {itemDemo ? ' · 演示模型' : ''}
-                    </b>
-                    <small>
-                      <code>{item.code}</code>
-                      {item.imported ? ' · 已导入' : ''}
-                      {probeCapabilities(item) ? ` · ${probeCapabilities(item)}` : ''}
-                    </small>
-                  </span>
-                </label>
-              )
-            })}
+            {probe.result.items.map((item) => (
+              <label
+                className={`cat-check page-probe-item ${item.imported ? 'is-imported' : ''}`}
+                key={item.code}
+              >
+                <input
+                  type="checkbox"
+                  disabled={item.imported || busy === `import:${provider.id}`}
+                  checked={item.imported || probe.selected.includes(item.code)}
+                  onChange={() => toggleProbeCode(item.code)}
+                />
+                <span className="stack">
+                  <b>{item.name || item.code}</b>
+                  <small>
+                    <code>{item.code}</code>
+                    {item.imported ? ' · 已导入' : ''}
+                    {probeCapabilities(item) ? ` · ${probeCapabilities(item)}` : ''}
+                  </small>
+                </span>
+              </label>
+            ))}
           </div>
         )}
         <div className="row page-probe-actions">
@@ -4040,18 +4002,18 @@ export function ProvidersSettings() {
       <div
         className={`pp-test-result ${selectedTestResultOk ? 'is-ok' : 'is-warn'}`}
         role={selectedTestResultOk ? 'status' : 'alert'}
-        aria-label={`${selectedProvider.name} 连接测试结果`}
+        aria-label={`${selectedProvider.name} 连接检查结果`}
       >
         <div className="pp-test-result__head">
           <Pill tone={selectedTestResultOk ? 'ok' : 'warn'}>
             {selectedTestResultDemo
-              ? '演示结果（非真实连接）'
+              ? '未确认连接'
               : testStateLabel(selectedTestResult.state)}
           </Pill>
           <span className="pp-test-result__meta">
             {selectedProvider.name}
             {selectedTestResult.checkedAt
-              ? ` · 测试于 ${formatDateTime(selectedTestResult.checkedAt)}`
+              ? ` · 检查于 ${formatDateTime(selectedTestResult.checkedAt)}`
               : ''}
             {selectedTestResult.latencyMs != null
               ? ` · ${selectedTestResult.latencyMs} ms`
@@ -4064,8 +4026,8 @@ export function ProvidersSettings() {
           ) : (
             <p>
               {selectedTestResultOk
-                ? '连接测试已通过，后端未返回额外说明。'
-                : '测试已完成，但后端未返回具体原因。'}
+                ? '已连接到供应商。'
+                : '未能确认连接，请检查服务地址和凭据。'}
             </p>
           )}
         </div>
@@ -4176,7 +4138,7 @@ export function ProvidersSettings() {
                   title={
                     openCodeGo
                       ? `${provider.name} · ${OPENCODE_GO_SOURCE_LABEL}`
-                      : `${provider.name} · ${providerProtocolLabel(provider.protocol)} · ${displayEndpoint}${demo ? ' · 演示数据' : ''}`
+                      : `${provider.name} · ${providerProtocolLabel(provider.protocol)} · ${displayEndpoint}`
                   }
                   onClick={() => pickProvider(provider)}
                 >
@@ -4206,9 +4168,9 @@ export function ProvidersSettings() {
                       <small>本机登录</small>
                     )
                   ) : !supported ? (
-                    <small className="warn">协议未支持</small>
+                    <small className="warn">协议不受支持</small>
                   ) : demo ? (
-                    <small className="warn">演示数据</small>
+                    <small className="warn">未连接</small>
                   ) : provider.credentialState === 'missing' ? (
                     <small className="warn">缺少凭据</small>
                   ) : testResult ? (
@@ -4217,7 +4179,7 @@ export function ProvidersSettings() {
                         testResult.state === 'ok' && !testDemo && !testResult.reason ? 'ok' : 'warn'
                       }
                     >
-                      {testDemo ? '演示结果' : testStateLabel(testResult.state)}
+                      {testDemo ? '未确认连接' : testStateLabel(testResult.state)}
                     </small>
                   ) : null}
                 </button>
@@ -4340,7 +4302,7 @@ export function ProvidersSettings() {
                     ))}
                   </select>
                   <small>
-                    当前支持 OpenAI 兼容（Chat Completions）与 OpenAI Responses 协议；Anthropic、Gemini、Ollama 尚未接入，不可用于测试、探测或对话。
+                    请选择服务支持的协议。OpenAI 兼容使用 Chat Completions 接口，OpenAI Responses 使用 Responses 接口。
                     {editingProvider && !isSupportedProviderProtocol(editingProvider.protocol)
                       ? ` 原协议 ${providerProtocolLabel(editingProvider.protocol)} 将在保存时改为 ${providerProtocolLabel(fProtocol)}。`
                       : ''}
@@ -4370,7 +4332,7 @@ export function ProvidersSettings() {
                 />
                 <small>
                   {editing !== 'new'
-                    ? '为避免脱敏地址覆盖真实地址，编辑时不会预填现有地址；只有填写新地址才会更新。'
+                    ? '地址已隐藏。留空可保留原地址。'
                     : '本机仅支持 http://127.0.0.1:<端口>/v1；外部服务必须使用 HTTPS，且地址需与后端 MATRIX_STUDIO_URL_<NAME> 完全一致。'}
                 </small>
               </label>
@@ -4408,7 +4370,7 @@ export function ProvidersSettings() {
                 <p className="cat-notice" role="status">
                   保存前请确认后端已设置环境变量：<code>MATRIX_STUDIO_URL_{pendingEnvName}</code>{' '}
                   （完整 base URL，与上方服务地址完全一致）和{' '}
-                  <code>{KEY_ENV_VAR_PREFIX}{pendingEnvName}</code>（真实密钥仅保存在后端环境中）。
+                  <code>{KEY_ENV_VAR_PREFIX}{pendingEnvName}</code>（密钥保存在服务端环境变量中）。
                 </p>
               ) : null}
               <div className="pp-box" role="note" aria-label="供应商接入步骤与安全提示">
@@ -4423,14 +4385,14 @@ export function ProvidersSettings() {
                   <div className="flex">
                     外部 HTTPS 服务：在后端设置环境变量{' '}
                     <code>MATRIX_STUDIO_URL_&lt;NAME&gt;</code>（完整 base URL，与所填地址完全一致）和{' '}
-                    <code>MATRIX_STUDIO_KEY_&lt;NAME&gt;</code>（真实密钥），此处只填{' '}
+                    <code>MATRIX_STUDIO_KEY_&lt;NAME&gt;</code>（密钥值），此处只填{' '}
                     <code>env:MATRIX_STUDIO_KEY_&lt;NAME&gt;</code>。
                   </div>
                 </div>
                 <div className="pp-line">
                   <span className="pp-key">步骤 3</span>
                   <div className="flex">
-                    保存后依次点击「测试连接」→「探测模型」→ 勾选导入；导入后会话可选目标会立即刷新，无需重启。
+                    保存后依次点击「检查连接」→「探测模型」→ 勾选导入；导入后会话可选目标会立即刷新，无需重启。
                   </div>
                 </div>
                 <div className="pp-line">
@@ -4476,8 +4438,8 @@ export function ProvidersSettings() {
                       <Pill tone="info">云端生成</Pill>
                     ) : (
                       <>
-                        {selectedProviderDemo ? <Pill tone="warn">演示数据</Pill> : null}
-                        {!selectedProviderSupported ? <Pill tone="warn">协议未支持</Pill> : null}
+                        {selectedProviderDemo ? <Pill tone="warn">未连接</Pill> : null}
+                        {!selectedProviderSupported ? <Pill tone="warn">协议不受支持</Pill> : null}
                         <Pill tone={credentialTone(selectedProvider.credentialState)}>
                           凭据：{credentialLabel(selectedProvider.credentialState)}
                         </Pill>
@@ -4515,8 +4477,8 @@ export function ProvidersSettings() {
                       selectedProviderOpenCodeGo
                         ? '检测本机 OpenCode Go 登录/可用性；不将其显示为已验证登录'
                         : selectedProviderSupported
-                          ? '向真实供应商发起连通性测试'
-                          : '当前协议尚未支持，无法测试'
+                          ? '检查与供应商的连接'
+                          : '当前协议不支持连接检查'
                     }
                   >
                     {busy === `test:${selectedProvider.id}` ? (
@@ -4524,7 +4486,7 @@ export function ProvidersSettings() {
                     ) : (
                       <Activity size={14} />
                     )}
-                    {busy === `test:${selectedProvider.id}` ? '测试中…' : '测试连接'}
+                    {busy === `test:${selectedProvider.id}` ? '检查中…' : '检查连接'}
                   </button>
                   <button
                     type="button"
@@ -4535,7 +4497,7 @@ export function ProvidersSettings() {
                       selectedProviderOpenCodeGo
                         ? '探测本机 OpenCode Go 可用模型'
                         : !selectedProviderSupported
-                          ? '当前协议尚未支持，无法探测'
+                          ? '当前协议不支持模型探测'
                           : !selectedProvider.enabled
                             ? '请先启用供应商'
                             : selectedProvider.credentialState === 'missing'
@@ -4557,17 +4519,12 @@ export function ProvidersSettings() {
                 {renderProbePanel(selectedProvider)}
                 {!selectedProviderSupported && !selectedProviderOpenCodeGo ? (
                   <p className="cat-notice warn" role="alert">
-                    当前协议（{providerProtocolLabel(selectedProvider.protocol)}）尚未接入，不能测试、探测或用于对话。请点击「编辑」改为 OpenAI 兼容（Chat Completions）或 OpenAI Responses 协议并保存。
+                    当前协议（{providerProtocolLabel(selectedProvider.protocol)}）不支持连接检查、模型探测或对话。请点击「编辑」改为 OpenAI 兼容（Chat Completions）或 OpenAI Responses 协议并保存。
                   </p>
                 ) : null}
                 {selectedProviderOpenCodeGo ? (
                   <p className="page-notice" role="status">
                     来源：{OPENCODE_GO_SOURCE_LABEL}。由本机 OpenCode Go 登录提供云端模型，不是普通 HTTP 供应商，也不通过环境变量凭据或 endpoint 配置；Matrix Studio 未在此验证登录状态，仅在会话中明确选择该模型后才会发往云端。
-                  </p>
-                ) : null}
-                {selectedProviderDemo ? (
-                  <p className="page-notice page-notice--warn" role="status">
-                    演示供应商：当前显示的是演示/占位数据，不代表真实供应商已连接。
                   </p>
                 ) : null}
                 {!selectedProviderOpenCodeGo && selectedProvider.credentialState === 'missing' ? (
@@ -4589,8 +4546,8 @@ export function ProvidersSettings() {
                 ) : null}
                 <p className="cat-notice">
                   {selectedProviderOpenCodeGo
-                    ? '本机 OpenCode Go 登录由 OpenCode 管理；可测试连接或探测模型，失败时按登录/安装指引处理。会话中只有明确选择该模型后才会发往云端。'
-                    : '操作顺序：保存配置 → 测试连接 → 探测模型 → 勾选导入所选模型。导入后会立即刷新全局会话可选目标，无需重启。'}
+                    ? '本机 OpenCode Go 登录由 OpenCode 管理；可检查连接或探测模型，失败时按登录/安装指引处理。会话中只有明确选择该模型后才会发往云端。'
+                    : '操作顺序：保存配置 → 检查连接 → 探测模型 → 勾选导入所选模型。导入后会立即刷新全局会话可选目标，无需重启。'}
                 </p>
                 <h3>{selectedProviderOpenCodeGo ? '来源与登录' : '连接配置'}</h3>
                 {selectedProviderOpenCodeGo ? (
@@ -4615,7 +4572,7 @@ export function ProvidersSettings() {
                     </div>
                     {selectedTestResult ? (
                       <div className="pp-line">
-                        <span className="pp-key">连接测试</span>
+                        <span className="pp-key">连接检查</span>
                         {selectedTestResultCard}
                       </div>
                     ) : null}
@@ -4652,12 +4609,12 @@ export function ProvidersSettings() {
                       <div className="flex">
                         {selectedProvider.credentialReason
                           ? selectedProvider.credentialReason
-                          : '“引用已配置”仅表示后端已登记引用并校验环境变量；密钥有效性与真实连通性以「测试连接」结果为准。'}
+                          : '“引用已配置”仅表示后端已登记引用并校验环境变量；密钥有效性和连接状态以「检查连接」结果为准。'}
                       </div>
                     </div>
                     {selectedTestResult ? (
                       <div className="pp-line">
-                        <span className="pp-key">连接测试</span>
+                        <span className="pp-key">连接检查</span>
                         {selectedTestResultCard}
                       </div>
                     ) : null}
@@ -4669,7 +4626,7 @@ export function ProvidersSettings() {
                   {(modelsByProvider.get(selectedProvider.id) ?? []).length === 0 ? (
                     <p className="pp-empty">
                       {selectedProbeBlocked
-                        ? '供应商已停用、缺少凭据或协议未支持，暂时无法探测导入。'
+                        ? '供应商已停用、缺少凭据或协议不受支持，暂时无法探测导入。'
                         : '尚未关联模型。启用供应商后点击「探测模型」导入。'}
                     </p>
                   ) : (
@@ -4687,7 +4644,6 @@ export function ProvidersSettings() {
                               !(model.name && /deepseek/i.test(model.name))
                                 ? OPENCODE_GO_DISPLAY_NAME
                                 : model.name}
-                              {modelDemo ? ' · 演示模型' : ''}
                             </b>
                             <small>
                               {modelOpenCodeGo ? `${OPENCODE_GO_SOURCE_LABEL} · ` : ''}
@@ -4696,7 +4652,7 @@ export function ProvidersSettings() {
                             </small>
                           </div>
                           <small>
-                            {modelDemo ? '演示模型 · ' : ''}
+                            {modelDemo ? '离线模板 · ' : ''}
                             {model.enabled ? '已启用' : '已停用'}
                           </small>
                         </div>
@@ -4715,7 +4671,7 @@ export function ProvidersSettings() {
                   disabled={!!busy || (!selectedProvider.enabled && !selectedProviderSupported)}
                   title={
                     !selectedProvider.enabled && !selectedProviderSupported
-                      ? '协议未支持，请先编辑改为 OpenAI 兼容（Chat Completions）或 OpenAI Responses 后再启用'
+                      ? '协议不受支持，请先编辑改为 OpenAI 兼容（Chat Completions）或 OpenAI Responses 后再启用'
                       : undefined
                   }
                 >
@@ -4772,7 +4728,7 @@ export function ProvidersSettings() {
               >
                 {providers.length
                   ? '调整搜索词或筛选条件。'
-                  : '接入 OpenAI 兼容或 Responses HTTP 供应商，保存后测试连接、探测并导入模型。'}
+                  : '接入 OpenAI 兼容或 Responses HTTP 供应商，保存后检查连接、探测并导入模型。'}
               </span>
               {!providers.length && catalogSettled ? (
                 <button type="button" className="btn primary" onClick={startCreate}>

@@ -110,7 +110,7 @@ export const STUDIO_PLUGIN_CATALOG: ReadonlyArray<StudioPluginDefinition> = [
     pluginKey: 'api-contract-kit',
     name: 'API 契约工具包',
     description:
-      '围绕接口设计与契约一致性提供 OpenAPI 评审技能，并附带一个停用的 API 文档 MCP 预设占位配置，补全地址后可手动启用。',
+      '评审 OpenAPI 接口设计与契约一致性。附带的 API 文档 MCP 预设默认停用。',
     category: 'development',
     tags: ['API', 'OpenAPI', '契约'],
     version: '1.0.0',
@@ -139,7 +139,7 @@ export const STUDIO_PLUGIN_CATALOG: ReadonlyArray<StudioPluginDefinition> = [
         name: 'API 文档 MCP 预设',
         transport: 'http',
         url: 'https://mcp.example.invalid/api-docs',
-        description: '占位的 HTTP MCP 预设，安装后保持停用；请在 MCP 服务器页补全真实地址与凭据引用后再手动启用。',
+        description: '此 HTTP MCP 预设默认停用。请在 MCP 服务器页填写服务地址和凭据引用，再手动启用。',
         requiresSetup: true,
       },
     ],
@@ -234,7 +234,7 @@ export const STUDIO_PLUGIN_CATALOG: ReadonlyArray<StudioPluginDefinition> = [
     pluginKey: 'incident-response-kit',
     name: '故障响应工具包',
     description:
-      '面向线上故障的两套技能：先按影响面、时间线与最近变更快速收敛假设，再整理无责复盘；附带一个停用的指标查询 MCP 预设占位配置。',
+      '面向线上故障的两套技能：先按影响面、时间线与最近变更快速收敛假设，再整理无责复盘；附带的指标查询 MCP 预设默认停用。',
     category: 'release',
     tags: ['故障', '复盘', '应急'],
     version: '1.0.0',
@@ -277,7 +277,7 @@ export const STUDIO_PLUGIN_CATALOG: ReadonlyArray<StudioPluginDefinition> = [
         name: '指标查询 MCP 预设',
         transport: 'http',
         url: 'https://mcp.example.invalid/metrics-bridge',
-        description: '占位的 HTTP MCP 预设，安装后保持停用；请在 MCP 服务器页补全真实地址与凭据引用后再手动启用。',
+        description: '此 HTTP MCP 预设默认停用。请在 MCP 服务器页填写服务地址和凭据引用，再手动启用。',
         requiresSetup: true,
       },
     ],
@@ -957,7 +957,7 @@ export class StudioPluginsService {
         pluginKey: row.plugin_key,
         name: row.name,
         description: isOrca
-          ? `[Orca 导入 · 仅元数据参考，不执行插件代码] ${row.description}${placeholderCount > 0 ? `（含 ${placeholderCount} 个停用的 MCP 占位服务器）` : ''}`
+          ? `[Orca 导入 · 仅元数据参考，不执行插件代码] ${row.description}${placeholderCount > 0 ? `（含 ${placeholderCount} 个未启用的 MCP 服务器）` : ''}`
           : row.description,
         category: row.category,
         categoryLabel: categoryLabelOf(row.category),

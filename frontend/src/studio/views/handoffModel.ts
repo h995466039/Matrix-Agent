@@ -1230,7 +1230,7 @@ export function buildHandoffMarkdown(model: HandoffModel): string {
       '- 签收不推送：签收只冻结当前交付修订与证据；本交接包不会自动执行 git push、合并、创建 PR/Issue 或联网请求。',
     )
     lines.push(
-      '- 以下信息来自本地 git remote 配置、本地分支与本地跟踪引用；ahead/behind 未经过 fetch，PR 链接仅为人工打开准备，不表示 PR 已存在，也未记录任何 PR 编号。',
+      '- 以下信息来自本地 git remote 配置、本地分支与本地跟踪引用；ahead/behind 未经过 fetch，PR 链接仅用于人工打开，不代表 PR 已存在。',
     )
     for (const project of model.projects) {
       if (!project.remoteInspected) continue
@@ -1419,15 +1419,15 @@ export function buildHandoffMarkdown(model: HandoffModel): string {
   )
   if (!hasInspectedRemote) {
     lines.push(
-      '- 当前会话未记录远端 remote、PR 或 Issue 数据；本交接包未编造、未联网查询，也未创建任何远端对象。',
+      '- 当前会话未记录远端 remote、PR 或 Issue 数据；本交接包未联网查询，也未创建任何远端对象。',
     )
   } else if (!hasConfiguredRemote) {
     lines.push(
-      '- 当前项目仅本地仓库，未配置远端 remote；本交接包未编造 PR、未联网查询，也未创建任何远端对象。',
+      '- 当前项目仅本地仓库，未配置远端 remote；本交接包未联网查询，也未创建任何远端对象。',
     )
   } else {
     lines.push(
-      '- 远端、ahead/behind 与 compare/新建 PR 链接来自真实 remote 配置与本地跟踪引用；未编造 PR 编号，未联网 fetch/push，也未创建任何远端对象。',
+      '- 远端、ahead/behind 与 compare/新建 PR 链接来自 remote 配置与本地跟踪引用；未联网 fetch/push，也未创建任何远端对象。',
     )
   }
   lines.push(

@@ -3,16 +3,14 @@
 .studio-boot {
   --boot-bg: #05090c;
   --boot-ink: #eefcfa;
-  --boot-muted: #789296;
   --boot-cyan: #68f4df;
   --boot-cyan-soft: #2eb6aa;
   --boot-amber: #ffb85c;
-  --boot-line: rgb(104 244 223 / 0.22);
   position: fixed;
   inset: 0;
   z-index: 100000;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  grid-template-rows: minmax(0, 1fr);
   align-items: center;
   overflow: hidden;
   padding: clamp(18px, 3vw, 36px) clamp(20px, 4vw, 56px) clamp(16px, 2.5vw, 28px);
@@ -81,40 +79,6 @@
     linear-gradient(90deg, #020405 0%, transparent 13%, transparent 87%, #020405 100%),
     linear-gradient(0deg, #020405 0%, transparent 16%, transparent 88%, #020405 100%);
   opacity: 0.72;
-}
-
-.studio-boot__topline,
-.studio-boot__footer {
-  position: relative;
-  z-index: 3;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  color: var(--boot-muted);
-  font: 500 10px/1.4 "IBM Plex Mono", monospace;
-  letter-spacing: 0.17em;
-  text-transform: uppercase;
-}
-
-.studio-boot__topline {
-  align-self: start;
-  padding-bottom: 12px;
-  border-bottom: 1px solid rgb(104 244 223 / 0.1);
-}
-
-.studio-boot__link {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.studio-boot__link i {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--boot-cyan);
-  box-shadow: 0 0 12px var(--boot-cyan);
 }
 
 .studio-boot__stage {
@@ -270,21 +234,6 @@
   gap: 5px;
 }
 
-.studio-boot__eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 9px;
-  color: var(--boot-cyan-soft);
-  font: 500 10px/1.4 "IBM Plex Mono", monospace;
-  letter-spacing: 0.22em;
-}
-
-.studio-boot__eyebrow i {
-  width: 22px;
-  height: 1px;
-  background: var(--boot-cyan);
-}
-
 .studio-boot__identity h1 {
   margin: 0;
   color: var(--boot-ink);
@@ -296,151 +245,17 @@
   text-shadow: 0 0 26px rgb(104 244 223 / 0.22);
 }
 
-.studio-boot__identity p {
-  color: #93a8aa;
-  font-size: 13px;
-  letter-spacing: 0.08em;
-}
-
-.studio-boot__console {
-  position: relative;
-  z-index: 3;
-  align-self: end;
-  width: min(760px, 100%);
-  margin: 0 auto 18px;
-  padding: 14px 16px 11px;
-  border: 1px solid rgb(104 244 223 / 0.15);
-  border-radius: 3px;
-  background:
-    linear-gradient(90deg, rgb(104 244 223 / 0.035), transparent 35%, rgb(104 244 223 / 0.02)),
-    rgb(4 12 15 / 0.72);
-  box-shadow:
-    inset 0 0 0 1px rgb(255 255 255 / 0.018),
-    0 18px 52px rgb(0 0 0 / 0.26);
-  text-align: left;
-  backdrop-filter: blur(14px);
-}
-
-.studio-boot__console::before,
-.studio-boot__console::after {
-  content: '';
-  position: absolute;
-  width: 14px;
-  height: 14px;
-  border-color: var(--boot-cyan);
-  opacity: 0.62;
-  pointer-events: none;
-}
-
-.studio-boot__console::before {
-  top: -1px;
-  left: -1px;
-  border-top: 1px solid;
-  border-left: 1px solid;
-}
-
-.studio-boot__console::after {
-  right: -1px;
-  bottom: -1px;
-  border-right: 1px solid;
-  border-bottom: 1px solid;
-}
-
-.studio-boot__phases {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.studio-boot__phases li {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-width: 0;
-  padding: 4px 8px 8px 2px;
-  opacity: 0.34;
-}
-
-.studio-boot__phase-index {
-  align-self: flex-start;
-  color: var(--boot-cyan);
-  font: 500 9px/1.4 "IBM Plex Mono", monospace;
-  letter-spacing: 0.08em;
-}
-
-.studio-boot__phase-copy {
-  display: grid;
-  gap: 1px;
-  min-width: 0;
-}
-
-.studio-boot__phase-copy b {
-  overflow: hidden;
-  color: var(--boot-ink);
-  font-size: 11.5px;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.studio-boot__phase-copy small {
-  color: var(--boot-muted);
-  font: 9px/1.3 "IBM Plex Mono", monospace;
-  letter-spacing: 0.16em;
-}
-
-.studio-boot__phases li > i {
-  position: absolute;
-  right: 8px;
-  bottom: 0;
-  left: 2px;
-  height: 1px;
-  background: linear-gradient(90deg, var(--boot-cyan), rgb(104 244 223 / 0.08));
-  transform: scaleX(0);
-  transform-origin: left;
-}
-
-.studio-boot__progress {
-  position: relative;
-  height: 2px;
-  margin: 7px 0 8px;
-  overflow: hidden;
-  background: rgb(104 244 223 / 0.1);
-}
-
-.studio-boot__progress span {
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 34%;
-  background: linear-gradient(90deg, transparent, var(--boot-cyan), #d7fffa, transparent);
-  box-shadow: 0 0 12px rgb(104 244 223 / 0.72);
-}
-
 .studio-boot__status {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  color: var(--boot-muted);
-  font: 500 9px/1.4 "IBM Plex Mono", monospace;
-  letter-spacing: 0.13em;
-}
-
-.studio-boot__status span:last-child {
-  color: var(--boot-cyan-soft);
-}
-
-.studio-boot__footer {
-  align-self: end;
-  padding-top: 11px;
-  border-top: 1px solid rgb(104 244 223 / 0.08);
+  margin: 10px 0 0;
+  color: #a0b8ba;
+  font-size: 13px;
 }
 
 .studio-boot__skip {
+  position: absolute;
+  right: clamp(16px, 4vw, 48px);
+  bottom: clamp(16px, 3vh, 32px);
+  z-index: 3;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -475,38 +290,16 @@
   font: 9px/1.4 "IBM Plex Mono", monospace;
 }
 
-.studio-boot__console--error {
-  border-color: rgb(255 184 92 / 0.32);
-}
-
-.studio-boot__console--error::before,
-.studio-boot__console--error::after {
-  border-color: var(--boot-amber);
-}
-
-.studio-boot__error-heading {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 8px;
-}
-
-.studio-boot__error-heading span {
+.studio-boot__failure {
+  width: min(440px, 100%);
+  min-width: 0;
+  margin-top: 18px;
   color: var(--boot-amber);
-  font: 500 9px/1.4 "IBM Plex Mono", monospace;
-  letter-spacing: 0.14em;
-}
-
-.studio-boot__error-heading strong {
-  color: var(--boot-ink);
-  font-size: 14px;
-  font-weight: 550;
 }
 
 .studio-boot__error {
   max-height: min(24vh, 150px);
-  margin: 0 0 11px;
+  margin: 8px 0 16px;
   overflow-y: auto;
   color: #c4d0cf;
   font-size: 12px;
@@ -534,48 +327,12 @@
   color: #fff2df;
 }
 
-.studio-boot__retry span {
-  margin-left: 7px;
-  color: #b98a54;
-  font: 9px/1 "IBM Plex Mono", monospace;
-  letter-spacing: 0.1em;
-}
-
 .studio-boot.is-error .studio-boot__reactor {
   filter: grayscale(0.45) drop-shadow(0 0 22px rgb(255 184 92 / 0.1));
 }
 
-.studio-boot.is-error .studio-boot__ring--inner,
-.studio-boot.is-error .studio-boot__eyebrow,
-.studio-boot.is-error .studio-boot__eyebrow i {
+.studio-boot.is-error .studio-boot__ring--inner {
   border-color: rgb(255 184 92 / 0.48);
-  color: var(--boot-amber);
-  background-color: transparent;
-}
-
-.studio-boot.is-error .studio-boot__eyebrow i {
-  background: var(--boot-amber);
-}
-
-@media (max-width: 620px) {
-  .studio-boot__topline > span:first-child,
-  .studio-boot__footer > span:first-child {
-    display: none;
-  }
-
-  .studio-boot__topline,
-  .studio-boot__footer {
-    justify-content: center;
-  }
-
-  .studio-boot__phases {
-    grid-template-columns: 1fr;
-    gap: 2px;
-  }
-
-  .studio-boot__phases li {
-    padding-block: 3px 5px;
-  }
 }
 
 @media (max-height: 650px) {
@@ -590,10 +347,6 @@
 
   .studio-boot__reactor {
     width: min(33vh, 190px);
-  }
-
-  .studio-boot__console {
-    margin-bottom: 10px;
   }
 }
 
@@ -646,24 +399,12 @@
     animation: studio-boot-core 2.1s ease-in-out infinite;
   }
 
-  .studio-boot__progress span {
-    animation: studio-boot-progress 1.55s cubic-bezier(0.65, 0, 0.35, 1) infinite;
-  }
-
-  .studio-boot__link i {
-    animation: studio-boot-link 1.3s ease-in-out infinite;
-  }
-
   .studio-boot:not(.is-error) .studio-boot__reactor {
     animation: studio-boot-reactor-in 0.22s var(--ease) both;
   }
 
   .studio-boot:not(.is-error) .studio-boot__identity {
     animation: studio-boot-identity-in 0.18s var(--ease) both;
-  }
-
-  .studio-boot:not(.is-error) .studio-boot__console {
-    animation: studio-boot-console-in 0.16s var(--ease) both;
   }
 
   .studio-boot.is-leaving {
@@ -674,14 +415,6 @@
   .studio-boot.is-leaving .studio-boot__reactor {
     animation: studio-boot-reactor-leave 0.12s cubic-bezier(0.4, 0, 1, 1) both;
   }
-}
-
-.studio-boot__phases li[aria-current='step'] {
-  opacity: 1;
-}
-
-.studio-boot__phases li[aria-current='step'] > i {
-  transform: scaleX(1);
 }
 
 @keyframes studio-boot-spin {
@@ -708,16 +441,6 @@
   50% { box-shadow: 0 0 0 11px rgb(104 244 223 / 0.02), inset 0 0 30px rgb(104 244 223 / 0.18), 0 0 42px rgb(104 244 223 / 0.22); }
 }
 
-@keyframes studio-boot-progress {
-  0% { transform: translateX(-110%); }
-  100% { transform: translateX(310%); }
-}
-
-@keyframes studio-boot-link {
-  0%, 100% { opacity: 0.45; box-shadow: 0 0 5px rgb(104 244 223 / 0.3); }
-  50% { opacity: 1; box-shadow: 0 0 14px var(--boot-cyan); }
-}
-
 @keyframes studio-boot-reactor-in {
   from { opacity: 0; transform: scale(0.72) rotate(-24deg); filter: blur(10px) drop-shadow(0 0 0 transparent); }
   to { opacity: 1; transform: scale(1) rotate(0); }
@@ -726,11 +449,6 @@
 @keyframes studio-boot-identity-in {
   from { opacity: 0; transform: translateY(9px); letter-spacing: 0.12em; }
   to { opacity: 1; transform: translateY(0); }
-}
-
-@keyframes studio-boot-console-in {
-  from { opacity: 0; transform: translateY(12px) scaleY(0.94); transform-origin: bottom; }
-  to { opacity: 1; transform: translateY(0) scaleY(1); }
 }
 
 @keyframes studio-boot-leave {

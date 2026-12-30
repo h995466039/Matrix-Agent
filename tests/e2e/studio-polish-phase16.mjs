@@ -97,7 +97,7 @@ async function main() {
   await desktopBootGate.seen
   assert.equal(await boot.getAttribute('data-state'), 'starting')
   assert.equal(await boot.locator('.studio-boot__ring').count(), 3)
-  assert.equal(await boot.locator('.studio-boot__phases li').count(), 3)
+  assert.equal((await boot.getByRole('status').innerText()).trim(), '正在连接本机服务…')
   assert.equal(
     await boot.locator('.studio-boot__ring--inner').evaluate(
       (node) => getComputedStyle(node).animationName,
@@ -110,7 +110,7 @@ async function main() {
     ),
     'studio-boot-scan',
   )
-  const skipButton = boot.getByRole('button', { name: /跳过启动序列/ })
+  const skipButton = boot.getByRole('button', { name: /跳过动画/ })
   await skipButton.waitFor({ state: 'visible' })
   assert.equal(await skipButton.isEnabled(), true)
   await page.screenshot({
@@ -397,7 +397,7 @@ async function main() {
     'none',
   )
   assert.equal(
-    await reducedBoot.getByRole('button', { name: /跳过启动序列/ }).isVisible(),
+    await reducedBoot.getByRole('button', { name: /跳过动画/ }).isVisible(),
     true,
   )
   await reducedBootGate.release()

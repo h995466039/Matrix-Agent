@@ -250,7 +250,7 @@ export function OpenCodeGoGuide({ cliDetected }: { cliDetected: boolean | null }
           <span className="pp-key">与 HTTP 供应商区分</span>
           <div className="flex">
             HTTP 供应商在「供应商」页配置 OpenAI 兼容（Chat Completions）或 OpenAI Responses 服务地址（base URL），按需用{' '}
-            <code>env:MATRIX_STUDIO_KEY_&lt;NAME&gt;</code> 环境变量引用凭据，再测试连接、探测并导入模型。
+            <code>env:MATRIX_STUDIO_KEY_&lt;NAME&gt;</code> 环境变量引用凭据，再检查连接、探测并导入模型。
             OpenCode Go 不在此列表、不填写服务地址或 API Key，也不需要 MATRIX_STUDIO_KEY_* 变量；它复用本机
             OpenCode CLI 登录调用云端，发送时消耗你本人 OpenCode Go 账号额度。
           </div>

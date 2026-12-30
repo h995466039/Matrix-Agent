@@ -284,11 +284,11 @@ function pickerRowSourceLabel(
         ? OPENCODE_GO_SOURCE_LABEL
         : `${source.provider ?? OPENCODE_GO_SOURCE_LABEL}${context}`
       : source.isDemo
-        ? '演示'
+        ? '离线模板'
         : source.provider
-          ? `真实 · ${source.provider}${context}`
+          ? `${source.provider}${context}`
           : source.isReal
-            ? `真实${context}`
+            ? `API${context}`
             : `${target.harness || TARGET_KIND_LABEL[target.kind]}${context}`
     return {
       name,
@@ -299,16 +299,16 @@ function pickerRowSourceLabel(
   const meta = source.isOpenCodeGo
     ? `${TARGET_KIND_LABEL[target.kind]} · ${OPENCODE_GO_SOURCE_LABEL}`
     : source.isDemo
-      ? '演示'
+      ? '离线模板'
       : source.isTaskTool ||
           target.kind === 'team' ||
           target.kind === 'engine' ||
           target.kind === 'agent'
         ? `${source.shortLabel} · ${targetRouteSummary(target)}`
         : source.provider
-          ? `真实 · ${source.provider}`
+          ? source.provider
           : source.isReal
-            ? `真实 · ${target.harness || TARGET_KIND_LABEL[target.kind]}`
+            ? `API · ${target.harness || TARGET_KIND_LABEL[target.kind]}`
             : target.harness || TARGET_KIND_LABEL[target.kind]
   const title = source.isOpenCodeGo
     ? source.detail
@@ -431,8 +431,8 @@ const COMMANDS: CommandDef[] = [
   },
   {
     name: '/test',
-    label: '测试建议',
-    detail: '在正文插入可编辑的测试要求模板',
+    label: '验证改动',
+    detail: '补充回归验证要求',
     keywords: 'test 测试 验证 回归',
     icon: FlaskConical,
   },
@@ -452,8 +452,8 @@ const COMMANDS: CommandDef[] = [
   },
   {
     name: '/tools',
-    label: '工具试用',
-    detail: '打开工作台终端试用允许的工具',
+    label: '打开终端',
+    detail: '在工作台运行工具和命令',
     keywords: 'tools 工具 mcp 终端',
     icon: Wrench,
   },
@@ -2044,7 +2044,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
         break
       }
       case '/test': {
-        applyBody('请补充并运行相关测试，并报告通过/失败结果。\n')
+        applyBody('请验证本次改动，覆盖相关回归用例并汇报结果。\n')
         break
       }
       case '/trace': {
@@ -2060,7 +2060,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
       case '/tools': {
         applyBody('')
         actions.setBenchTab('terminal')
-        actions.showToast('已打开工作台终端', '可在此试用允许的工具与命令。', 'info')
+        actions.showToast('已打开工作台终端', '可在此运行已授权的工具和命令。', 'info')
         break
       }
       case '/orchestrate': {

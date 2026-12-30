@@ -391,18 +391,18 @@ export default function SshSettings() {
           )
         }
         toast.success(
-          'SSH 连接测试成功',
+          'SSH 连接检查通过',
           `${host.name} · ${result.latencyMs}ms${result.fingerprint ? ` · ${result.fingerprint}` : ''}`,
         )
       } else if (result.state === 'blocked') {
         toast.warn('SSH 连接已阻断', result.reason ?? '主机指纹校验未通过。')
       } else {
-        toast.error('SSH 连接测试失败', result.reason ?? '无法连接远程主机。')
+        toast.error('SSH 连接检查失败', result.reason ?? '无法连接远程主机。')
       }
     } catch (err) {
       const message = sshErrorText(err)
       setTests((prev) => ({ ...prev, [hostId]: { busy: false, error: message } }))
-      toast.error('SSH 连接测试失败', message)
+      toast.error('SSH 连接检查失败', message)
     }
   }
 
@@ -461,7 +461,7 @@ export default function SshSettings() {
             <Server size={15} aria-hidden="true" /> SSH 主机
           </h3>
           <small>
-            管理全局 SSH 主机配置，使用系统 OpenSSH 客户端（ssh.exe / PATH ssh）进行连接测试、远程命令与会话。
+            管理全局 SSH 主机配置，使用系统 OpenSSH 客户端（ssh.exe / PATH ssh）进行连接检查、远程命令与会话。
           </small>
         </div>
         <div className="mt-row">
@@ -497,7 +497,7 @@ export default function SshSettings() {
             <div className="ssh-note-stack">
               <strong>使用系统 OpenSSH 客户端</strong>
               <span>
-                连接测试固定使用 <code>StrictHostKeyChecking=yes</code>、<code>BatchMode=yes</code> 与
+                连接检查固定使用 <code>StrictHostKeyChecking=yes</code>、<code>BatchMode=yes</code> 与
                 <code> -F</code> 隔离的空配置，只信任受控 <code>known_hosts</code>（默认{' '}
                 <code>~/.ssh/known_hosts</code>，可用 <code>STUDIO_SSH_KNOWN_HOSTS</code> 指定），不会自动接受未知主机密钥，也不会关闭校验。
               </span>
@@ -509,7 +509,7 @@ export default function SshSettings() {
               <span>
                 仅支持系统 <strong>ssh-agent</strong> 或<strong>受控私钥路径</strong>（默认仅允许{' '}
                 <code>~/.ssh</code> 内的文件，可用 <code>STUDIO_SSH_KEY_DIRS</code> 增加允许目录），不支持保存或使用明文密码。
-                首次连接测试成功后会把 <code>known_hosts</code> 中的 SHA256 指纹固定到主机；后续指纹变化会阻断连接。请先在受控{' '}
+                首次连接检查成功后会把 <code>known_hosts</code> 中的 SHA256 指纹固定到主机；后续指纹变化会阻断连接。请先在受控{' '}
                 <code>known_hosts</code> 中确认目标主机密钥（例如由管理员核验后写入），本界面不会自动信任新密钥。
               </span>
             </div>
@@ -812,7 +812,7 @@ export default function SshSettings() {
           </span>
           <strong>还没有 SSH 主机</strong>
           <span>
-            点击「添加主机」录入地址、用户与认证方式。保存后可测试连接并按固定指纹确认受控 known_hosts 中的主机密钥。
+            点击「添加主机」录入地址、用户与认证方式。保存后可检查连接并按固定指纹确认受控 known_hosts 中的主机密钥。
           </span>
         </div>
       ) : (
@@ -863,14 +863,14 @@ export default function SshSettings() {
                     className="mt-btn"
                     disabled={Boolean(test?.busy) || saving || deleting}
                     onClick={() => void testHost(host)}
-                    title="使用系统 ssh（StrictHostKeyChecking=yes、BatchMode=yes）测试受控 known_hosts 中已确认的主机"
+                    title="使用系统 ssh（StrictHostKeyChecking=yes、BatchMode=yes）检查受控 known_hosts 中已确认的主机"
                   >
                     {test?.busy ? (
                       <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
                     ) : (
                       <Plug size={14} aria-hidden="true" />
                     )}
-                    {test?.busy ? '测试中…' : '测试连接'}
+                    {test?.busy ? '检查中…' : '检查连接'}
                   </button>
                   <button
                     type="button"
@@ -962,7 +962,7 @@ export default function SshSettings() {
                         已固定指纹 <code>{host.fingerprint}</code>
                       </span>
                     ) : (
-                      <span className="mt-muted">尚未固定指纹（首次测试成功后写入）</span>
+                      <span className="mt-muted">尚未固定指纹（首次检查成功后写入）</span>
                     )}
                   </span>
                   <span className="mt-fact">
@@ -995,7 +995,7 @@ export default function SshSettings() {
                 {test?.error ? (
                   <div className="ssh-test-result is-error" role="alert">
                     <CircleAlert size={14} aria-hidden="true" />
-                    <span>测试请求失败：{test.error}</span>
+                    <span>检查请求失败：{test.error}</span>
                   </div>
                 ) : result ? (
                   <div
@@ -1012,10 +1012,10 @@ export default function SshSettings() {
                     <div className="ssh-test-result__body">
                       <strong>
                         {result.state === 'ok'
-                          ? '连接测试通过'
+                          ? '连接检查通过'
                           : result.state === 'blocked'
                             ? '连接已阻断'
-                            : '连接测试失败'}
+                            : '连接检查失败'}
                         {' · '}
                         {result.latencyMs}ms
                       </strong>

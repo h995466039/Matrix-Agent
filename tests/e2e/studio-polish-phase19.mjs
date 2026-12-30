@@ -195,7 +195,7 @@ async function replySnapshot(page) {
 function assertReplyLayout(snapshot, width, providerName) {
   assert.ok(snapshot.author, `${width}: reply author header missing`)
   assert.ok(snapshot.source.left > 0, `${width}: reply source label missing`)
-  assert.equal(snapshot.source.text, '真实', `${width}: reply source must use the compact label`)
+  assert.equal(snapshot.source.text, 'API', `${width}: reply source must use the compact label`)
   assert.equal(snapshot.source.dataSource, 'real', `${width}: reply source type changed`)
   assert.match(snapshot.source.title, new RegExp(providerName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
   assert.match(snapshot.source.title, /PHASE19MODEL/)
@@ -218,7 +218,7 @@ function assertReplyLayout(snapshot, width, providerName) {
     Math.abs(snapshot.author.right - snapshot.time.right) <= 2,
     `${width}: timestamp must align to the right edge`,
   )
-  assert.equal(snapshot.badge.text, '真实', `${width}: composer badge must be compact`)
+  assert.equal(snapshot.badge.text, 'API', `${width}: composer badge must be compact`)
   assert.equal(snapshot.badge.dataSource, 'real', `${width}: composer badge source changed`)
   assert.ok(
     snapshot.badge.scrollWidth <= snapshot.badge.clientWidth + 1,
@@ -376,7 +376,7 @@ async function main() {
     await page.waitForTimeout(100)
     recipient = await recipientSnapshot(page)
     assertRecipientFits(recipient, `new long model ${width}`)
-    assert.equal(recipient.badge.text, '真实')
+    assert.equal(recipient.badge.text, 'API')
     assert.match(recipient.badge.title, new RegExp(providerName))
   }
   await page.screenshot({ path: path.join(artifactDir, 'polish-phase19-new-390.png') })

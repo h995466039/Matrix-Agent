@@ -197,7 +197,7 @@ test('Matrix /team and Pi/DSH task routes are never labelled demo; fixture repli
   const matrixUnknown = describeTargetSource(matrixTarget, fixtureCatalog)
   assert.equal(matrixUnknown.isDemo, false)
   assert.equal(matrixUnknown.isReal, true)
-  assert.notEqual(matrixUnknown.shortLabel, '演示')
+  assert.notEqual(matrixUnknown.shortLabel, '离线')
 
   const matrixTask = describeTargetSource(matrixTarget, fixtureCatalog, null, 'task')
   assert.equal(matrixTask.isDemo, false)
@@ -226,12 +226,12 @@ test('Matrix /team and Pi/DSH task routes are never labelled demo; fixture repli
   // Ordinary reply through the fixture model still truthfully reports demo.
   const fixtureReply = describeTargetSource(piEngine, fixtureCatalog, 'mdl-chat', 'reply')
   assert.equal(fixtureReply.isDemo, true)
-  assert.equal(fixtureReply.shortLabel, '演示')
+  assert.equal(fixtureReply.shortLabel, '离线')
 
   // Fixture-only model target replies remain demo.
   const demoSource = describeTargetSource(demoModel, fixtureCatalog, null, 'reply')
   assert.equal(demoSource.isDemo, true)
-  assert.equal(demoSource.shortLabel, '演示')
+  assert.equal(demoSource.shortLabel, '离线')
 
   // Task tools are not auto-selected as the default literal model for empty drafts.
   assert.equal(
@@ -267,6 +267,48 @@ test('production catalog without a real reply model resolves to onboarding inste
   assert.equal(source.isDemo, false)
   assert.equal(source.isReal, false)
   assert.equal(source.shortLabel, '未选择')
+})
+
+test('real provider names and catalog-loading user models are never mislabelled as offline templates', () => {
+  const realCatalog = {
+    'mdl-provider-named-demo': {
+      id: 'mdl-provider-named-demo',
+      name: 'Production Reasoner',
+      provider: 'Mock 演示供应商',
+      providerId: 'PV-PRODUCTION',
+      code: 'production-reasoner',
+      enabled: true,
+      demo: false,
+      source: 'provider',
+    },
+  }
+  const namedDemoTarget = makeTarget({
+    kind: 'model',
+    id: 'mdl-provider-named-demo',
+    name: 'Production Reasoner',
+    bio: '自定义模型 · Mock 演示供应商 · production-reasoner',
+    defaultModelId: 'mdl-provider-named-demo',
+    models: [modelDescriptor('mdl-provider-named-demo', 'Production Reasoner')],
+  })
+  const namedSource = describeTargetSource(namedDemoTarget, realCatalog, null, 'reply')
+  assert.equal(namedSource.isDemo, false)
+  assert.equal(namedSource.isReal, true)
+  assert.equal(namedSource.shortLabel, 'API')
+  assert.match(namedSource.label, /API/)
+
+  const loadingTarget = makeTarget({
+    kind: 'model',
+    id: 'mdl-user-model',
+    name: 'User Model',
+    bio: '自定义模型 · User API · user-model',
+    defaultModelId: 'mdl-user-model',
+    models: [modelDescriptor('mdl-user-model', 'User Model')],
+  })
+  const loadingSource = describeTargetSource(loadingTarget, {}, null, 'reply')
+  assert.equal(loadingSource.isDemo, false)
+  assert.equal(loadingSource.isReal, true)
+  assert.equal(loadingSource.shortLabel, 'API')
+  assert.equal(loadingSource.label, 'API · User API')
 })
 
 test('conversation restores its own last explicit target while explicit draft wins', () => {
@@ -524,8 +566,8 @@ test('real engineering user_input.payload.studio restores PI/DSH target, task ro
   assert.equal(piReplySource.isDemo, true)
   assert.equal(piReplySource.isReal, false)
   assert.equal(piReplySource.taskToolReplyDemo, true)
-  assert.equal(piReplySource.shortLabel, '演示')
-  assert.equal(piReplySource.label, 'Pi · 当前为演示回复，请切工程任务使用引擎')
+  assert.equal(piReplySource.shortLabel, '离线')
+  assert.equal(piReplySource.label, 'Pi · 切换到工程任务以使用引擎')
   assert.match(piReplySource.detail, /不会调用 PI 引擎/)
 
   const dshProjection = engineeringTaskProjection({

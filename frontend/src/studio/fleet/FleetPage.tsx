@@ -819,7 +819,7 @@ export default function FleetPage() {
                                 title={
                                   workspacesEnabled
                                     ? '打开工作区详情'
-                                    : '当前后端未启用工作区能力（capabilities.workspaces=false）'
+                                    : '当前环境未启用工作区功能'
                                 }
                               >
                                 <FolderOpen size={13} aria-hidden="true" />

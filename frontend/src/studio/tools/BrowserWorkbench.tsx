@@ -213,7 +213,7 @@ export default function BrowserWorkbench({ conversationId }: { conversationId: s
               <Globe size={22} aria-hidden="true" />
             </span>
             <strong>当前没有打开的会话</strong>
-            <span>打开一个会话后即可启动内嵌真实浏览器并查看页面与记录。</span>
+            <span>打开一个会话后即可启动内嵌浏览器并查看页面与记录。</span>
           </div>
         </div>
       </div>
@@ -1515,7 +1515,7 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
                 <span className="bw-unavailable-detail">{notice.text}</span>
                 <span>
                   请安装 Microsoft Edge 或 Google Chrome，或为后端设置环境变量 MATRIX_BROWSER_EXECUTABLE
-                  后重试。不可用期间不会显示任何伪造的页面、截图或 Console/Network 记录。
+                  后重试。不可用期间不会显示页面、截图或 Console/Network 记录。
                 </span>
               </div>
             )}
@@ -1587,8 +1587,8 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
                   [::1] 来源。下载与弹窗默认拦截；临时 profile 关闭后清理，持久 profile 保存在数据目录受控路径中。
                 </p>
                 <ul className="bw-start-points">
-                  <li>地址栏、标签页、前进/后退/刷新均由本机无头 Edge / Chrome 经 CDP 真实驱动。</li>
-                  <li>页面画布支持点击、双击、拖动、滚轮与元素选取；Console/Network 仅展示真实记录。</li>
+                  <li>地址栏、标签页、前进/后退/刷新均由本机无头 Edge / Chrome 经 CDP 驱动。</li>
+                  <li>页面画布支持点击、双击、拖动、滚轮与元素选取；Console/Network 仅展示捕获记录。</li>
                   <li>点击工具栏右侧的工具按钮可打开 Console、Network、元素与高级控制面板。</li>
                 </ul>
               </div>
@@ -1933,7 +1933,7 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
                   {session.profile.retained
                     ? '页面进程已结束，持久 profile 已保留 Cookies/localStorage'
                     : '页面进程与隔离 profile 已清理'}
-                  {session.closedAt ? `（${shortTime(session.closedAt)}）` : ''}；下方保留已真实抓取到的 Console/Network 记录。
+                  {session.closedAt ? `（${shortTime(session.closedAt)}）` : ''}；下方保留已抓取的 Console/Network 记录。
                 </span>
                 <button type="button" className="bw-btn bw-btn-primary" onClick={restartBrowser} disabled={busy}>
                   <Play size={13} aria-hidden="true" />
@@ -1960,7 +1960,7 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
                 className="bw-stage-refresh"
                 onClick={() => void loadScreenshot(true)}
                 disabled={busy || shotLoading}
-                title="重新捕获当前页面的真实截图"
+                title="重新捕获当前页面截图"
               >
                 <Camera size={13} aria-hidden="true" />
                 {shotLoading ? '捕获中…' : '刷新截图'}
@@ -2116,7 +2116,7 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
                 <div className="bw-records-empty">
                   <Terminal size={18} aria-hidden="true" />
                   <span>暂无 Console 记录</span>
-                  <small>页面调用 console 输出或抛出异常后，才会出现真实的 Console 记录。</small>
+                  <small>页面调用 console 输出或抛出异常后，才会出现 Console 记录。</small>
                 </div>
               ) : (
                 consoleRecords.map((record) => (
@@ -2144,7 +2144,7 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
                 <div className="bw-records-empty">
                   <Network size={18} aria-hidden="true" />
                   <span>暂无 Network 记录</span>
-                  <small>页面发起真实网络请求后，才会出现请求方法、状态码与耗时。</small>
+                  <small>页面发起网络请求后，才会出现请求方法、状态码与耗时。</small>
                 </div>
               ) : (
                 networkRecords.map((record) => (
@@ -2180,7 +2180,7 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
               </span>
               <span className="bw-control-tip">
                 {pickMode
-                  ? '选取元素模式：点击截图中的页面元素，通过 CDP 读取真实标签、文本、HTML 摘要与边界框'
+                  ? '选取元素模式：点击截图中的页面元素，通过 CDP 读取标签、文本、HTML 摘要与边界框'
                   : `单击点击 · 双击双击 · 按住拖动 · 滚轮滚动 · 坐标按 ${session.viewport.width}×${session.viewport.height} 视口换算`}
               </span>
               <button
@@ -2189,7 +2189,7 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
                 onClick={() => setPickMode((value) => !value)}
                 disabled={!open || busy || shotLoading}
                 aria-pressed={pickMode}
-                title="选取真实页面元素并在侧栏显示快照"
+                title="选取页面元素并在侧栏显示快照"
               >
                 <ScanSearch size={13} aria-hidden="true" />
                 {pickMode ? '取消选取' : '选取元素'}
@@ -2299,7 +2299,7 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
               <div className="bw-records-empty">
                 <ScanSearch size={18} aria-hidden="true" />
                 <span>尚未选取页面元素</span>
-                <small>点击“选取元素”后在页面截图上点击真实元素，即可读取标签、文本、HTML 摘要与边界框。</small>
+                <small>点击“选取元素”后在页面截图上点击元素，即可读取标签、文本、HTML 摘要与边界框。</small>
               </div>
             ) : (
               <div className="bw-element-panel">

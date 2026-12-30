@@ -378,7 +378,7 @@ try {
   assert.ok(markdown.includes(newPrUrl))
   assert.ok(markdown.includes('签收不推送'))
   assert.ok(markdown.includes('未联网 fetch'))
-  assert.ok(markdown.includes('未编造 PR 编号'))
+  assert.ok(markdown.includes('不代表 PR 已存在'))
   assert.ok(!markdown.includes('ghp_browser_secret'))
   assert.ok(!markdown.includes('browserSecret'))
   assert.ok(!markdown.includes('alice'))

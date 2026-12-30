@@ -228,9 +228,9 @@ export interface TargetSourceInfo {
   /** Task route blocked by explicit engine unavailability; reply remains usable. */
   taskUnavailable?: boolean
   unavailableReason?: string
-  /** Full display label, e.g. 演示模式 · 本地离线回复 / 真实模型 · DeepSeek */
+  /** Full display label, e.g. 离线模板 / API · DeepSeek */
   label: string
-  /** Compact badge, e.g. 演示 / 真实 */
+  /** Compact badge, e.g. 离线 / API */
   shortLabel: string
   provider: string | null
   providerId: string | null
@@ -240,7 +240,6 @@ export interface TargetSourceInfo {
 
 const DEMO_MODEL_IDS = new Set(['mdl-chat', 'mdl-vision'])
 const DEMO_PROVIDER_IDS = new Set(['fixture', 'demo', 'mock', 'offline'])
-const DEMO_TEXT_RE = /(fixture|演示|demo|mock|模拟|占位|离线模板)/i
 const SEEDED_DEMO_TARGET_IDS = new Set(['mdl-chat', 'mdl-vision', 'ag-qh', 'bot-release'])
 
 function looksLikeDemoProvider(value: unknown): boolean {
@@ -258,17 +257,12 @@ export function isDemoModelId(id: string | null | undefined, catalog?: ModelCata
   if (!id) return false
   const meta = catalog?.[id]
   if (meta) {
-    if (
-      looksLikeDemoProvider(meta.providerId) ||
-      looksLikeDemoProvider(meta.provider) ||
-      DEMO_TEXT_RE.test(meta.providerId ?? '') ||
-      DEMO_TEXT_RE.test(meta.provider ?? '')
-    ) {
-      return true
-    }
+    if (meta.demo === true) return true
+    if (looksLikeDemoProvider(meta.source)) return true
+    if (looksLikeDemoProvider(meta.providerId)) return true
+    if (looksLikeDemoProvider(meta.provider)) return true
   }
   if (DEMO_MODEL_IDS.has(id)) return true
-  if (!meta && DEMO_TEXT_RE.test(id)) return true
   return false
 }
 
@@ -460,7 +454,7 @@ export function describeTargetSource(
         detail:
           route === 'task'
             ? `${target.name} · Matrix 协调多仓任务`
-            : `${target.name} · 普通回复提供分工建议，工程任务由 Matrix 协调多仓执行`,
+            : `${target.name} · 协调多个项目的工程任务`,
       }
     }
     if (target.kind === 'engine') {
@@ -527,7 +521,7 @@ export function describeTargetSource(
       provider: target.name || 'Matrix',
       providerId: null,
       modelName,
-      detail: `${target.name} · 普通回复提供分工建议，工程任务由 Matrix 协调多仓执行`,
+      detail: `${target.name} · 协调多个项目的工程任务`,
     }
   }
 
@@ -558,9 +552,7 @@ export function describeTargetSource(
     Boolean(selectedEffectiveId && isDemoModelId(selectedEffectiveId, catalog))
   const metaDemo =
     uniqueModelIds.some((id) => isDemoModelId(id, catalog)) ||
-    DEMO_MODEL_IDS.has(target.id) ||
-    DEMO_TEXT_RE.test(target.id) ||
-    DEMO_TEXT_RE.test(target.bio ?? '')
+    DEMO_MODEL_IDS.has(target.id)
   const demoBySeed =
     SEEDED_DEMO_TARGET_IDS.has(target.id) &&
     (target.kind === 'team' || realModelIds.length === 0)
@@ -581,13 +573,12 @@ export function describeTargetSource(
   } else if (target.kind === 'model') {
     if (realModelIds.includes(target.id) || (!metaDemo && realModelIds.length > 0)) {
       isReal = true
-    } else if (metaDemo || bioProvider) {
-      // Custom imported models carry the "自定义模型 · provider · code" bio even
-      // before the model catalog request returns.
-      isReal = Boolean(bioProvider)
-      isDemo = !isReal
-    } else {
+    } else if (metaDemo) {
       isDemo = true
+    } else {
+      // A user model target may render before the catalog request resolves.
+      // Without an explicit fixture marker it is still a provider model.
+      isReal = true
     }
   } else if (target.models?.length && selectedIsDemo && target.kind !== 'team') {
     // Engine/Agent/Bot ordinary reply whose actually selected model is a
@@ -595,7 +586,7 @@ export function describeTargetSource(
     isDemo = true
   } else if (realModelIds.length > 0) {
     isReal = true
-  } else if (metaDemo || demoBySeed || DEMO_TEXT_RE.test(target.bio ?? '')) {
+  } else if (metaDemo || demoBySeed) {
     isDemo = true
   } else if (target.models?.length) {
     isDemo = true
@@ -623,22 +614,22 @@ export function describeTargetSource(
         isOpenCodeGo: false,
         isTaskTool: false,
         taskToolReplyDemo: true,
-        label: `${target.name} · 当前为演示回复，请切工程任务使用${useLabel}`,
-        shortLabel: '演示',
+        label: `${target.name} · 切换到工程任务以使用${useLabel}`,
+        shortLabel: '离线',
         provider: null,
         providerId: null,
         modelName,
-        detail: `${target.name} · 本地演示回复不会调用 ${harness} ${engineLabel}。切换到工程任务可使用${engineLabel}。`,
+        detail: `${target.name} · 离线模板不会调用 ${harness} ${engineLabel}。切换到工程任务可使用${engineLabel}。`,
       }
     }
-    const detail = `${target.name} · 本地演示回复（不发送到外部服务）`
+    const detail = `${target.name} · 离线模板回复，内容仅在本机处理`
     return {
       isDemo: true,
       isReal: false,
       isOpenCodeGo: false,
       isTaskTool: false,
-      label: '演示模式 · 本地离线回复',
-      shortLabel: '演示',
+      label: '离线模板回复',
+      shortLabel: '离线',
       provider: null,
       providerId: null,
       modelName,
@@ -646,14 +637,14 @@ export function describeTargetSource(
     }
   }
   if (isReal) {
-    const label = provider ? `真实模型 · ${provider}` : '真实模型'
+    const label = provider ? `API · ${provider}` : '模型 API'
     return {
       isDemo: false,
       isReal: true,
       isOpenCodeGo: false,
       isTaskTool: false,
       label,
-      shortLabel: '真实',
+      shortLabel: 'API',
       provider,
       providerId: catalogChoice?.providerId ?? null,
       modelName,

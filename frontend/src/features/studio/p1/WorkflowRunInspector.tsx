@@ -133,7 +133,7 @@ export function WorkflowRunInspector({
       body.attemptId = selection.attemptId
       if (action === 'message') {
         if (!message.trim()) {
-          setActionError(t(locale, 'message 动作需要填写消息内容。', 'The message action requires a message.'))
+          setActionError(t(locale, '发送消息需要填写消息内容。', 'Enter a message to send.'))
           return
         }
         body.message = message.trim()
@@ -158,8 +158,8 @@ export function WorkflowRunInspector({
       setActionOk(
         t(
           locale,
-          `动作 ${action} 完成：state=${result.state}，revision=${result.revision}。`,
-          `Action ${action} applied: state=${result.state}, revision=${result.revision}.`,
+          `动作已完成：状态 ${result.state}，修订 ${result.revision}。`,
+          `Action applied: state ${result.state}, revision ${result.revision}.`,
         ),
       )
       try {
@@ -187,8 +187,8 @@ export function WorkflowRunInspector({
       title={t(locale, '工作流运行', 'Workflow run')}
       subtitle={t(
         locale,
-        'GET /studio/workflow-runs/:rid 与 /events?after=0；动作基于运行修订、选中步骤与最新尝试。',
-        'GET /studio/workflow-runs/:rid and /events?after=0; actions use the run revision with the selected step and latest attempt.',
+        '查看运行步骤、尝试与事件，并对选中的步骤或整个运行执行操作。',
+        'Review run steps, attempts and events, and act on the selected step or the whole run.',
       )}
       actions={
         run ? (
@@ -338,7 +338,7 @@ export function WorkflowRunInspector({
             </div>
           ) : null}
 
-          <h4 className="studio-p1-subhead">{t(locale, '事件（after=0）', 'Events (after=0)')}</h4>
+          <h4 className="studio-p1-subhead">{t(locale, '事件', 'Events')}</h4>
           {events.length === 0 ? (
             <p className="studio-p1-empty">{t(locale, '暂无事件。', 'No events yet.')}</p>
           ) : (
@@ -362,7 +362,7 @@ export function WorkflowRunInspector({
             <h4 className="studio-p1-subhead">{t(locale, '运行动作', 'Run actions')}</h4>
             <div className="studio-p1-grid">
               <Field
-                label={t(locale, 'message（message 必填 / retry 可选）', 'message (required for message, optional for retry)')}
+                label={t(locale, '消息内容（发送消息时必填，重试时可选）', 'Message (required to send, optional for retry)')}
                 className="studio-p1-field--wide"
               >
                 <textarea
@@ -373,7 +373,7 @@ export function WorkflowRunInspector({
                 />
               </Field>
               <Field
-                label={t(locale, 'reason（pause/resume/stop/approve/reject 可选）', 'reason (optional for pause/resume/stop/approve/reject)')}
+                label={t(locale, '原因或审批意见（可选）', 'Reason or approval note (optional)')}
                 className="studio-p1-field--wide"
               >
                 <input
@@ -390,13 +390,13 @@ export function WorkflowRunInspector({
             <div className="studio-p1-actions" role="group" aria-label={t(locale, '运行级动作', 'Run-level actions')}>
               <span className="studio-p1-field-label">{t(locale, '运行级', 'Run')}:</span>
               <button type="button" className="studio-p1-btn" disabled={actionBusy !== ''} onClick={() => void sendAction('pause', 'run')}>
-                {actionBusy === 'pause:run' ? '…' : t(locale, '暂停 pause', 'Pause')}
+                {actionBusy === 'pause:run' ? '…' : t(locale, '暂停', 'Pause')}
               </button>
               <button type="button" className="studio-p1-btn" disabled={actionBusy !== ''} onClick={() => void sendAction('resume', 'run')}>
-                {actionBusy === 'resume:run' ? '…' : t(locale, '恢复 resume', 'Resume')}
+                {actionBusy === 'resume:run' ? '…' : t(locale, '恢复', 'Resume')}
               </button>
               <button type="button" className="studio-p1-btn studio-p1-btn--danger" disabled={actionBusy !== ''} onClick={() => void sendAction('stop', 'run')}>
-                {actionBusy === 'stop:run' ? '…' : t(locale, '停止 stop', 'Stop')}
+                {actionBusy === 'stop:run' ? '…' : t(locale, '停止', 'Stop')}
               </button>
             </div>
             <div className="studio-p1-actions" role="group" aria-label={t(locale, '步骤级动作', 'Step-level actions')}>
@@ -407,7 +407,7 @@ export function WorkflowRunInspector({
                 disabled={actionBusy !== '' || !selection.stepId || !selection.attemptId}
                 onClick={() => void sendAction('message', 'step')}
               >
-                {actionBusy === 'message:step' ? '…' : t(locale, '消息 message', 'Message')}
+                {actionBusy === 'message:step' ? '…' : t(locale, '消息', 'Message')}
               </button>
               <button
                 type="button"
@@ -415,7 +415,7 @@ export function WorkflowRunInspector({
                 disabled={actionBusy !== '' || !selection.stepId || !selection.attemptId}
                 onClick={() => void sendAction('retry', 'step')}
               >
-                {actionBusy === 'retry:step' ? '…' : t(locale, '重试 retry', 'Retry')}
+                {actionBusy === 'retry:step' ? '…' : t(locale, '重试', 'Retry')}
               </button>
               <button
                 type="button"
@@ -423,7 +423,7 @@ export function WorkflowRunInspector({
                 disabled={actionBusy !== '' || !selection.stepId || !selection.attemptId}
                 onClick={() => void sendAction('approve', 'step')}
               >
-                {actionBusy === 'approve:step' ? '…' : t(locale, '批准 approve', 'Approve')}
+                {actionBusy === 'approve:step' ? '…' : t(locale, '批准', 'Approve')}
               </button>
               <button
                 type="button"
@@ -431,7 +431,7 @@ export function WorkflowRunInspector({
                 disabled={actionBusy !== '' || !selection.stepId || !selection.attemptId}
                 onClick={() => void sendAction('reject', 'step')}
               >
-                {actionBusy === 'reject:step' ? '…' : t(locale, '退回 reject', 'Reject')}
+                {actionBusy === 'reject:step' ? '…' : t(locale, '退回', 'Reject')}
               </button>
             </div>
             <ErrorNotice message={actionError} />

@@ -105,8 +105,8 @@ export function P2ToolsTab({
           <Hint>
             {t(
               locale,
-              '会话暂无关联项目（或成员接口不可用）；项目动作、SSH 与 Git 需要项目范围，可在上方手动填写项目 ID。',
-              'No conversation projects found (or members unavailable); project actions, SSH and Git need a scope, so enter a project ID above.',
+              '会话暂无关联项目；项目动作、SSH 与 Git 需要项目范围，可在上方填写项目 ID。',
+              'No conversation projects found; project actions, SSH and Git need a scope, so enter a project ID above.',
             )}
           </Hint>
         ) : null}

@@ -6,9 +6,9 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { ArrowLeft, Loader2, Minus, Square, X } from 'lucide-react'
+import { ArrowLeft, Loader2 } from 'lucide-react'
 import { newClientKey } from '../../api'
-import { desktopBridge } from '../../desktop'
+import { useWindowControls } from '../shell/useWindowControls'
 import { newIdempotencyKey, request } from '../../features/studio/p1/p1Api'
 import StatusBar from '../shell/StatusBar'
 import { useStudioActions } from '../store'
@@ -76,41 +76,7 @@ export function PageDialog({
     }
   }, [requestClose])
 
-  const minimizeWindow = () => {
-    const bridge = desktopBridge()
-    if (bridge?.minimize) {
-      bridge.minimize()
-      return
-    }
-    actions.showToast('窗口已最小化（预览）', '窗口控制仅在桌面应用中可用。', 'info')
-  }
-
-  const toggleMaximize = () => {
-    const bridge = desktopBridge()
-    if (bridge?.toggleMaximize) {
-      bridge.toggleMaximize()
-      return
-    }
-    if (typeof document === 'undefined') return
-    if (document.fullscreenElement) {
-      void document
-        .exitFullscreen()
-        .catch(() => actions.showToast('无法退出全屏', undefined, 'warn'))
-    } else if (document.documentElement.requestFullscreen) {
-      void document.documentElement
-        .requestFullscreen()
-        .catch(() => actions.showToast('当前环境不支持全屏', undefined, 'warn'))
-    }
-  }
-
-  const closeWindow = () => {
-    const bridge = desktopBridge()
-    if (bridge?.close) {
-      bridge.close()
-      return
-    }
-    actions.closePage()
-  }
+  const { onBarDoubleClick, windowControls } = useWindowControls(requestClose)
 
   return (
     <dialog
@@ -125,10 +91,7 @@ export function PageDialog({
       <header
         className="modal-head desktop-title"
         data-tauri-drag-region
-        onDoubleClick={(event) => {
-          if ((event.target as HTMLElement).closest('button')) return
-          toggleMaximize()
-        }}
+        onDoubleClick={onBarDoubleClick}
       >
         <div className="title-left" data-tauri-drag-region>
           <div className="title-brand" data-tauri-drag-region title="Matrix Agent">
@@ -156,35 +119,7 @@ export function PageDialog({
           >
             <ArrowLeft size={15} aria-hidden="true" />
           </button>
-          <div className="traffic" role="group" aria-label="窗口控制">
-            <button
-              type="button"
-              data-name="min"
-              title="最小化"
-              aria-label="最小化"
-              onClick={minimizeWindow}
-            >
-              <Minus aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              data-name="max"
-              title={typeof document !== 'undefined' && document.fullscreenElement ? '退出全屏' : '最大化'}
-              aria-label="最大化或还原"
-              onClick={toggleMaximize}
-            >
-              <Square aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              data-name="close"
-              title="关闭窗口"
-              aria-label="关闭窗口"
-              onClick={closeWindow}
-            >
-              <X aria-hidden="true" />
-            </button>
-          </div>
+          {windowControls}
         </div>
       </header>
       {children}

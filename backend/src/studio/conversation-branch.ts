@@ -155,8 +155,8 @@ function sourceConversationRow(db: RelayDatabase, conversationId: string): Conve
     throw new ApiError(
       409,
       'CONVERSATION_MODE_MISMATCH',
-      '该会话是旧版 V5 会话，不能通过 Studio 接口分支。',
-      'This is a legacy V5 conversation; Studio endpoints cannot branch it.',
+      '该会话为旧版会话，不能通过 Studio 接口分支。',
+      'This is a legacy conversation; Studio endpoints cannot branch it.',
       { conversationId },
     )
   }

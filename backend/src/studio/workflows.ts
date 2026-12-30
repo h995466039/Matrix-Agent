@@ -19,7 +19,7 @@ import type {
   StudioSessionPermissionMode,
 } from '../types/studio.js'
 import { withStudioIdempotency, requireStudioConversationRow } from './http.js'
-import { seedStudioCatalog } from './catalog.js'
+import { enabledStudioTargetCondition, productionTaskTarget, seedStudioCatalog } from './catalog.js'
 import { conversationProject } from './conversation-worktree.js'
 import {
   computeRruleNextRunAt,
@@ -996,7 +996,7 @@ function findTargetRow(db: RelayDatabase, key: TargetKey): TargetRow | undefined
   return db
     .prepare(
       `SELECT id, kind, version, name, enabled, config_json, default_model_id FROM studio_targets
-       WHERE kind = ? AND id = ? AND version = ? AND enabled = 1`,
+       WHERE kind = ? AND id = ? AND version = ? AND ${enabledStudioTargetCondition()}`,
     )
     .get(key.kind, key.id, key.version) as TargetRow | undefined
 }
@@ -1021,13 +1021,15 @@ function pickCatalogTarget(
   return db
     .prepare(
       `SELECT id, kind, version, name, enabled, config_json, default_model_id FROM studio_targets
-       WHERE enabled = 1 AND kind = ?
+       WHERE ${enabledStudioTargetCondition()} AND kind = ?
        ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END, id ASC, version DESC LIMIT 1`,
     )
     .get(kind, preferredId) as TargetRow | undefined
 }
 
 function targetRoutes(row: TargetRow): string[] {
+  const taskTarget = productionTaskTarget(row)
+  if (taskTarget) return taskTarget.routes
   const config = parseJson<{ routes?: unknown }>(row.config_json, {})
   return Array.isArray(config.routes)
     ? config.routes.filter((route): route is string => typeof route === 'string')
@@ -1236,7 +1238,7 @@ function runPrecheckProcess(input: {
 }
 
 const FIXTURE_REPLY_UNSUPPORTED =
-  '执行对象使用内置 fixture 演示模型模板；fixture 输出仅用于演示，不能计为真实流程成功。请配置真实模型供应商后重试，或改用支持 task 路线的 Agent/Engine。'
+  '该执行者没有可用于工作流的模型。请选择已配置的模型或支持工程任务的 Agent 或引擎。'
 
 function getSpace(db: RelayDatabase, spaceId: string): { id: string; projectIds: string[] } | undefined {
   const row = db
@@ -1951,7 +1953,7 @@ export class StudioWorkflowService {
     activeRemoteRuns: 0,
     recovery: null,
     residentDaemon: null,
-    note: '定时自动调度默认常驻开启：后端运行期间按周期触发到期规则；可设置环境变量 RELAY_STUDIO_RUNTIME_TICK_MS 或页面开关覆盖。',
+    note: '定时自动调度默认常驻开启：应用运行期间按周期触发到期规则；可设置环境变量 RELAY_STUDIO_RUNTIME_TICK_MS 或页面开关覆盖。',
   }
 
   runtimeStatus(): WorkflowRuntimeStatus {
@@ -2079,8 +2081,8 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       throw new ApiError(
         503,
         'CAPABILITY_UNSUPPORTED',
-        '受控任务调度器未接入，无法真实派发或执行该操作；不会把步骤或运行标记为已完成。',
-        'The controlled task scheduler is not connected; this action cannot be dispatched or executed for real.',
+        '当前无法派发或执行该操作，也不会将步骤或运行标记为已完成。',
+        'This action cannot be dispatched or executed, and steps and runs will not be marked as completed.',
       )
     }
     return {
@@ -2162,7 +2164,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
         throw new ApiError(
           409,
           'CONVERSATION_READ_ONLY',
-          '会话已取消或归档，不能作为目标驱动真实运行的来源。',
+          '会话已取消或归档，不能作为目标驱动正式运行的来源。',
           'The conversation is canceled or archived and cannot run goal-driven workflows.',
           { conversationId: existingConversationId, state: existingConversation.state },
         )
@@ -2273,7 +2275,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
           422,
           'CAPABILITY_UNSUPPORTED',
           `${FIXTURE_REPLY_UNSUPPORTED} 未创建运行记录。`,
-          'The executor uses the built-in fixture reply model; no run was created.',
+          'Select a configured model or a task-capable agent or engine before running this workflow.',
           { target: workerOwner },
         )
       }
@@ -2285,7 +2287,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       const missingMemberProjects = projectIds.filter((projectId) => !memberProjects.has(projectId))
       if (missingMemberProjects.length) {
         throw scopeError(
-          `会话 ${conversationId} 未关联所选项目（${missingMemberProjects.join('、')}）。受控调度器不会自动扩展会话项目范围，请先在会话中加入项目后再真实执行。`,
+          `会话 ${conversationId} 未关联所选项目（${missingMemberProjects.join('、')}）。受控调度器不会自动扩展会话项目范围，请先在会话中加入项目后再正式执行。`,
           'The conversation does not include all selected projects; add them before running.',
           { conversationId, missingProjects: missingMemberProjects },
         )
@@ -2401,7 +2403,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
         })
         const row = this.requireRunRow(runId)
         const events: RunEventInput[] = [
-          { kind: 'planning', text: `已创建目标驱动真实运行：${body.goal}` },
+          { kind: 'planning', text: `已创建目标驱动正式运行：${body.goal}` },
         ]
         await this.dispatchReadySteps(row, steps, events)
         propagateBlockedSteps(steps, events)
@@ -3161,7 +3163,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
         kind: 'worker',
         stepId: step.stepId,
         attemptId: attempt.attemptId,
-        text: `受控调度器已开始处理步骤 ${step.stepId}（真实执行尝试 ${attempt.attemptId}）`,
+        text: `受控调度器已开始处理步骤 ${step.stepId}（正式执行尝试 ${attempt.attemptId}）`,
       }
     } else if (nextStepState === 'completed') {
       event = {
@@ -3511,7 +3513,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
           } catch (error) {
             events.push({
               kind: 'stop',
-              text: `请求受控调度器停止真实尝试失败：${error instanceof Error ? error.message : String(error)}`,
+              text: `请求受控调度器停止执行尝试失败：${error instanceof Error ? error.message : String(error)}`,
             })
           }
         } else if (activeIds.length > 0) {
@@ -3520,7 +3522,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
               kind: 'stop',
               stepId: item.step.stepId,
               attemptId: item.attempt.attemptId,
-              text: '会话中还有其它在途尝试；未发送可能波及其它会话任务的停止信号，此步骤保持真实运行状态。',
+              text: '会话中还有其它在途尝试；未发送可能波及其它会话任务的停止信号，此步骤保持正式运行状态。',
             })
           }
         }
@@ -3547,7 +3549,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
           kind: 'stop',
           stepId: step.stepId,
           attemptId: attempt.attemptId,
-          text: `受控调度器未接入，无法请求停止步骤 ${step.stepId} 的真实尝试。`,
+          text: `当前无法请求停止步骤 ${step.stepId} 的执行尝试。`,
         })
         continue
       }
@@ -3641,7 +3643,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
               kind: 'stop',
               stepId: step.stepId,
               attemptId: attempt.attemptId,
-              text: '受控调度器中的真实尝试仍在运行；未冒充为已停止，请待同步确认或另行处理该会话。',
+              text: '受控调度器中的执行尝试仍在运行，请等待同步确认或另行处理该会话。',
             })
           }
         }
@@ -3673,8 +3675,8 @@ CREATE TABLE IF NOT EXISTS studio_settings (
         throw new ApiError(
           422,
           'INVALID_STATE_TRANSITION',
-          '这是规则预演计划，没有真实派发或执行；不支持运行控制动作。',
-          'This is a rule preview plan with no real dispatch or execution; run actions are unavailable.',
+          '这是规则预演计划，不会派发或执行；不支持运行控制动作。',
+          'This is a rule preview plan with no dispatch or execution; run actions are unavailable.',
           { runId, state: row.state },
         )
       }
@@ -3775,7 +3777,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
           throw new ApiError(
             422,
             'INVALID_STATE_TRANSITION',
-            '步骤尚未进入可插话的真实执行尝试，未发送消息。',
+            '步骤尚未进入可插话的正式执行尝试，未发送消息。',
             'The step has no active scheduler attempt to steer.',
             { runId, stepId: step.stepId, inputId: dispatch.inputId, state: inputRow?.state ?? null },
           )
@@ -3892,7 +3894,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
         eventKind = 'pause'
         eventText =
           body.reason ??
-          '已暂停编排：不再派发新步骤；已在途的受控调度器尝试继续运行，不会被冒充为已停止。'
+          '已暂停编排：不再派发新步骤；已在途的受控调度器尝试继续运行，不会被标记为已停止。'
       } else if (action === 'resume') {
         if (row.state !== 'paused') {
           throw new ApiError(
@@ -3929,7 +3931,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
         }
         await this.stopAttempts({ ...row, state: 'stopped' }, steps, events)
         eventKind = 'stop'
-        eventText = body.reason ?? '已停止编排；仅记录真实停止回执，不冒充在途尝试已结束'
+        eventText = body.reason ?? '已停止编排；仅记录停止回执，不代表在途尝试已结束'
       } else if (action === 'approve' || action === 'reject') {
         const { step, attempt } = requireStepAndAttempt()
         if (row.state === 'paused') {
@@ -3971,7 +3973,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
             error = null
           }
           eventKind = 'approve'
-          eventText = body.reason ?? `批准步骤 ${step.stepId}，后继步骤由受控调度器真实派发`
+          eventText = body.reason ?? `批准步骤 ${step.stepId}，后继步骤由受控调度器正式派发`
         } else {
           const output = { decision: 'rejected', reason: body.reason ?? null, decidedAt: now }
           step.state = 'rejected'
@@ -4022,8 +4024,8 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       throw new ApiError(
         503,
         'CAPABILITY_UNSUPPORTED',
-        'SSH 运行时未接入，无法配置 SSH 远程调度。',
-        'SSH runtime is not connected; remote SSH scheduling is unavailable.',
+        'SSH 运行时当前不可用，无法配置 SSH 远程调度。',
+        'SSH runtime is currently unavailable, so remote SSH scheduling cannot be configured.',
       )
     }
     let project: ReturnType<WorkflowSshRuntimePort['getRemoteProject']>
@@ -5394,7 +5396,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
           422,
           'CAPABILITY_UNSUPPORTED',
           FIXTURE_REPLY_UNSUPPORTED,
-          'The executor uses the built-in fixture reply model; fixture output cannot count as real automation success.',
+          'Select a configured model or a task-capable agent or engine for this automation.',
           { target: owner },
         )
       }
@@ -5592,7 +5594,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       this.recordAutomationFailureAndRetry(failed, opts.clockIso)
       return failed
     }
-    if (!this.sshRuntime) return fail('SSH 运行时未接入，远程任务未启动。')
+    if (!this.sshRuntime) return fail('SSH 运行时当前不可用，远程任务未启动。')
     const active = this.countActiveSshRuns(ssh.projectId, runId)
     if (active >= ssh.maxConcurrent) {
       const queued = this.updateAutomationRunSsh(runId, {
@@ -5718,7 +5720,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
         notes.push('未找到回复生成记录，无需停止。')
       } else if (['queued', 'streaming', 'stopping'].includes(generation.state)) {
         if (!this.studio) {
-          notes.push('Studio 服务未接入，未能停止回复生成。')
+          notes.push('回复生成服务当前不可用，未能停止回复生成。')
         } else if (!row.conversation_id) {
           notes.push('缺少会话关联，未能停止回复生成。')
         } else {
@@ -5763,7 +5765,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
           input.delivery_stage === 'idle'
         ) {
           if (!this.conversations) {
-            notes.push('会话服务未接入，未能撤回排队中的任务输入。')
+            notes.push('会话服务当前不可用，未能撤回排队中的任务输入。')
           } else {
             try {
               this.conversations.deleteInput(input.id, { revision: Number(input.revision) })
@@ -5785,7 +5787,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
             .all(conversationId) as Array<{ id: string }>
           if (pending.length > 0) {
             if (!this.conversations) {
-              notes.push('会话服务未接入，未能停止在途执行尝试。')
+              notes.push('会话服务当前不可用，未能停止在途执行尝试。')
             } else {
               try {
                 const conversation = this.db
@@ -5816,7 +5818,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       }
     } else if (row.scheduler_kind === 'ssh' && row.ssh_task_id) {
       if (!this.sshRuntime) {
-        notes.push('SSH 运行时未接入，未能取消远程任务。')
+        notes.push('SSH 运行时当前不可用，未能取消远程任务。')
       } else {
         try {
           const task = await this.sshRuntime.cancelTask(row.ssh_task_id)
@@ -6860,8 +6862,8 @@ export function registerStudioWorkflowRoutes(
     const scheduleConfig = resolveRuntimeScheduleConfig({ ...options, settingEnabled })
     const runtimeNote = scheduleConfig.scheduleEnabled
       ? scheduleConfig.activation === 'setting'
-        ? `定时自动调度已开启（每 ${scheduleConfig.scheduleIntervalMs} ms 检查）：后端运行期间按周期触发到期规则；可开启后台常驻守护让应用退出后继续运行。`
-        : `运行时定时调度已开启（${scheduleConfig.activation}，每 ${scheduleConfig.scheduleIntervalMs} ms）：后端运行期间按周期触发到期规则。`
+        ? `定时自动调度已开启（每 ${scheduleConfig.scheduleIntervalMs} ms 检查）：应用运行期间按周期触发到期规则；可开启后台常驻守护让应用退出后继续运行。`
+        : `运行时定时调度已开启（${scheduleConfig.activation}，每 ${scheduleConfig.scheduleIntervalMs} ms）：应用运行期间按周期触发到期规则。`
       : scheduleConfig.invalidValue
         ? `环境变量 ${STUDIO_RUNTIME_TICK_ENV}=${scheduleConfig.configuredValue} 无效，定时自动触发保持关闭；请设为正整数毫秒并重启。手动提交的运行仍由应用内推进循环同步。`
         : `定时自动调度已关闭；手动提交的运行仍由应用内推进循环同步。可在自动化页面开启定时自动调度，或设置环境变量 ${STUDIO_RUNTIME_TICK_ENV} 为正整数毫秒并重启。`

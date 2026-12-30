@@ -15,12 +15,12 @@ import { ErrorNotice, Field, Hint, JsonBlock, Notice, useAction, useNotify } fro
 import type { P2SectionProps } from './p2Shared'
 
 const PROJECT_ACTIONS: Array<{ value: ProjectActionKind; zh: string; en: string }> = [
-  { value: 'changes', zh: 'changes · 查看改动', en: 'changes · list changes' },
-  { value: 'read', zh: 'read · 读取文件', en: 'read · read file' },
-  { value: 'test', zh: 'test · 运行检查', en: 'test · run checks' },
-  { value: 'preview', zh: 'preview · 启动预览', en: 'preview · start preview' },
-  { value: 'edit', zh: 'edit · 编辑预览', en: 'edit · edit preview' },
-  { value: 'undo', zh: 'undo · 撤销预览', en: 'undo · undo preview' },
+  { value: 'changes', zh: '查看改动', en: 'List changes' },
+  { value: 'read', zh: '读取文件', en: 'Read file' },
+  { value: 'test', zh: '运行检查', en: 'Run checks' },
+  { value: 'preview', zh: '启动预览', en: 'Start preview' },
+  { value: 'edit', zh: '编辑预览', en: 'Edit preview' },
+  { value: 'undo', zh: '撤销预览', en: 'Undo preview' },
 ]
 
 function showValue(value: unknown): string {
@@ -69,7 +69,7 @@ export function P2ProjectSection({ locale, conversationId, projectId, onChanged 
     const head = expectedHead.trim()
     if (!head) {
       action.setError(
-        t(locale, '请填写 expectedHead（Git HEAD 提交）。', 'expectedHead (Git HEAD commit) is required.'),
+        t(locale, '请填写 Git HEAD 提交。', 'Git HEAD commit is required.'),
       )
       return
     }
@@ -164,7 +164,7 @@ export function P2ProjectSection({ locale, conversationId, projectId, onChanged 
         <h3>{t(locale, '项目动作', 'Project action')}</h3>
         <form className="studio-p2-stack" onSubmit={submit}>
           <div className="studio-p2-grid-3">
-            <Field label={t(locale, '动作 action', 'Action')}>
+            <Field label={t(locale, '动作', 'Action')}>
               <select
                 value={actionKind}
                 onChange={(event) => setActionKind(event.target.value as ProjectActionKind)}
@@ -176,7 +176,7 @@ export function P2ProjectSection({ locale, conversationId, projectId, onChanged 
                 ))}
               </select>
             </Field>
-            <Field label="expectedHead">
+            <Field label={t(locale, 'Git HEAD 提交', 'Git HEAD commit')}>
               <input
                 type="text"
                 value={expectedHead}
@@ -224,7 +224,7 @@ export function P2ProjectSection({ locale, conversationId, projectId, onChanged 
                   : t(locale, '执行动作', 'Run action')}
             </button>
             <span className="studio-p2-hint">
-              POST {`/studio/conversations/:id/project-actions`} · actor agent:ag-qh@1
+              {t(locale, '动作会基于当前项目的 Git 基线执行。', 'Actions run against the current project Git base.')}
             </span>
           </div>
         </form>
@@ -286,7 +286,7 @@ export function P2ProjectSection({ locale, conversationId, projectId, onChanged 
                 <Hint>{t(locale, '此预览未返回 diff。', 'This preview has no diff.')}</Hint>
               )}
               <div className="studio-p2-row studio-p2-row-end">
-                <Field label="authorizationId">
+                <Field label={t(locale, '授权 ID', 'Authorization ID')}>
                   <input
                     type="text"
                     value={authorizationId}
@@ -309,7 +309,7 @@ export function P2ProjectSection({ locale, conversationId, projectId, onChanged 
 
           {receipt.result !== undefined && receipt.result !== null ? (
             <div className="studio-p2-subsection">
-              <JsonBlock label={t(locale, '结果 result', 'Result')} value={receipt.result} />
+              <JsonBlock label={t(locale, '结果', 'Result')} value={receipt.result} />
             </div>
           ) : null}
         </section>
@@ -453,7 +453,7 @@ export function P2TerminalSection({ locale, conversationId, projectId, onChanged
               <button type="button" className="studio-p2-btn" disabled={busy} onClick={refreshOutput}>
                 {action.busy === 'refresh-terminal'
                   ? t(locale, '刷新中…', 'Refreshing…')
-                  : t(locale, '刷新输出 (after=0)', 'Refresh output (after=0)')}
+                  : t(locale, '刷新输出', 'Refresh output')}
               </button>
               <button
                 type="button"
@@ -563,7 +563,7 @@ export function P2ExcerptSection({ locale, conversationId, projectId, onChanged 
         <Notice message={action.notice} />
       ) : null}
       <section className="studio-p2-card">
-        <h3>{t(locale, '工具摘录 Tool excerpt', 'Tool excerpt')}</h3>
+        <h3>{t(locale, '工具摘录', 'Tool excerpt')}</h3>
         <form className="studio-p2-stack" onSubmit={submit}>
           <div className="studio-p2-grid-4">
             <Field label="toolId">
@@ -627,7 +627,7 @@ export function P2ExcerptSection({ locale, conversationId, projectId, onChanged 
                 : t(locale, '生成摘录', 'Create excerpt')}
             </button>
             <span className="studio-p2-hint">
-              {t(locale, '仅展示脱敏预览；后续可用 tool-excerpt 引用。', 'Only a redacted preview is stored; reference it later as tool-excerpt.')}
+              {t(locale, '仅保存脱敏预览；后续可通过工具摘录引用。', 'Only a redacted preview is stored; reference it later as a tool excerpt.')}
             </span>
           </div>
         </form>

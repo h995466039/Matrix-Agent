@@ -720,18 +720,18 @@ export function OrcaImportSettings() {
         updateFollowUp(key, {
           busy: '',
           error: '',
-          success: `连接测试通过${fingerprint}${latency}。`,
+          success: `连接检查通过${fingerprint}${latency}。`,
         })
-        actions.showToast('SSH 主机连接测试通过', result.name, 'ok')
+        actions.showToast('SSH 主机连接检查通过', result.name, 'ok')
       } else {
-        const message = tested.reason ?? `连接测试未通过（${tested.state}）。`
+        const message = tested.reason ?? `连接检查未通过（${tested.state}）。`
         updateFollowUp(key, { busy: '', error: message, success: '' })
-        actions.showToast('SSH 主机连接测试未通过', message, 'warn')
+        actions.showToast('SSH 主机连接检查未通过', message, 'warn')
       }
     } catch (error) {
       const message = errorText(error)
       updateFollowUp(key, { busy: '', error: message, success: '' })
-      actions.showToast('SSH 主机连接测试失败', message, 'error')
+      actions.showToast('SSH 主机连接检查失败', message, 'error')
       await refreshDetection()
     }
   }
@@ -1611,7 +1611,7 @@ export function OrcaImportSettings() {
                                   .join('、')}${plugin.contributions.length > 4 ? '…' : ''}）`
                               : ''}
                             {plugin.mcpServers.length > 0
-                              ? ` · ${plugin.mcpServers.length} 个停用 MCP 占位`
+                              ? ` · ${plugin.mcpServers.length} 个关联 MCP 服务（默认停用）`
                               : ''}
                           </small>
                           {plugin.description ? <small>{plugin.description}</small> : null}
@@ -1713,11 +1713,11 @@ export function OrcaImportSettings() {
                 {renderRescanStatusDetail('followup')}
                 <small className="studio-orca-import__hint">
                   导入的 MCP 服务、Bot、自动化与 SSH
-                  主机需要逐项核对后手动启用或测试；每项操作完成会自动重新扫描并刷新候选状态。
+                  主机需要逐项核对后手动启用或检查；每项操作完成会自动重新扫描并刷新候选状态。
                 </small>
                 {followUpItemCount === 0 ? (
                   <small>
-                    本次导入没有需要后续启用的 MCP 服务、Bot、自动化或需要测试的 SSH
+                    本次导入没有需要后续启用的 MCP 服务、Bot、自动化或需要检查的 SSH
                     主机；可重新扫描确认最新状态。
                   </small>
                 ) : (
@@ -1755,7 +1755,7 @@ export function OrcaImportSettings() {
                               </Pill>
                             </b>
                             <small>
-                              启用后可探测或同步工具；探测与同步会连接真实 MCP
+                              启用后可探测或同步工具；探测与同步会连接 MCP
                               服务并刷新工具列表，不会自动授权工具。
                             </small>
                             <div className="row" style={{ flexWrap: 'wrap' }}>
@@ -2146,10 +2146,10 @@ export function OrcaImportSettings() {
                             <b>
                               SSH 主机 · {result.name}
                               <Pill tone={tested ? 'ok' : 'muted'}>
-                                {tested ? '连接测试通过' : '待测试'}
+                                {tested ? '连接检查通过' : '待检查'}
                               </Pill>
                             </b>
-                            <small>请手动测试 SSH 连接并核对主机指纹；测试会真实连接远端主机。</small>
+                            <small>请手动检查 SSH 连接并核对主机指纹；检查会连接远端主机。</small>
                             <div className="row" style={{ flexWrap: 'wrap' }}>
                               <button
                                 type="button"
@@ -2167,7 +2167,7 @@ export function OrcaImportSettings() {
                                 ) : (
                                   <Terminal size={13} aria-hidden="true" />
                                 )}
-                                {state.busy === 'test' ? '测试中…' : '测试 SSH 连接'}
+                                {state.busy === 'test' ? '检查中…' : '检查 SSH 连接'}
                               </button>
                             </div>
                             {state.error ? (

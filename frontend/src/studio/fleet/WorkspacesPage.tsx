@@ -366,7 +366,7 @@ export default function WorkspacesPage() {
                   type="button"
                   className="btn"
                   onClick={() => actions.openPage('spaces')}
-                  title="旧版协作空间"
+                  title="打开协作空间"
                 >
                   协作空间
                 </button>
@@ -374,7 +374,7 @@ export default function WorkspacesPage() {
                   type="button"
                   className="btn"
                   onClick={() => actions.openPage('orchestration')}
-                  title="旧版编排"
+                  title="打开编排"
                 >
                   编排
                 </button>
@@ -386,7 +386,7 @@ export default function WorkspacesPage() {
                   title={
                     workspacesEnabled
                       ? '创建多仓库工作区'
-                      : '当前后端未启用工作区能力（capabilities.workspaces=false）'
+                      : '当前环境未启用工作区功能'
                   }
                 >
                   <Plus size={14} aria-hidden="true" />
@@ -476,7 +476,7 @@ export default function WorkspacesPage() {
                     </div>
                     {!workspacesEnabled ? (
                       <p className="cf-notice cf-notice--warn">
-                        当前后端未启用工作区能力（capabilities.workspaces=false），部分操作不可用。
+                        当前环境未启用工作区功能，部分操作不可用。
                       </p>
                     ) : null}
                     {listLoading && workspaces.length === 0 ? (

@@ -361,7 +361,7 @@ export function imageSupportForModel(input: {
       allowed: false,
       mimes: [],
       maxBytes: 0,
-      reason: '当前后端未开启图片输入能力（visionInput=false），不能发送图片。',
+      reason: '当前运行环境未开启图片输入，不能发送图片。',
     }
   }
   if (input.isOpenCodeGo) {

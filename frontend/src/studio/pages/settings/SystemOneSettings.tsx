@@ -562,7 +562,7 @@ export function SystemOneSettings() {
               </option>
               {availableSpaces.map((s) => (
                 <option value={s.scopeKey} key={s.scopeKey}>
-                  {s.name} {s.scopeKey.startsWith('legacy:') ? '· V5' : ''}
+                  {s.name}
                 </option>
               ))}
             </select>

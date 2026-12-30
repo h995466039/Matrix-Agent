@@ -2592,8 +2592,8 @@ class OrcaImportService {
             : ''
         const message =
           credentialState === 'missing'
-            ? `已导入供应商，但凭据尚未就绪。请设置 ${candidate.credential.urlEnvName ?? 'MATRIX_STUDIO_URL_<NAME>'} 与 ${candidate.credential.keyEnvName ?? 'MATRIX_STUDIO_KEY_<NAME>'} 并重启应用后测试连接${modelHint}。`
-            : `已导入供应商；可测试连接后在供应商页探测并导入模型${modelHint}。`
+            ? `已导入供应商，但凭据尚未就绪。请设置 ${candidate.credential.urlEnvName ?? 'MATRIX_STUDIO_URL_<NAME>'} 与 ${candidate.credential.keyEnvName ?? 'MATRIX_STUDIO_KEY_<NAME>'} 并重启应用后检查连接${modelHint}。`
+            : `已导入供应商；可检查连接后在供应商页探测并导入模型${modelHint}。`
         results.push({
           ...base,
           status: 'imported',
@@ -2724,8 +2724,8 @@ class OrcaImportService {
           sshHostId: created.id,
           message:
             candidate.auth === 'key'
-              ? '已导入 SSH 主机（私钥认证，使用受控私钥路径）；请测试连接并核对主机指纹。'
-              : '已导入 SSH 主机（系统 ssh-agent 认证）；请测试连接并核对主机指纹。',
+              ? '已导入 SSH 主机（私钥认证，使用受控私钥路径）；请检查连接并核对主机指纹。'
+              : '已导入 SSH 主机（系统 ssh-agent 认证）；请检查连接并核对主机指纹。',
         })
       } catch (error) {
         results.push({
@@ -2988,7 +2988,7 @@ class OrcaImportService {
           ...base,
           status: 'imported',
           pluginId: String((imported.item as Record<string, unknown>).id ?? ''),
-          message: `已导入 Orca 数据插件元数据（默认停用；主题/命令/Hook 等运行时贡献不会在 Matrix 执行）。${candidate.mcpServers.length > 0 ? `已创建 ${candidate.mcpServers.length} 个停用 MCP 占位服务器，请核对后手动启用。` : ''}${envNote}`,
+          message: `已导入 Orca 数据插件元数据（默认停用；主题/命令/Hook 等运行时贡献不会在 Matrix 执行）。${candidate.mcpServers.length > 0 ? `已创建 ${candidate.mcpServers.length} 个未启用的 MCP 服务器，请核对后手动启用。` : ''}${envNote}`,
         })
       } catch (error) {
         results.push({

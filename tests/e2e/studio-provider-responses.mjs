@@ -569,7 +569,7 @@ async function main() {
 
     // 3. Test connection -> real upstream GET /v1/models must be called.
     const modelsBeforeTest = upstream.state.modelRequests.length
-    await profile.getByRole('button', { name: '测试连接' }).click()
+    await profile.getByRole('button', { name: '检查连接' }).click()
     await waitFor(
       () => upstream.state.modelRequests.length > modelsBeforeTest,
       'upstream GET /v1/models during test connection',
@@ -579,7 +579,7 @@ async function main() {
       const profileNode = document.querySelector('.pp-profile')
       if (!profileNode) return false
       const line = Array.from(profileNode.querySelectorAll('.pp-line')).find((node) =>
-        node.textContent?.includes('连接测试'),
+        node.textContent?.includes('连接检查'),
       )
       const text = line?.textContent ?? ''
       return text.includes('通过') && !text.includes('未通过') && !text.includes('失败')

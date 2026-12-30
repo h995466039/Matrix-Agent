@@ -283,9 +283,9 @@ function presentMcpStatus(
   }
   if (!mcpEnabled) {
     return {
-      label: '仅配置 · 未接入工具',
+      label: '仅配置',
       tone: 'warn',
-      detail: '当前 mcpClient=false，仅保存服务器配置，不执行启动命令或访问 URL。',
+      detail: '当前环境未启用 MCP 工具：仅保存服务器配置，不执行启动命令或访问 URL。',
       connected: false,
       freshProbe,
     }
@@ -334,7 +334,7 @@ function presentMcpStatus(
     return {
       label: '已配置 · 待检测',
       tone: 'warn',
-      detail: '尚未检测连接，点击“检测连接”获取真实状态和工具列表。',
+      detail: '尚未检测连接，点击“检测连接”查看状态和工具列表。',
       connected: false,
       freshProbe: null,
     }
@@ -364,7 +364,7 @@ function presentMcpStatus(
     return {
       label: '已配置 · 未接通',
       tone: 'warn',
-      detail: `${checked} · ${freshProbe.reason || '受控 MCP 客户端未接通，仅保存配置。'}`,
+      detail: `${checked} · ${freshProbe.reason || 'MCP 工具当前不可用，仅保存配置。'}`,
       connected: false,
       freshProbe,
     }
@@ -1216,7 +1216,7 @@ export default function LibraryPage() {
       actions.showToast(
         'MCP 服务器配置已保存',
         `${result.item.name} · ${result.item.transport} · ${
-          mcpEnabled ? '尚未接通' : '仅保存配置，未接入会话工具'
+          mcpEnabled ? '尚未接通' : '仅保存配置，未启用工具'
         }`,
         'ok',
       )
@@ -1256,8 +1256,8 @@ export default function LibraryPage() {
     if (mcpBusy) return
     if (!mcpEnabled) {
       actions.showToast(
-        'MCP 客户端未接入',
-        '当前 mcpClient=false：仅保存配置，未接入会话工具，工具授权已禁用。',
+        'MCP 工具未启用',
+        '当前环境未启用 MCP 工具：仅保存配置，无法进行工具授权。',
         'warn',
       )
       return
@@ -1297,8 +1297,8 @@ export default function LibraryPage() {
     if (mcpBusy) return
     if (!mcpEnabled) {
       actions.showToast(
-        'MCP 客户端未接入',
-        '当前 mcpClient=false：仅保存配置，未接入会话工具，检测与同步已禁用。',
+        'MCP 工具未启用',
+        '当前环境未启用 MCP 工具：仅保存配置，无法检测连接或同步工具。',
         'warn',
       )
       return
@@ -1328,7 +1328,7 @@ export default function LibraryPage() {
           [server.id]: {
             state: 'unavailable',
             checkedAt: new Date().toISOString(),
-            reason: '受控 MCP 客户端未接通（仅保存配置）',
+            reason: 'MCP 工具当前不可用（仅保存配置）',
             connectionRevision: server.connectionRevision,
             toolsRevision: server.toolsRevision,
             tools: [],
@@ -1355,7 +1355,7 @@ export default function LibraryPage() {
 
   const openCall = (server: McpServerItem, tool: McpTool) => {
     if (!mcpEnabled) {
-      actions.showToast('MCP 客户端未接入', '仅保存配置，未接入会话工具，调用已禁用。', 'warn')
+      actions.showToast('MCP 工具未启用', '仅保存配置，未启用会话工具，无法调用。', 'warn')
       return
     }
     const preferred = targets.find((target) => target.kind === 'agent') ?? targets[0]
@@ -1382,12 +1382,12 @@ export default function LibraryPage() {
           ? {
               ...current,
               loading: false,
-              error: '当前 mcpClient=false：仅保存配置，未接入会话工具，工具调用已禁用。',
+              error: '当前环境未启用 MCP 工具：仅保存配置，无法执行工具调用。',
               result: null,
             }
           : current,
       )
-      actions.showToast('MCP 客户端未接入', '仅保存配置，未接入会话工具，未执行工具调用。', 'warn')
+      actions.showToast('MCP 工具未启用', '仅保存配置，未执行工具调用。', 'warn')
       return
     }
     let parsedArgs: unknown
@@ -1429,12 +1429,12 @@ export default function LibraryPage() {
               ...current,
               loading: false,
               error:
-                '受控 MCP 客户端未接通：当前仅保存服务器配置，不会执行工具调用。',
+                'MCP 工具未就绪：当前仅保存服务器配置，不会执行工具调用。',
               result: null,
             }
           : current,
       )
-      actions.showToast('MCP 客户端未接通', '仅保存配置，未执行工具调用。', 'warn')
+      actions.showToast('MCP 工具未就绪', '仅保存配置，未执行工具调用。', 'warn')
       return
     }
     setCallState((current) => (current ? { ...current, loading: true, error: '', result: null } : current))
@@ -1463,7 +1463,7 @@ export default function LibraryPage() {
       actions.showToast('已提交工具调用', `${created.callId} · ${created.state}`, 'ok')
     } catch (caught) {
       const message = isCapabilityUnsupported(caught)
-        ? '受控 MCP 客户端未接通：当前仅保存服务器配置，未执行工具调用。'
+        ? 'MCP 工具未就绪：当前仅保存服务器配置，未执行工具调用。'
         : errorText(caught)
       setCallState((current) =>
         current ? { ...current, loading: false, error: message } : current,
@@ -1493,8 +1493,8 @@ export default function LibraryPage() {
   async function loadMcpResources(server: McpServerItem) {
     if (!mcpEnabled) {
       actions.showToast(
-        'MCP 客户端未接入',
-        '当前 mcpClient=false：仅保存配置，未接入会话工具，资源读取已禁用。',
+        'MCP 工具未启用',
+        '当前环境未启用 MCP 工具：仅保存配置，无法读取资源。',
         'warn',
       )
       return
@@ -1550,8 +1550,8 @@ export default function LibraryPage() {
   async function readMcpResourceFor(server: McpServerItem, uri: string) {
     if (!mcpEnabled) {
       actions.showToast(
-        'MCP 客户端未接入',
-        '当前 mcpClient=false：仅保存配置，未接入会话工具，资源读取已禁用。',
+        'MCP 工具未启用',
+        '当前环境未启用 MCP 工具：仅保存配置，无法读取资源。',
         'warn',
       )
       return
@@ -1598,8 +1598,8 @@ export default function LibraryPage() {
   async function loadMcpPrompts(server: McpServerItem) {
     if (!mcpEnabled) {
       actions.showToast(
-        'MCP 客户端未接入',
-        '当前 mcpClient=false：仅保存配置，未接入会话工具，提示词读取已禁用。',
+        'MCP 工具未启用',
+        '当前环境未启用 MCP 工具：仅保存配置，无法读取提示词。',
         'warn',
       )
       return
@@ -1659,8 +1659,8 @@ export default function LibraryPage() {
   ) {
     if (!mcpEnabled) {
       actions.showToast(
-        'MCP 客户端未接入',
-        '当前 mcpClient=false：仅保存配置，未接入会话工具，提示词读取已禁用。',
+        'MCP 工具未启用',
+        '当前环境未启用 MCP 工具：仅保存配置，无法读取提示词。',
         'warn',
       )
       return
@@ -1739,8 +1739,8 @@ export default function LibraryPage() {
   function selectMcpPrompt(server: McpServerItem, prompt: StudioMcpPromptItem) {
     if (!mcpEnabled) {
       actions.showToast(
-        'MCP 客户端未接入',
-        '当前 mcpClient=false：仅保存配置，未接入会话工具，提示词读取已禁用。',
+        'MCP 工具未启用',
+        '当前环境未启用 MCP 工具：仅保存配置，无法读取提示词。',
         'warn',
       )
       return
@@ -1792,7 +1792,7 @@ export default function LibraryPage() {
         return (
           <div className="lib-empty">
             <Lock size={18} />
-            当前后端未开启 Skills 能力
+            当前环境未启用 Skills 功能
           </div>
         )
       }
@@ -1942,7 +1942,7 @@ export default function LibraryPage() {
       <>
         {!mcpEnabled ? (
           <p className="cat-notice warn" role="status">
-            当前 mcpClient=false：仅保存配置，未接入会话工具；检测、同步、授权与调用均禁用。
+            当前环境未启用 MCP 工具：仅保存服务器配置，无法检测连接、同步工具、授权或调用。
           </p>
         ) : null}
         <h3>MCP 服务器 · {filteredServers.length}</h3>
@@ -2171,7 +2171,7 @@ export default function LibraryPage() {
         <div className="lib-content">
           <div className="lib-empty">
             {!skillsEnabled
-              ? '当前后端未开启 Skills 能力。'
+              ? '当前环境未启用 Skills 功能。'
               : skillsLoading
                 ? '正在加载技能…'
                 : linkedSkill
@@ -2331,7 +2331,7 @@ export default function LibraryPage() {
             ) : (
               <div className="lib-empty page-lib-hint">
                 <p>
-                  在输入框键入 <code>/{skill.key}</code> 选择该技能；发送时后端会注入当前版本的指令正文。
+                  在输入框键入 <code>/{skill.key}</code> 选择该技能；发送时会注入当前版本的指令正文。
                 </p>
                 <small>
                   版本 v{skill.version}
@@ -2603,8 +2603,8 @@ export default function LibraryPage() {
         <small className="lib-note muted">
           stdio 参数以空格分隔，包含空格的参数请用引号包裹。
           {mcpEnabled
-            ? '保存后不会自动连接；请在详情中点击「检测连接」或「同步工具」执行真实 MCP 握手并获取工具（stdio 会启动所填命令，HTTP 会访问所填 URL）。'
-            : '当前 mcpClient=false：仅保存配置，未接入会话工具；仍可保存服务器配置，但不会执行启动命令、连接 URL 或生成工具。'}
+            ? '保存后不会自动连接；请在详情中点击「检测连接」或「同步工具」获取工具列表（stdio 会启动所填命令，HTTP 会访问所填 URL）。'
+            : '当前环境未启用 MCP 工具：仅保存服务器配置，不会执行启动命令、连接 URL 或生成工具。'}
         </small>
       </div>
       <div className="lib-footer">
@@ -2613,7 +2613,7 @@ export default function LibraryPage() {
             ? '正在保存配置…'
             : mcpEnabled
               ? '保存后可在详情中检测连接、同步工具并授权调用；stdio 服务器会启动配置的命令，HTTP 服务器会访问配置的地址。'
-              : '当前 mcpClient=false：仅保存配置，未接入会话工具；检测、同步、授权与调用均禁用。'}
+              : '当前环境未启用 MCP 工具：仅保存服务器配置，无法检测连接、同步工具、授权或调用。'}
         </small>
         <button
           type="button"
@@ -2645,7 +2645,7 @@ export default function LibraryPage() {
                 ? '没有匹配的服务器'
                 : mcpEnabled
                   ? '暂无 MCP 服务器。点击左侧「添加服务器」配置 stdio 或 HTTP。'
-                  : '暂无 MCP 服务器。当前 mcpClient=false：仅保存配置，未接入会话工具；仍可点击左侧「添加服务器」保存配置。'}
+                  : '暂无 MCP 服务器。当前环境未启用 MCP 工具，仍可点击左侧「添加服务器」保存配置。'}
           </div>
         </div>
       )
@@ -2666,7 +2666,7 @@ export default function LibraryPage() {
     const extra = mcpExtra.serverId === server.id ? mcpExtra : createMcpExtraState(server.id)
     const extraActionsDisabled = !server.enabled || !mcpEnabled || !!mcpBusy
     const extraDisabledTitle = !mcpEnabled
-      ? '当前 mcpClient=false：仅保存配置，未接入会话工具'
+      ? '当前环境未启用 MCP 工具：仅保存配置'
       : !server.enabled
         ? '请先启用该 MCP 服务器'
         : mcpBusy
@@ -2765,7 +2765,7 @@ export default function LibraryPage() {
               title={
                 mcpEnabled
                   ? undefined
-                  : '当前 mcpClient=false：仅保存配置，未接入会话工具，检测已禁用'
+                  : '当前环境未启用 MCP 工具：仅保存配置，无法检测连接'
               }
             >
               {mcpBusy === `probe:${server.id}` ? (
@@ -2828,7 +2828,7 @@ export default function LibraryPage() {
                 title={
                   mcpEnabled
                     ? undefined
-                    : '当前 mcpClient=false：仅保存配置，未接入会话工具，同步已禁用'
+                    : '当前环境未启用 MCP 工具：仅保存配置，无法同步工具'
                 }
               >
                 <RefreshCw size={14} />
@@ -2839,14 +2839,14 @@ export default function LibraryPage() {
               <div className="lib-empty page-lib-hint">
                 <p>
                   {!mcpEnabled
-                    ? '当前 mcpClient=false：仅保存配置，未接入会话工具，暂无真实工具可授权或调用。'
+                    ? '当前环境未启用 MCP 工具：暂无可用工具可授权或调用。'
                     : connected
                       ? '尚未发现工具。请点击「同步工具」获取工具列表。'
                       : probe
-                        ? '连接未接通，暂无真实工具可授权；请检查配置后重新检测连接。'
+                        ? '连接未接通，暂无可用工具；请检查配置后重新检测连接。'
                         : '尚未检测连接，请点击「检测连接」或「同步工具」获取工具列表。'}
                 </p>
-                <small>仅展示已保存的服务器配置；新增工具默认未授权，需要逐项开启。</small>
+                <small>新工具默认未授权，需要逐项开启。</small>
               </div>
             ) : (
               tools.map((tool) => {
@@ -2879,7 +2879,7 @@ export default function LibraryPage() {
                       }
                       title={
                         !mcpEnabled
-                          ? '当前 mcpClient=false：仅保存配置，未接入会话工具，调用已禁用'
+                          ? '当前环境未启用 MCP 工具：仅保存配置，无法调用'
                           : !allowed
                             ? '请先授权该工具'
                             : !connected
@@ -2904,7 +2904,7 @@ export default function LibraryPage() {
                       title={
                         mcpEnabled
                           ? undefined
-                          : '当前 mcpClient=false：仅保存配置，未接入会话工具，工具授权已禁用'
+                          : '当前环境未启用 MCP 工具：仅保存配置，无法授权'
                       }
                     />
                     {toolBusy ? <Loader2 className="page-spin" size={14} /> : null}
@@ -2957,8 +2957,8 @@ export default function LibraryPage() {
               </div>
             </div>
             <p className="mcp-extra-hint">
-              通过同一受控 MCP 会话读取服务器声明的 resources / prompts；结果已脱敏并限制长度，不会调用任何工具。
-              服务器返回 Method not found 时会明确提示不支持。
+              读取服务器提供的资源与提示词；结果会脱敏并限制长度，不会调用任何工具。
+              服务器不支持时会明确提示。
             </p>
 
             {extra.resourcesError ? (
@@ -3298,7 +3298,7 @@ export default function LibraryPage() {
               ) : null}
               {!mcpEnabled ? (
                 <p className="cat-notice warn" role="status">
-                  当前 mcpClient=false：仅保存配置，未接入会话工具，此面板不会执行工具调用或生成调用结果。
+                  当前环境未启用 MCP 工具：仅保存配置，无法执行工具调用或生成结果。
                 </p>
               ) : !connected ? (
                 <p className="cat-notice warn" role="status">
@@ -3418,7 +3418,7 @@ export default function LibraryPage() {
                 ) : null}
                 <small className="page-inline-note">
                   {!mcpEnabled
-                    ? '当前 mcpClient=false：仅保存配置，未接入会话工具，调用已禁用。'
+                    ? '当前环境未启用 MCP 工具：仅保存配置，无法调用。'
                     : connected
                       ? '调用前会校验工具授权、连接修订与目标范围。'
                       : '未接通时仅展示配置，不提交调用。'}
@@ -3466,9 +3466,9 @@ export default function LibraryPage() {
             {mcpBusy
               ? '处理中…'
               : !mcpEnabled
-                ? '当前 mcpClient=false：仅保存配置，未接入会话工具；检测、同步、授权与调用均禁用。'
+                ? '当前环境未启用 MCP 工具：仅保存配置，无法检测连接、同步工具、授权或调用。'
                 : connected
-                  ? '新工具默认未授权；授权后可在此试用并查看结果，结果需手动引用到会话。'
+                  ? '新工具默认未授权；授权后可在此调用并查看结果，结果需手动引用到会话。'
                   : probe
                     ? '连接未接通：请检查配置并重新检测连接；当前不会执行工具调用。'
                     : '尚未检测连接：点击「检测连接」或「同步工具」建立会话后即可授权和调用。'}

@@ -589,8 +589,7 @@ pre.conv-code-block:focus-visible {
 }
 
 .conv-reply .author {
-  flex-wrap: wrap;
-  row-gap: 2px;
+  flex-wrap: nowrap;
 }
 
 .conv-reply .author strong.conv-author-name {

@@ -995,7 +995,7 @@ function GitPanel({ conversationId, projectId, projectPicker }: {
                 </small>
                 {remoteView?.compareUrl || remoteView?.newPrUrl ? (
                   <small className="mt-muted">
-                    compare 与新建 PR 链接根据真实 remote 地址与当前分支生成，打开后请人工核对基准分支；本工具不会创建或修改 PR。
+                    compare 与新建 PR 链接根据 remote 地址与当前分支生成，打开后请核对基准分支；本工具不会创建或修改 PR。
                   </small>
                 ) : null}
               </>

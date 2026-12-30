@@ -127,8 +127,8 @@ export function P2SshSection({ locale, conversationId, projectId, onChanged }: P
       if (id === selectedHostId) setFingerprint(result.fingerprint)
       return t(
         locale,
-        `测试 ${host.name}：${result.state}${result.latencyMs !== undefined ? `，${result.latencyMs}ms` : ''}${result.reason ? `，${result.reason}` : ''}。`,
-        `Test ${host.name}: ${result.state}${result.latencyMs !== undefined ? `, ${result.latencyMs}ms` : ''}${result.reason ? `, ${result.reason}` : ''}.`,
+        `检查连接 ${host.name}：${result.state}${result.latencyMs !== undefined ? `，${result.latencyMs}ms` : ''}${result.reason ? `，${result.reason}` : ''}。`,
+        `Connection check ${host.name}: ${result.state}${result.latencyMs !== undefined ? `, ${result.latencyMs}ms` : ''}${result.reason ? `, ${result.reason}` : ''}.`,
       )
     })
   }
@@ -152,7 +152,7 @@ export function P2SshSection({ locale, conversationId, projectId, onChanged }: P
     ).trim()
     if (!expectedFingerprint) {
       action.setError(
-        t(locale, '请先测试主机以获取指纹，或手动填写 fingerprint。', 'Test the host to get a fingerprint or enter one manually.'),
+        t(locale, '请先检查连接以获取指纹，或手动填写主机指纹。', 'Check the connection to get a fingerprint, or enter one manually.'),
       )
       return
     }
@@ -295,7 +295,7 @@ export function P2SshSection({ locale, conversationId, projectId, onChanged }: P
                           {id} · v{host.version} · auth {host.auth}
                         </div>
                         <div className="studio-p2-muted studio-p2-wrap-text">
-                          fingerprint: {host.fingerprint ?? t(locale, '未测试', 'not tested')}
+                          fingerprint: {host.fingerprint ?? t(locale, '未检查', 'not checked')}
                         </div>
                         {tested ? (
                           <div className="studio-p2-hint studio-p2-wrap-text">
@@ -311,8 +311,8 @@ export function P2SshSection({ locale, conversationId, projectId, onChanged }: P
                         onClick={() => testHost(host)}
                       >
                         {action.busy === `test-${id}`
-                          ? t(locale, '测试中…', 'Testing…')
-                          : t(locale, '测试 Test', 'Test')}
+                          ? t(locale, '检查中…', 'Checking…')
+                          : t(locale, '检查连接', 'Check connection')}
                       </button>
                     </li>
                   )
@@ -354,7 +354,9 @@ export function P2SshSection({ locale, conversationId, projectId, onChanged }: P
                     ? t(locale, '添加中…', 'Adding…')
                     : t(locale, '添加主机', 'Add host')}
                 </button>
-                <span className="studio-p2-hint">auth: agent</span>
+                <span className="studio-p2-hint">
+                  {t(locale, '使用本机 SSH 代理认证。', 'Uses the local SSH agent for authentication.')}
+                </span>
               </div>
             </form>
           </section>
@@ -362,7 +364,7 @@ export function P2SshSection({ locale, conversationId, projectId, onChanged }: P
 
         <section className="studio-p2-card">
           {!selectedHost ? (
-            <Hint>{t(locale, '选择或添加 SSH 主机以测试并连接。', 'Select or add an SSH host to test and connect.')}</Hint>
+            <Hint>{t(locale, '选择或添加 SSH 主机以检查连接并建立会话。', 'Select or add an SSH host to check the connection and connect.')}</Hint>
           ) : (
             <div className="studio-p2-stack">
               <div className="studio-p2-card-head">
@@ -374,8 +376,8 @@ export function P2SshSection({ locale, conversationId, projectId, onChanged }: P
                   onClick={() => testHost(selectedHost)}
                 >
                   {action.busy === `test-${sshHostId(selectedHost)}`
-                    ? t(locale, '测试中…', 'Testing…')
-                    : t(locale, '测试并获取指纹', 'Test & get fingerprint')}
+                    ? t(locale, '检查中…', 'Checking…')
+                    : t(locale, '检查连接并获取指纹', 'Check connection & get fingerprint')}
                 </button>
               </div>
               <div className="studio-p2-muted studio-p2-wrap-text">
@@ -385,7 +387,7 @@ export function P2SshSection({ locale, conversationId, projectId, onChanged }: P
               {tests[sshHostId(selectedHost)] ? (
                 <div className="studio-p2-probe">
                   <div>
-                    <strong>{t(locale, '测试结果', 'Test result')}:</strong>{' '}
+                    <strong>{t(locale, '检查结果', 'Check result')}:</strong>{' '}
                     {tests[sshHostId(selectedHost)]?.state} · {tests[sshHostId(selectedHost)]?.latencyMs ?? '—'}ms
                   </div>
                   <div className="studio-p2-hint studio-p2-wrap-text">
@@ -411,7 +413,7 @@ export function P2SshSection({ locale, conversationId, projectId, onChanged }: P
                     : t(locale, '连接 SSH', 'Connect')}
                 </button>
                 <span className="studio-p2-hint">
-                  expectedVersion {selectedHost.version}
+                  {t(locale, '将使用当前主机配置建立连接。', 'Connects using the current host configuration.')}
                 </span>
               </div>
 
@@ -496,8 +498,8 @@ export function P2SshSection({ locale, conversationId, projectId, onChanged }: P
                 <Hint>
                   {t(
                     locale,
-                    '连接后将显示 connectionId，并可添加本地端口转发。',
-                    'After connecting you will see the connectionId and can add local port forwards.',
+                    '连接后可查看连接 ID 并添加本地端口转发。',
+                    'After connecting you can view the connection ID and add local port forwards.',
                   )}
                 </Hint>
               )}

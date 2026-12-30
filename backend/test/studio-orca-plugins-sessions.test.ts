@@ -256,7 +256,7 @@ test('Orca import migrates data plugins and historical sessions safely with reda
   assert.equal(pluginResult.status, 'imported')
   assert.ok(pluginResult.pluginId)
   assert.match(String(pluginResult.message), /默认停用/)
-  assert.match(String(pluginResult.message), /2 个停用 MCP/)
+  assert.match(String(pluginResult.message), /2 个未启用的 MCP 服务器/)
   assert.equal(codeResult.status, 'failed')
   assert.match(String(codeResult.message), /可执行代码/)
   assert.equal(sessionResult.status, 'imported')

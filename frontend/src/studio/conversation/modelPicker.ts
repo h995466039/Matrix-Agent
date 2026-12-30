@@ -314,7 +314,7 @@ export function buildModelPickerGroups(
       if (demo && !providerName) {
         const group = ensureGroup('demo', () => ({
           id: 'demo',
-          label: '演示模型',
+          label: '离线模板',
           kind: 'demo',
           typeLabel: '模型',
           icon: 'flask',
@@ -322,7 +322,7 @@ export function buildModelPickerGroups(
         }))
         const model = targetModelDescriptor(target)
         group.entries.push(
-          makeEntry(target, model, { extraSearch: ['模型', '演示', 'fixture', '本地'] }),
+          makeEntry(target, model, { extraSearch: ['模型', '离线', '本地'] }),
         )
         continue
       }

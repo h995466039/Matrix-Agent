@@ -36,9 +36,9 @@ const SUPPORTED_DECISION_KINDS = new Set(['case', 'message', 'decision', 'approv
 type RecoveryFinding = 'no_side_effect' | 'changes_preserved' | 'cleanup_required'
 
 const RECOVERY_FINDINGS: Array<{ value: RecoveryFinding; zh: string; en: string }> = [
-  { value: 'no_side_effect', zh: '无副作用 no_side_effect', en: 'No side effect (no_side_effect)' },
-  { value: 'changes_preserved', zh: '保留变更 changes_preserved', en: 'Changes preserved (changes_preserved)' },
-  { value: 'cleanup_required', zh: '需要清理 cleanup_required', en: 'Cleanup required (cleanup_required)' },
+  { value: 'no_side_effect', zh: '无副作用', en: 'No side effect' },
+  { value: 'changes_preserved', zh: '保留变更', en: 'Changes preserved' },
+  { value: 'cleanup_required', zh: '需要清理', en: 'Cleanup required' },
 ]
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -72,7 +72,6 @@ function summarizeResult(result: Record<string, unknown>): string {
   if (typeof result.episode === 'number') parts.push(`episode ${result.episode}`)
   if (typeof result.canceledInputs === 'number') parts.push(`canceledInputs ${result.canceledInputs}`)
   if (Array.isArray(result.affectedStepIds)) parts.push(`affected ${result.affectedStepIds.join(', ')}`)
-  if (result.idempotent === true) parts.push('idempotent')
   return parts.length > 0 ? parts.join(' · ') : 'ok'
 }
 
@@ -208,7 +207,7 @@ export function DeliveryTab({
         : plan.state === 'superseded'
           ? t(locale, '方案已被取代', 'Plan is superseded')
           : planDigest.length < 16 || planDigest.length > 128
-            ? t(locale, '计划 digest 长度需为 16–128', 'Plan digest must be 16–128 chars')
+            ? t(locale, '方案摘要长度需为 16–128 字符', 'Plan digest must be 16–128 chars')
             : '')
 
   // Delivery basics.
@@ -216,7 +215,7 @@ export function DeliveryTab({
   const deliveryDigest = currentDelivery?.digest?.trim() ?? ''
   const deliveryState = currentDelivery?.state ?? ''
   const deliveryBaseReason = busyReason
-    || (!currentDelivery ? t(locale, '没有当前交付修订 currentDelivery', 'No current delivery revision') : '')
+    || (!currentDelivery ? t(locale, '没有当前交付修订', 'No current delivery revision') : '')
     || (!deliveryId || deliveryDigest.length < 16 || deliveryDigest.length > 128
       ? t(locale, '交付 id 或 digest 无效', 'Delivery id or digest is invalid')
       : '')
@@ -229,42 +228,42 @@ export function DeliveryTab({
   const latestJoint = jointTest?.latest ?? null
   const jointAllowed = latestJoint ? jointTest?.canRerun === true : jointTest?.canRun === true
   const jointReason = deliveryBaseReason
-    || (deliveryState !== 'pending' ? t(locale, '仅 pending 交付可运行联调', 'Joint test requires a pending delivery') : '')
-    || (!jointTest ? t(locale, '投影没有 jointTest', 'No jointTest in projection') : '')
+    || (deliveryState !== 'pending' ? t(locale, '仅待处理的交付可运行联调', 'Joint test requires a pending delivery') : '')
+    || (!jointTest ? t(locale, '暂无联调信息', 'No joint test information') : '')
     || (!jointAllowed
-      ? jointTest?.reason || jointTest?.blockers?.[0] || t(locale, '联调当前不可启动（canRun/canRerun=false）', 'Joint test cannot start (canRun/canRerun=false)')
+      ? jointTest?.reason || jointTest?.blockers?.[0] || t(locale, '当前无法启动联调', 'Joint test cannot start yet')
       : '')
 
   // Rework.
   const reworkDisabledReason = deliveryBaseReason
-    || (deliveryState !== 'pending' ? t(locale, '仅 pending 交付可请求返工', 'Rework requires a pending delivery') : '')
+    || (deliveryState !== 'pending' ? t(locale, '仅待处理的交付可请求返工', 'Rework requires a pending delivery') : '')
     || (activeAttemptCount > 0 ? t(locale, '仍有在途尝试，暂不能返工', 'Active attempts are still running') : '')
-    || (!effectiveReworkStepId ? t(locale, '请选择返工步骤 stepId', 'Select a rework step') : '')
-    || (reworkNote.trim() === '' ? t(locale, '请填写返工原因 reason', 'Enter a rework reason') : '')
+    || (!effectiveReworkStepId ? t(locale, '请选择返工步骤', 'Select a rework step') : '')
+    || (reworkNote.trim() === '' ? t(locale, '请填写返工原因', 'Enter a rework reason') : '')
 
   // Accept delivery.
   const acceptDisabledReason = deliveryBaseReason
-    || (deliveryState !== 'pending' ? t(locale, '仅 pending 交付可签收', 'Accept requires a pending delivery') : '')
+    || (deliveryState !== 'pending' ? t(locale, '仅待处理的交付可签收', 'Accept requires a pending delivery') : '')
     || (gateBlockers.length > 0 ? t(locale, `门禁阻断 ${gateBlockers.length} 项未解决`, `${gateBlockers.length} gate blockers remain`) : '')
 
   // Continue revision.
   const continueDisabledReason = deliveryBaseReason
-    || (deliveryState !== 'accepted' ? t(locale, '仅 accepted 交付可继续修订 continue_revision', 'continue_revision requires an accepted delivery') : '')
+    || (deliveryState !== 'accepted' ? t(locale, '仅已签收的交付可继续修订', 'Only an accepted delivery can start the next revision') : '')
     || (activeAttemptCount > 0 ? t(locale, '仍有在途尝试', 'Active attempts are still running') : '')
-    || (activeTakeoverCount > 0 ? t(locale, '存在活动接管，先交还', 'An active takeover must be handed back first') : '')
-    || (continueReason.trim() === '' ? t(locale, '请填写新修订目标 reason', 'Enter a reason for the next revision') : '')
+    || (activeTakeoverCount > 0 ? t(locale, '存在活动接管，请先交还', 'An active takeover must be handed back first') : '')
+    || (continueReason.trim() === '' ? t(locale, '请填写新修订目标', 'Enter a goal for the next revision') : '')
 
   // Dispatch flow controls.
-  const projectionReason = busyReason || (!projection ? t(locale, '会话投影未加载', 'Conversation projection not loaded') : '')
+  const projectionReason = busyReason || (!projection ? t(locale, '会话数据未加载', 'Conversation data not loaded') : '')
   const readOnlyReason = readOnlyConversation ? t(locale, '会话已取消或归档，只读', 'Conversation is canceled/archived (read-only)') : ''
   const pauseDisabledReason = projectionReason || readOnlyReason
-    || (activeHoldId ? t(locale, '已有活动暂停 activeHoldId，请先恢复', 'An active hold already exists; resume first') : '')
+    || (activeHoldId ? t(locale, '已有活动暂停，请先恢复', 'An active pause already exists; resume first') : '')
   const resumeDisabledReason = projectionReason || readOnlyReason
-    || (!activeHoldId ? t(locale, '没有 activeHoldId 可恢复', 'No activeHoldId to resume') : '')
+    || (!activeHoldId ? t(locale, '当前没有可恢复的暂停', 'No active pause to resume') : '')
   const stopDisabledReason = projectionReason || readOnlyReason
-    || (activeAttemptCount === 0 ? t(locale, '没有在途尝试 activeAttemptIds', 'No active attempts to stop') : '')
+    || (activeAttemptCount === 0 ? t(locale, '没有在途尝试', 'No active attempts to stop') : '')
   const cancelDisabledReason = projectionReason || readOnlyReason
-    || (!cancelConfirm ? t(locale, '先勾选确认取消（不可恢复）', 'Confirm cancellation first (irreversible)') : '')
+    || (!cancelConfirm ? t(locale, '请先勾选确认取消（不可恢复）', 'Confirm cancellation first (irreversible)') : '')
   const trimmedFlowReason = flowReason.trim()
   const flowReasonField = trimmedFlowReason ? { reason: trimmedFlowReason } : {}
 
@@ -274,7 +273,7 @@ export function DeliveryTab({
     if (!resolution) return
     const ok = await runAction(
       `decide:${key}:${decisionValue}`,
-      `decide ${decision.kind}#${decision.targetId} → ${decisionValue}`,
+      t(locale, `处理待决事项 ${decision.title || decision.targetId}`, `Resolve pending item ${decision.title || decision.targetId}`),
       {
         action: 'decide',
         kind: decision.kind,
@@ -292,7 +291,7 @@ export function DeliveryTab({
     if (!note) return
     const ok = await runAction(
       `recovery:${attempt.id}:${finding}`,
-      `reconcile_recovery ${attempt.id} → ${finding}`,
+      t(locale, `恢复核对 ${attempt.id}`, `Reconcile recovery ${attempt.id}`),
       {
         action: 'reconcile_recovery',
         attemptId: attempt.id,
@@ -415,7 +414,7 @@ export function DeliveryTab({
   }
 
   const fallbackActionIdNote = currentDelivery && !currentDelivery.actionId?.trim()
-    ? t(locale, 'currentDelivery.actionId 为空，提交时将生成 ACT-<timestamp>。', 'currentDelivery.actionId is empty; ACT-<timestamp> will be generated on submit.')
+    ? t(locale, '当前交付缺少操作编号，提交时会自动生成。', 'This delivery has no action ID yet; one will be generated on submit.')
     : ''
 
   return (
@@ -426,7 +425,7 @@ export function DeliveryTab({
           <OkNotice message={actionOk} />
           {lastResult ? (
             <details className="studio-p1-result-json">
-              <summary>{t(locale, '最近动作响应 JSON', 'Last action response JSON')}</summary>
+              <summary>{t(locale, '最近操作结果详情', 'Last action result details')}</summary>
               <pre className="studio-p1-pre studio-p1-pre--short">{prettyJson(lastResult)}</pre>
             </details>
           ) : null}
@@ -434,15 +433,15 @@ export function DeliveryTab({
       ) : null}
 
       <Section
-        title={t(locale, '方案与授权 Plan', 'Plan & authorization')}
+        title={t(locale, '方案与授权', 'Plan & authorization')}
         subtitle={t(
           locale,
-          'authorize 绑定当前计划 digest、planId、planVersion 与会话修订。',
-          'authorize binds the current plan digest, planId, planVersion and conversation revision.',
+          '授权会锁定当前方案及其摘要，并校验最新会话修订。',
+          'Authorization locks the current plan and its digest, and checks the latest conversation revision.',
         )}
       >
         {!plan ? (
-          <p className="studio-p1-empty">{t(locale, '当前会话投影没有方案 plan。', 'No plan in the current conversation projection.')}</p>
+          <p className="studio-p1-empty">{t(locale, '当前会话暂无方案。', 'No plan in the current conversation.')}</p>
         ) : (
           <>
             <div className="studio-p1-kv">
@@ -460,7 +459,7 @@ export function DeliveryTab({
             </div>
             <div className="studio-p1-actions">
               <ActionButton
-                label={t(locale, '授权方案 authorize', 'Authorize plan')}
+                label={t(locale, '授权方案', 'Authorize plan')}
                 variant="primary"
                 busy={busyKey === 'authorize'}
                 disabledReason={authorizeReason}
@@ -532,11 +531,11 @@ export function DeliveryTab({
         title={t(locale, '待决事项与恢复核对', 'Pending decisions & recovery')}
         subtitle={t(
           locale,
-          'decide 必须填写 resolution；reconcile_recovery 必须填写 note（或证据引用）。',
-          'decide requires a resolution; reconcile_recovery requires a note (or evidence refs).',
+          '处理待决事项需填写说明；恢复核对需填写处理说明或证据引用。',
+          'A resolution is required to decide; recovery review requires a note or evidence reference.',
         )}
       >
-        <h4 className="studio-p1-subhead">{t(locale, `待决事项 decisions（${decisions.length}）`, `Pending decisions (${decisions.length})`)}</h4>
+        <h4 className="studio-p1-subhead">{t(locale, `待决事项（${decisions.length}）`, `Pending decisions (${decisions.length})`)}</h4>
         {decisions.length === 0 ? (
           <p className="studio-p1-empty">{t(locale, '没有待决事项。', 'No pending decisions.')}</p>
         ) : (
@@ -547,12 +546,12 @@ export function DeliveryTab({
               const supported = SUPPORTED_DECISION_KINDS.has(decision.kind)
               const approvalKind = decision.kind === 'approval'
               const disabledReason = busyReason
-                || (!supported ? t(locale, '不支持的待决类型', 'Unsupported pending kind') : '')
-                || (decision.targetId.trim() === '' ? t(locale, 'targetId 为空', 'targetId is empty') : '')
-                || (resolution.trim() === '' ? t(locale, '填写 resolution 后才能决定', 'Enter resolution to decide') : '')
+                || (!supported ? t(locale, '暂不支持该待决类型', 'Unsupported pending kind') : '')
+                || (decision.targetId.trim() === '' ? t(locale, '缺少目标标识', 'Missing target ID') : '')
+                || (resolution.trim() === '' ? t(locale, '填写处理说明后才能决定', 'Enter a resolution to decide') : '')
               const disabled = disabledReason !== ''
               const acceptValue = approvalKind ? 'approved' : 'accepted'
-              const acceptLabel = approvalKind ? t(locale, '批准 approved', 'Approve (approved)') : t(locale, '接受 accepted', 'Accept (accepted)')
+              const acceptLabel = approvalKind ? t(locale, '批准', 'Approve') : t(locale, '接受', 'Accept')
               return (
                 <li key={key} className="studio-p1-card">
                   <div className="studio-p1-card-head">
@@ -580,7 +579,7 @@ export function DeliveryTab({
                     </p>
                   ) : null}
                   <Field
-                    label={t(locale, 'resolution（必填，1–4000 字符）', 'resolution (required, 1–4000 chars)')}
+                    label={t(locale, '处理说明（必填，1–4000 字符）', 'Resolution (required, 1–4000 chars)')}
                   >
                     <textarea
                       rows={2}
@@ -608,7 +607,7 @@ export function DeliveryTab({
                       title={disabled ? disabledReason : undefined}
                       onClick={() => void handleDecide(decision, 'rejected')}
                     >
-                      {busyKey === `decide:${key}:rejected` ? '…' : t(locale, '拒绝 rejected', 'Reject (rejected)')}
+                      {busyKey === `decide:${key}:rejected` ? '…' : t(locale, '拒绝', 'Reject')}
                     </button>
                   </div>
                   {disabledReason && !busyKey ? <p className="studio-p1-hint">{disabledReason}</p> : null}
@@ -618,7 +617,7 @@ export function DeliveryTab({
           </ul>
         )}
 
-        <h4 className="studio-p1-subhead">{t(locale, `恢复核对 recovery（${recovery.length}）`, `Recovery review (${recovery.length})`)}</h4>
+        <h4 className="studio-p1-subhead">{t(locale, `恢复核对（${recovery.length}）`, `Recovery review (${recovery.length})`)}</h4>
         {recovery.length === 0 ? (
           <p className="studio-p1-empty">{t(locale, '没有需要核对的恢复事项。', 'No recovery items to review.')}</p>
         ) : (
@@ -630,8 +629,8 @@ export function DeliveryTab({
               const reviewState = attempt.recoveryReviewState
               const reviewable = !reviewState || reviewState === 'unreviewed' || reviewState === 'cleanup_required'
               const disabledReason = busyReason
-                || (!reviewable ? t(locale, `当前 recoveryReviewState=${reviewState}，不可再核对`, `recoveryReviewState=${reviewState} is not reviewable`) : '')
-                || (note.trim() === '' ? t(locale, '填写 note 后才能核对', 'Enter a note to reconcile') : '')
+                || (!reviewable ? t(locale, '当前状态不可再核对', 'This item is no longer reviewable') : '')
+                || (note.trim() === '' ? t(locale, '填写核对说明后才能核对', 'Enter a reconciliation note') : '')
               const disabled = disabledReason !== ''
               return (
                 <li key={attempt.id} className="studio-p1-card">
@@ -666,7 +665,7 @@ export function DeliveryTab({
                       ))}
                     </ul>
                   ) : null}
-                  <Field label={t(locale, 'note（必填，公开处理说明）', 'note (required, public reconciliation note)')}>
+                  <Field label={t(locale, '核对说明（必填，公开）', 'Reconciliation note (required, public)')}>
                     <textarea
                       rows={2}
                       value={note}
@@ -702,15 +701,15 @@ export function DeliveryTab({
       </Section>
 
       <Section
-        title={t(locale, '交付与签收 Delivery', 'Delivery & sign-off')}
+        title={t(locale, '交付与签收', 'Delivery & sign-off')}
         subtitle={t(
           locale,
-          '基于 currentDelivery 的 deliveryRevisionId 与 digest；门禁 blockers 为空且联调满足后才能签收。',
-          'Uses currentDelivery deliveryRevisionId and digest; acceptance requires no gate blockers and satisfied joint test.',
+          '基于当前交付的修订与摘要；门禁阻断为空且联调满足后才能签收。',
+          'Uses the current delivery revision and digest; acceptance requires no gate blockers and a satisfied joint test.',
         )}
       >
         {!currentDelivery ? (
-          <p className="studio-p1-empty">{t(locale, '当前没有交付修订 currentDelivery。', 'No current delivery revision (currentDelivery is null).')}</p>
+          <p className="studio-p1-empty">{t(locale, '当前没有交付修订。', 'No current delivery revision.')}</p>
         ) : (
           <>
             <div className="studio-p1-kv">
@@ -734,13 +733,13 @@ export function DeliveryTab({
         )}
 
         <h4 className="studio-p1-subhead">
-          {t(locale, `交付门禁 deliveryGate.blockers（${gateBlockers.length}）`, `Delivery gate blockers (${gateBlockers.length})`)}
+          {t(locale, `交付门禁（${gateBlockers.length}）`, `Delivery gate blockers (${gateBlockers.length})`)}
         </h4>
         {gateBlockers.length === 0 ? (
           <p className="studio-p1-hint">
             {projection?.deliveryGate
-              ? t(locale, '0 个门禁阻断（blockers 为空）。', '0 gate blockers (blockers is empty).')
-              : t(locale, '投影没有 deliveryGate 信息。', 'No deliveryGate in projection.')}
+              ? t(locale, '当前没有门禁阻断。', 'No gate blockers.')
+              : t(locale, '暂无交付门禁信息。', 'No delivery gate information.')}
           </p>
         ) : (
           <ul className="studio-p1-blockers" aria-label={t(locale, '交付门禁阻断', 'Delivery gate blockers')}>
@@ -750,9 +749,9 @@ export function DeliveryTab({
           </ul>
         )}
 
-        <h4 className="studio-p1-subhead">{t(locale, '联调 jointTest', 'Joint test (jointTest)')}</h4>
+        <h4 className="studio-p1-subhead">{t(locale, '联调', 'Joint test')}</h4>
         {!jointTest ? (
-          <p className="studio-p1-hint">{t(locale, '投影没有 jointTest（可能尚无方案或交付）。', 'No jointTest in projection (possibly no plan or delivery yet).')}</p>
+          <p className="studio-p1-hint">{t(locale, '暂无联调信息（可能尚无方案或交付）。', 'No joint test information yet (possibly no plan or delivery yet).')}</p>
         ) : (
           <div className="studio-p1-card">
             <div className="studio-p1-kv">
@@ -849,11 +848,11 @@ export function DeliveryTab({
                 ) : null}
               </div>
             ) : (
-              <p className="studio-p1-hint">{t(locale, '尚无联调尝试（latest=null）。', 'No joint test attempts yet (latest=null).')}</p>
+              <p className="studio-p1-hint">{t(locale, '尚无联调尝试。', 'No joint test attempts yet.')}</p>
             )}
             <div className="studio-p1-actions">
               <ActionButton
-                label={latestJoint ? t(locale, '重新联调 run_joint_test', 'Rerun joint test (run_joint_test)') : t(locale, '启动联调 run_joint_test', 'Run joint test (run_joint_test)')}
+                label={latestJoint ? t(locale, '重新联调', 'Rerun joint test') : t(locale, '启动联调', 'Run joint test')}
                 variant="primary"
                 busy={busyKey === 'joint'}
                 disabledReason={jointReason}
@@ -864,9 +863,9 @@ export function DeliveryTab({
         )}
 
         <div className="studio-p1-action-block">
-          <h4 className="studio-p1-subhead">{t(locale, '返工 rework', 'Rework')}</h4>
+          <h4 className="studio-p1-subhead">{t(locale, '返工', 'Rework')}</h4>
           <div className="studio-p1-grid">
-            <Field label={t(locale, 'stepId（来自方案步骤）', 'stepId (from plan steps)')}>
+            <Field label={t(locale, '返工步骤（来自方案步骤）', 'Step (from plan steps)')}>
               <select value={effectiveReworkStepId} onChange={event => setReworkStepId(event.target.value)}>
                 <option value="">{t(locale, '选择返工步骤…', 'Select rework step…')}</option>
                 {steps.map(step => (
@@ -876,7 +875,7 @@ export function DeliveryTab({
                 ))}
               </select>
             </Field>
-            <Field label={t(locale, 'reason（必填，1–2000 字符）', 'reason (required, 1–2000 chars)')} className="studio-p1-field--wide">
+            <Field label={t(locale, '返工原因（必填，1–2000 字符）', 'Reason (required, 1–2000 chars)')} className="studio-p1-field--wide">
               <input
                 value={reworkNote}
                 onChange={event => setReworkNote(event.target.value)}
@@ -886,7 +885,7 @@ export function DeliveryTab({
           </div>
           <div className="studio-p1-actions">
             <ActionButton
-              label={t(locale, '请求返工 rework', 'Request rework')}
+              label={t(locale, '请求返工', 'Request rework')}
               busy={busyKey === 'rework'}
               disabledReason={reworkDisabledReason}
               onClick={submitRework}
@@ -895,8 +894,8 @@ export function DeliveryTab({
         </div>
 
         <div className="studio-p1-action-block">
-          <h4 className="studio-p1-subhead">{t(locale, '签收 accept_delivery', 'Accept delivery')}</h4>
-          <Field label={t(locale, 'reason（可选，≤2000 字符）', 'reason (optional, ≤2000 chars)')}>
+          <h4 className="studio-p1-subhead">{t(locale, '签收', 'Accept delivery')}</h4>
+          <Field label={t(locale, '签收说明（可选，≤2000 字符）', 'Acceptance note (optional, ≤2000 chars)')}>
             <input
               value={acceptReason}
               onChange={event => setAcceptReason(event.target.value)}
@@ -906,7 +905,7 @@ export function DeliveryTab({
           {fallbackActionIdNote ? <p className="studio-p1-hint">{fallbackActionIdNote}</p> : null}
           <div className="studio-p1-actions">
             <ActionButton
-              label={t(locale, '签收交付 accept_delivery', 'Accept delivery (accept_delivery)')}
+              label={t(locale, '签收交付', 'Accept delivery')}
               variant="primary"
               busy={busyKey === 'accept'}
               disabledReason={acceptDisabledReason}
@@ -916,8 +915,8 @@ export function DeliveryTab({
         </div>
 
         <div className="studio-p1-action-block">
-          <h4 className="studio-p1-subhead">{t(locale, '继续修订 continue_revision', 'Continue revision')}</h4>
-          <Field label={t(locale, 'reason（必填，1–4000 字符，新修改目标）', 'reason (required, 1–4000 chars, next goal)')}>
+          <h4 className="studio-p1-subhead">{t(locale, '继续修订', 'Continue revision')}</h4>
+          <Field label={t(locale, '新修订目标（必填，1–4000 字符）', 'Next revision goal (required, 1–4000 chars)')}>
             <textarea
               rows={2}
               value={continueReason}
@@ -927,7 +926,7 @@ export function DeliveryTab({
           </Field>
           <div className="studio-p1-actions">
             <ActionButton
-              label={t(locale, '继续修订 continue_revision', 'Continue revision (continue_revision)')}
+              label={t(locale, '继续修订', 'Continue revision')}
               busy={busyKey === 'continue'}
               disabledReason={continueDisabledReason}
               onClick={submitContinue}
@@ -940,8 +939,8 @@ export function DeliveryTab({
         title={t(locale, '调度与生命周期控制', 'Dispatch & lifecycle controls')}
         subtitle={t(
           locale,
-          'pause_dispatch / resume_dispatch（activeHoldId）/ stop_current_run（activeAttemptIds）/ cancel（confirm:true，不可恢复）。',
-          'pause_dispatch / resume_dispatch (activeHoldId) / stop_current_run (activeAttemptIds) / cancel (confirm:true, irreversible).',
+          '可暂停或恢复调度、停止本轮运行或取消会话；取消后不可恢复。',
+          'Pause or resume dispatch, stop the current run, or cancel the conversation. Cancellation is irreversible.',
         )}
       >
         <div className="studio-p1-kv">
@@ -968,7 +967,7 @@ export function DeliveryTab({
             ))}
           </div>
         ) : null}
-        <Field label={t(locale, 'reason（可选，≤2000 字符，用于暂停/恢复/停止/取消）', 'reason (optional, ≤2000 chars, shared by pause/resume/stop/cancel)')}>
+        <Field label={t(locale, '操作原因（可选，≤2000 字符）', 'Reason (optional, ≤2000 chars)')}>
           <input
             value={flowReason}
             onChange={event => setFlowReason(event.target.value)}
@@ -977,19 +976,19 @@ export function DeliveryTab({
         </Field>
         <div className="studio-p1-actions">
           <ActionButton
-            label={t(locale, '暂缓 pause_dispatch', 'Pause dispatch')}
+            label={t(locale, '暂停调度', 'Pause dispatch')}
             busy={busyKey === 'pause'}
             disabledReason={pauseDisabledReason}
             onClick={submitPause}
           />
           <ActionButton
-            label={t(locale, '恢复 resume_dispatch', 'Resume dispatch')}
+            label={t(locale, '恢复调度', 'Resume dispatch')}
             busy={busyKey === 'resume'}
             disabledReason={resumeDisabledReason}
             onClick={submitResume}
           />
           <ActionButton
-            label={t(locale, '停止本轮 stop_current_run', 'Stop current run')}
+            label={t(locale, '停止本轮', 'Stop current run')}
             busy={busyKey === 'stop'}
             disabledReason={stopDisabledReason}
             onClick={submitStop}
@@ -997,7 +996,7 @@ export function DeliveryTab({
         </div>
         <div className="studio-p1-actions">
           <ActionButton
-            label={t(locale, '取消会话 cancel', 'Cancel conversation')}
+            label={t(locale, '取消会话', 'Cancel conversation')}
             variant="danger"
             busy={busyKey === 'cancel'}
             disabledReason={cancelDisabledReason}
@@ -1010,7 +1009,7 @@ export function DeliveryTab({
                 checked={cancelConfirm}
                 onChange={event => setCancelConfirm(event.target.checked)}
               />
-              <span>{t(locale, '确认取消会话（confirm:true，不可恢复）', 'Confirm cancel (confirm:true, irreversible)')}</span>
+              <span>{t(locale, '确认取消会话（不可恢复）', 'Confirm cancellation (irreversible)')}</span>
             </label>
             {readOnlyReason ? <span className="studio-p1-hint">{readOnlyReason}</span> : null}
           </div>
@@ -1018,8 +1017,8 @@ export function DeliveryTab({
       </Section>
 
       <Section
-        title={t(locale, `交付历史 deliveries（${deliveries.length}）`, `Delivery history (${deliveries.length})`)}
-        subtitle={t(locale, '展示投影中的全部交付修订。', 'All delivery revisions from the projection.')}
+        title={t(locale, `交付历史（${deliveries.length}）`, `Delivery history (${deliveries.length})`)}
+        subtitle={t(locale, '显示全部交付修订。', 'All delivery revisions.')}
       >
         {deliveries.length === 0 ? (
           <p className="studio-p1-empty">{t(locale, '暂无交付历史。', 'No delivery history yet.')}</p>
@@ -1061,7 +1060,7 @@ export function DeliveryTab({
       </Section>
 
       {!projection ? (
-        <LoadingLine>{t(locale, '会话投影加载中；动作字段会在投影返回后可编辑。', 'Conversation projection loading; actions unlock once it arrives.')}</LoadingLine>
+        <LoadingLine>{t(locale, '会话数据加载中；加载完成后即可操作。', 'Conversation data loading; actions will unlock when it arrives.')}</LoadingLine>
       ) : null}
     </div>
   )

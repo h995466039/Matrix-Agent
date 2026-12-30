@@ -155,7 +155,7 @@ export default function PlanView({ projection, conversationId, onChanged, onOpen
 
   const startPlanDraft = () => {
     if (!activeTab) return
-    const prompt = '请先调查当前项目，并制定包含写入范围和验收标准的实施与测试计划。'
+    const prompt = '请先调查当前项目，制定实施计划，列出改动范围、验证步骤和验收标准。'
     const body = activeDraftBody.trimEnd()
     actions.setConversationView('chat', activeTab)
     actions.updateDraft(activeTab, {

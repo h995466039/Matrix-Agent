@@ -82,14 +82,14 @@ export function StudioP1Panel({
   }, [refreshProjection, onChanged])
 
   const revision = projection?.conversation.revision ?? conversationRevision
-  const dialogLabel = t(locale, 'Matrix Studio P1 面板', 'Matrix Studio P1 panel')
+  const dialogLabel = t(locale, 'Matrix Studio 面板', 'Matrix Studio panel')
 
   return (
     <div className="studio-p1-backdrop">
       <div className="studio-p1-panel" role="dialog" aria-modal="true" aria-label={dialogLabel}>
         <header className="studio-p1-head">
           <div className="studio-p1-title">
-            <strong>{t(locale, 'Matrix Studio · P1', 'Matrix Studio · P1')}</strong>
+            <strong>{t(locale, 'Matrix Studio', 'Matrix Studio')}</strong>
             <span className="studio-p1-meta">
               {conversationId} · rev {revision}
               {projectionLoading ? ` · ${t(locale, '刷新中', 'refreshing')}…` : ''}
@@ -102,7 +102,7 @@ export function StudioP1Panel({
               onClick={() => void refreshProjection()}
               disabled={projectionLoading}
             >
-              {t(locale, '刷新投影', 'Refresh projection')}
+              {t(locale, '刷新数据', 'Refresh data')}
             </button>
             {onClose ? (
               <button
@@ -117,7 +117,7 @@ export function StudioP1Panel({
           </div>
         </header>
 
-        <div className="studio-p1-tabs" role="tablist" aria-label={t(locale, 'P1 功能页签', 'P1 sections')}>
+        <div className="studio-p1-tabs" role="tablist" aria-label={t(locale, '功能页签', 'Studio sections')}>
           {TABS.map(item => {
             const selected = tab === item.id
             return (
@@ -146,7 +146,7 @@ export function StudioP1Panel({
         >
           {projectionError ? (
             <ErrorNotice
-              message={`${t(locale, '会话投影刷新失败：', 'Failed to refresh conversation projection: ')}${projectionError}`}
+              message={`${t(locale, '会话数据刷新失败：', 'Failed to refresh conversation data: ')}${projectionError}`}
             />
           ) : null}
           {tab === 'evidence' ? (

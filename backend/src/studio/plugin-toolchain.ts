@@ -919,7 +919,7 @@ export function dryRunPluginTest(dirInput: string): PluginDryRunResult {
       const detail = rollbackOk
         ? '卸载/回滚后无残留资源，源插件目录内容指纹未变化'
         : !sourceUnchanged
-          ? '回滚校验失败：源插件目录内容在测试期间发生变化'
+          ? '回滚校验失败：源插件目录内容在校验期间发生变化'
           : `回滚校验失败：发现残留 ${residuals.join(', ') || '(未知)'}`
       steps.push({ step: 'rollback', ok: rollbackOk, detail })
       if (!rollbackOk && !failure) failure = `rollback: ${detail}`

@@ -694,7 +694,7 @@ test('handoff remote context sanitizes URLs and emits truthful compare/PR links 
   assert.ok(markdown.includes('基于本地跟踪引用，未联网 fetch'))
   assert.ok(markdown.includes('签收不推送'))
   assert.ok(markdown.includes('不会自动执行 git push'))
-  assert.ok(markdown.includes('未编造 PR 编号'))
+  assert.ok(markdown.includes('PR 链接仅用于人工打开，不代表 PR 已存在'))
   assert.ok(!markdown.includes('ghp_supersecret'))
   assert.ok(!markdown.includes('querySecret'))
   assert.ok(!markdown.includes('alice'))

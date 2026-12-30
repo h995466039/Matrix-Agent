@@ -481,7 +481,7 @@ function ProjectActionsInner({
           </form>
 
           <Notice tone="warn">
-            受管项目动作的写入执行器未配置：修改和撤销不可用，后端会拒绝并提示。测试与调试请使用下方“测试与调试”面板（真实本地进程，不写入会话回执）。
+            受管项目动作的写入执行器未配置：修改和撤销不可用，提交时会被拒绝。测试与调试请使用下方“测试与调试”面板（在本地独立进程中运行，不写入会话回执）。
           </Notice>
 
           <div className="mt-divider" role="separator" />

@@ -895,7 +895,7 @@ export function CoordinationPanels({
                     {job.kind === 'coordinator_job'
                       ? t(locale, '协调员作业', 'Coordinator job')
                       : job.kind === 'v5_coordinator_job'
-                        ? t(locale, '自动协调作业', 'V5 coordination job')
+                        ? t(locale, '自动协调作业', 'Automatic coordination job')
                         : t(locale, '结果归档作业', 'Finalization job')}
                     {' · '}
                     {timeLabel(job.updatedAt)}

@@ -574,8 +574,8 @@ function parseBrowserActionBody(body: unknown): {
     throw new ApiError(
       422,
       'CAPABILITY_UNSUPPORTED',
-      `浏览器动作 ${parsed.action} 属于 P1/P2，当前尚未实现。`,
-      `Browser action ${parsed.action} is P1/P2 and is not implemented yet.`,
+      `浏览器动作 ${parsed.action} 当前不受支持。`,
+      `Browser action ${parsed.action} is not supported.`,
       { action: parsed.action, capability: 'browser' },
     )
   }
@@ -807,7 +807,7 @@ function toRuntimeAction(body: z.infer<typeof browserActionSchema>): BrowserActi
       return { action: 'download', ...revision }
     default: {
       // Unreachable: unsupported P1/P2 actions are rejected before mapping.
-      throw new ApiError(422, 'CAPABILITY_UNSUPPORTED', `浏览器动作 ${String(body.action)} 尚未实现。`, `Browser action ${String(body.action)} is not implemented.`, {
+      throw new ApiError(422, 'CAPABILITY_UNSUPPORTED', `浏览器动作 ${String(body.action)} 不受支持。`, `Browser action ${String(body.action)} is not supported.`, {
         action: body.action,
         capability: 'browser',
       })

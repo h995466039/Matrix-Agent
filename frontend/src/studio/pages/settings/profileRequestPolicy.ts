@@ -31,10 +31,10 @@ export function profileRequestBlockReason(
 
 export function profileRequestSemanticsNote(profile: ProfileRequestPolicyProfile): string {
   if (profile.kind === 'agent' && profile.permission === 'read') {
-    return '答复会创建或复用该 Agent 的真实 Studio 会话并写入一轮普通回复；只读权限不会因此获得工程写权限。'
+    return '答复会创建或复用该 Agent 的 Studio 会话并写入一轮普通回复；只读权限不会因此获得工程写权限。'
   }
   if (profile.kind === 'bot') {
-    return '答复会创建或复用与该 Bot 关联的真实 Studio 会话，并把所选决定写入一轮回复；不会扩大 Bot 的项目或工具权限。'
+    return '答复会创建或复用与该 Bot 关联的 Studio 会话，并把所选决定写入一轮回复；不会扩大 Bot 的项目或工具权限。'
   }
-  return '答复会创建或复用与该 Agent 关联的真实 Studio 会话并写入一轮回复；不会自动授权工程任务或扩大权限。'
+  return '答复会创建或复用与该 Agent 关联的 Studio 会话并写入一轮回复；不会自动授权工程任务或扩大权限。'
 }

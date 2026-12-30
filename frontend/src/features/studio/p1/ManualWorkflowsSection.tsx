@@ -206,8 +206,8 @@ export function ManualWorkflowsSection({
       title={t(locale, '手动工作流定义', 'Manual workflow definitions')}
       subtitle={t(
         locale,
-        'POST /studio/workflows 创建（非法 DAG 返回 422 WORKFLOW_GRAPH_INVALID）；运行定义冻结版本并绑定当前会话。',
-        'Create via POST /studio/workflows (invalid DAG returns 422 WORKFLOW_GRAPH_INVALID); running a definition freezes its version and binds this conversation.',
+        '用 JSON 定义步骤与依赖关系；运行定义时冻结当前版本并绑定当前会话。',
+        'Define steps and dependencies in JSON; running a definition freezes its version and binds it to this conversation.',
       )}
       actions={
         <button type="button" className="studio-p1-btn" onClick={() => void loadWorkflows()} disabled={listLoading}>
@@ -233,8 +233,8 @@ export function ManualWorkflowsSection({
           className="studio-p1-field--wide"
           hint={t(
             locale,
-            '默认样例使用会话首个成员项目；projectIds 会从步骤的 projectId 去重后一并提交。',
-            'The default sample uses the first member project; projectIds are derived from step projectIds.',
+            '默认使用会话首个成员项目；提交时会汇总步骤中的项目 ID。',
+            'Uses the first member project by default; project IDs are collected from the steps on submit.',
           )}
         >
           <textarea
@@ -260,7 +260,7 @@ export function ManualWorkflowsSection({
           className="studio-p1-btn studio-p1-btn--ghost"
           onClick={() => setStepsState({ text: defaultStepsJson(firstProjectId), dirty: false })}
         >
-          {t(locale, '重置步骤样例', 'Reset step sample')}
+          {t(locale, '重置默认步骤', 'Reset steps')}
         </button>
       </div>
       <ErrorNotice message={createError} />
@@ -301,7 +301,6 @@ export function ManualWorkflowsSection({
                 {workflow.projectIds && workflow.projectIds.length > 0 ? (
                   <span>projects {workflow.projectIds.join(', ')}</span>
                 ) : null}
-                <span className="studio-p1-hint">expectedVersion = {workflow.version} · conversationId = {conversationId}</span>
               </div>
               <div className="studio-p1-chips">
                 {(workflow.steps ?? []).map(step => (

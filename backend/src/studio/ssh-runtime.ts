@@ -2458,7 +2458,7 @@ export class StudioSshRuntime {
              updated_at = ?
          WHERE state IN ('starting', 'running')`,
       )
-      .run('服务重启后遗留任务状态未知（原远程进程可能仍在运行，未伪装为运行中）。', now, now)
+      .run('服务重启后无法确认任务状态，原远程进程可能仍在运行。', now, now)
   }
 
   private connectTimeoutMs(): number {
@@ -2946,7 +2946,7 @@ export class StudioSshRuntime {
       return failed(apiError.message, { latencyMs })
     }
     if (result.timedOut) {
-      return failed(`连接测试超时（${this.testTimeoutMs}ms），已终止 ssh 进程。`, { latencyMs })
+      return failed(`连接检查超时（${this.testTimeoutMs}ms），已终止 ssh 进程。`, { latencyMs })
     }
     if (result.exitCode === 0 && result.stdout.includes(marker)) {
       let fingerprint = pinned

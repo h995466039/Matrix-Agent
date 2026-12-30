@@ -99,8 +99,8 @@ export function requireStudioConversationRow(db: RelayDatabase, conversationId: 
     throw new ApiError(
       409,
       'CONVERSATION_MODE_MISMATCH',
-      '该会话是旧版 V5 会话，不能通过 Studio 写接口操作。',
-      'This is a legacy V5 conversation; Studio endpoints cannot operate on it.',
+      '该会话为旧版会话，不能通过 Studio 写接口操作。',
+      'This is a legacy conversation; Studio write endpoints cannot operate on it.',
       { conversationId },
     )
   }

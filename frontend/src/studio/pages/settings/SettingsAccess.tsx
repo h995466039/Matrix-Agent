@@ -116,7 +116,6 @@ export function AccessSettings() {
 
   const members = projection?.members ?? []
   const permissions = projection?.studio?.permissions ?? []
-  const features = capabilities?.features
   const staleSummary = summary.conversationId !== conversationId
   const summaryBusy = summary.loading || staleSummary
   const allFailed = !summaryBusy && Boolean(summary.skillsError && summary.mcpError)
@@ -275,11 +274,7 @@ export function AccessSettings() {
         </PrefRow>
         <PrefRow
           label="编排与自动化"
-          description={
-            features
-              ? `工作流${features.workflows ? '可用' : '不可用'} · 自动化${features.automations ? '可用' : '不可用'} · 空间绑定${features.spaceBinding ? '可用' : '不可用'}`
-              : '能力位尚未加载，可在编排与自动化页面查看实时状态。'
-          }
+          description="工作流、自动化与空间绑定可在对应页面管理。"
         >
           <div className="row settings-access-actions">
             <button
@@ -301,10 +296,10 @@ export function AccessSettings() {
       </PrefSection>
 
       {capabilities ? (
-        <PrefSection title="后端能力">
+        <PrefSection title="服务与安全">
           <PrefRow
             label="本机 Studio 服务"
-            description={`协议 v${capabilities.protocol} · 目录修订 ${capabilities.catalogRevision}`}
+            description="本机 Studio 服务已连接。"
           >
             <Pill tone="info">已连接</Pill>
           </PrefRow>

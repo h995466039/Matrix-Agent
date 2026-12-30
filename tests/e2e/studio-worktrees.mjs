@@ -362,6 +362,11 @@ try {
     buffer: Buffer.from('# 需求\n检查新工作树中的说明文件'),
   })
   await page.getByRole('button', { name: '移除附件 requirements.md' }).waitFor()
+  const workbench = page.locator('#hBench')
+  if (await workbench.isVisible()) {
+    await page.getByRole('button', { name: '收起工作台' }).first().click()
+    await workbench.waitFor({ state: 'hidden' })
+  }
   await page.locator('#benchRail [data-rail-tab="git"]').click()
   await worktreeCard.getByLabel('工作树新分支名称').fill(branch)
   await worktreeCard.getByRole('button', { name: '创建本地工作树' }).click()

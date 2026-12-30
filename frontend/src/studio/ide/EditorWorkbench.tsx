@@ -3713,7 +3713,7 @@ function EditorPanel({ buffer, projectPicker, visible }: {
               ))}
             </dl>
             <p className="ide-modal__text">
-              TypeScript/JavaScript、JSON、CSS 与 HTML 使用 Monaco 本地 worker 提供实时诊断、补全、悬停与跳转定义；所有代码都在本机浏览器内处理，不会上传到外部语言服务。Python、Java、Go、Rust（以及已安装时的 TypeScript/JavaScript）可通过本机语言服务器（pyright-langserver/basedpyright-langserver/pylsp、jdtls、gopls、rust-analyzer、typescript-language-server）提供真实诊断、补全、悬停与转到定义；未安装时不会伪造结果，也不影响编辑与保存。语言服务器需在本机安装并位于 PATH，或通过对应的 MATRIX_STUDIO_LSP_*_COMMAND 环境变量指定。
+              TypeScript/JavaScript、JSON、CSS 与 HTML 使用 Monaco 本地 worker 提供实时诊断、补全、悬停与跳转定义；所有代码都在本机浏览器内处理，不会上传到外部语言服务。Python、Java、Go、Rust（以及已安装时的 TypeScript/JavaScript）可通过本机语言服务器（pyright-langserver/basedpyright-langserver/pylsp、jdtls、gopls、rust-analyzer、typescript-language-server）提供诊断、补全、悬停与转到定义。未安装语言服务器时，仍可编辑与保存文件。语言服务器需在本机安装并位于 PATH，或通过对应的 MATRIX_STUDIO_LSP_*_COMMAND 环境变量指定。
             </p>
             <div className="ide-modal__actions">
               <button type="button" className="mt-btn mt-primary" onClick={() => setHelpOpen(false)}>

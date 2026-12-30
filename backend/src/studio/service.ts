@@ -320,8 +320,8 @@ export class StudioService {
       throw new ApiError(
         422,
         'STUDIO_FEATURE_DISABLED',
-        '当前阶段尚未开放按空间创建会话。',
-        'Creating a conversation bound to a space is not enabled in this milestone.',
+        '暂不支持按空间创建会话。',
+        'Creating a conversation bound to a space is not supported.',
         { feature: 'spaceBinding', operation: 'create' },
       )
     }
@@ -342,8 +342,8 @@ export class StudioService {
         throw new ApiError(
           422,
           'STUDIO_FEATURE_DISABLED',
-          '当前未开放关联项目。',
-          'Attaching projects is disabled.',
+          '暂不支持关联项目。',
+          'Attaching projects is not supported.',
           { feature: 'attachProjects', operation: 'create' },
         )
       }
@@ -2274,8 +2274,8 @@ export class StudioService {
       throw new ApiError(
         422,
         'ROUTE_UNSUPPORTED',
-        '当前阶段仅开放普通回复（reply）路线。',
-        'Only the reply route is enabled in this milestone.',
+        '仅支持普通回复（reply）路线。',
+        'Only the reply route is supported.',
         { allowedRoutes: ['reply'], route: input.route },
       )
     }
@@ -2657,7 +2657,7 @@ export class StudioService {
       const kind = ref.kind
       if (kind === 'mention') continue
       if (kind === 'tool-excerpt') {
-        throw new ApiError(422, 'STUDIO_FEATURE_DISABLED', '工具摘录引用尚未开放。', 'Tool excerpt references are not enabled yet.', {
+        throw new ApiError(422, 'STUDIO_FEATURE_DISABLED', '暂不支持工具摘录引用。', 'Tool excerpt references are not supported.', {
           feature: 'evidence',
           operation: 'refs',
         })
@@ -2776,8 +2776,8 @@ export class StudioService {
       throw new ApiError(
         422,
         'EVIDENCE_ONLY_UNSUPPORTED',
-        '当前阶段的工程 ask 尚不能强制无工具证据隔离，请改用 inspect 调查或普通证据回复。',
-        'Engineering ask cannot enforce evidence-only isolation in this milestone; use inspect or a reply input.',
+        '工程 ask 不支持强制无工具证据隔离，请改用 inspect 调查或普通证据回复。',
+        'Engineering ask cannot enforce evidence-only isolation; use inspect or a reply input.',
         { intent },
       )
     }
@@ -3010,8 +3010,8 @@ export class StudioService {
       throw new ApiError(
         409,
         'CONVERSATION_MODE_MISMATCH',
-        '该会话是旧版 V5 会话，不能通过 Studio 写接口操作。',
-        'This is a legacy V5 conversation; Studio write endpoints cannot operate on it.',
+        '该会话为旧版会话，不能通过 Studio 写接口操作。',
+        'This is a legacy conversation; Studio write endpoints cannot operate on it.',
         { conversationId },
       )
     }

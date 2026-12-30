@@ -397,7 +397,7 @@ function buildCapabilities(
       signals: pty ? ['SIGWINCH'] : [],
       signal: 'SIGWINCH',
       note: pty
-        ? `真实 PTY 会话（${platform === 'win32' ? 'ConPTY' : 'POSIX PTY'}）：resize 透传给伪终端并触发 SIGWINCH。`
+        ? `原生 PTY 会话（${platform === 'win32' ? 'ConPTY' : 'POSIX PTY'}）：resize 透传给伪终端并触发 SIGWINCH。`
         : `无 PTY（管道 fallback）：resize 不会送达 SIGWINCH，仅在服务端记录 cols/rows，全屏程序无法重排。${fallbackSuffix}`,
     },
     interrupt: {
@@ -1605,7 +1605,7 @@ export class StudioTerminalRuntime {
     throw new ApiError(
       422,
       'CAPABILITY_UNSUPPORTED',
-      'SSH 终端尚未接入；当前只支持本机本地终端（默认主目录，或绑定会话成员项目/受控工作树）。',
+      '暂不支持 SSH 终端；当前仅支持本机本地终端（默认主目录，或绑定会话成员项目/受控工作树）。',
       'SSH terminals are not supported; only local terminals (home by default, or a conversation project/controlled worktree) are available.',
       { hostId },
     )

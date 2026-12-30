@@ -80,7 +80,7 @@ export function WorkflowPlansSection({
       .filter(member => projectChoice[member.projectId] ?? true)
       .map(member => member.projectId)
     if (scopeMode === 'selected' && selected.length === 0) {
-      setError(t(locale, 'selected 范围至少选择一个项目。', 'Select at least one project for selected scope.'))
+      setError(t(locale, '所选范围至少选择一个项目。', 'Select at least one project for the selected scope.'))
       return
     }
     const spaceValue = spaceId.trim()
@@ -124,8 +124,8 @@ export function WorkflowPlansSection({
       title={t(locale, 'AI 工作流计划', 'AI workflow plan')}
       subtitle={t(
         locale,
-        'POST /studio/workflow-plans：无 ID 先建空会话；execute=false 仅规划，execute=true 通过检查后派发。',
-        'POST /studio/workflow-plans: creates an empty conversation when needed; execute=false plans only, execute=true dispatches after checks.',
+        '填写目标与范围后创建编排计划；开启立即执行时，检查通过后会自动派发。',
+        'Set a goal and scope to create a workflow plan; immediate execution dispatches after checks pass.',
       )}
     >
       <div className="studio-p1-grid">
@@ -141,8 +141,8 @@ export function WorkflowPlansSection({
           label="spaceId"
           hint={t(
             locale,
-            '后端按旧版 /spaces 校验此 ID（studio/spaces 的 ID 可能不被接受）；可点选下方候选。',
-            'Backend resolves this against legacy /spaces (studio space IDs may not be accepted); click a suggestion below.',
+            '填写或选择已有空间 ID，也可点选下方候选。',
+            'Enter or select an existing space ID, or choose a suggestion below.',
           )}
         >
           <input
@@ -199,7 +199,7 @@ export function WorkflowPlansSection({
           {scopeMode === 'all' ? ` · ${t(locale, 'all 模式使用空间全部项目', 'all uses every space project')}` : ''}
         </legend>
         {members.length === 0 ? (
-          <p className="studio-p1-empty">{t(locale, '会话投影尚未加载成员项目。', 'Conversation member projects are not loaded yet.')}</p>
+          <p className="studio-p1-empty">{t(locale, '会话数据尚未加载成员项目。', 'Conversation member projects are not loaded yet.')}</p>
         ) : (
           <div className="studio-p1-checks">
             {members.map(member => (
@@ -219,7 +219,7 @@ export function WorkflowPlansSection({
 
       <div className="studio-p1-actions">
         <CheckField
-          label={t(locale, 'execute（立即执行；false 仅生成 planned 运行）', 'execute (dispatch now; false only plans)')}
+          label={t(locale, '立即执行（不勾选时仅生成计划）', 'Run immediately (otherwise only create the plan)')}
           checked={execute}
           onChange={setExecute}
         />

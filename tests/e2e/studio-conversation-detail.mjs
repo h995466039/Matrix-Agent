@@ -134,6 +134,11 @@ async function main() {
   await page.keyboard.press('Escape')
 
   // The width choice must reach the transcript, long user bubble and composer.
+  const workbench = page.locator('#hBench')
+  if (await workbench.isVisible()) {
+    await page.getByRole('button', { name: '收起工作台' }).first().click()
+    await workbench.waitFor({ state: 'hidden' })
+  }
   await page.locator('.conv-doc-chat-settings').click()
   const widths = []
   for (const label of ['舒适', '宽', '全宽']) {

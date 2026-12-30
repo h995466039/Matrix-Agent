@@ -666,7 +666,7 @@ async function main() {
     await composer.waitFor({ state: 'visible' })
     assert.match(
       await composer.inputValue(),
-      /请先调查当前项目，并制定包含写入范围和验收标准的实施与测试计划。/,
+      /请先调查当前项目，制定实施计划，列出改动范围、验证步骤和验收标准。/,
     )
     assert.equal(await composer.evaluate((node) => document.activeElement === node), true)
     assert.equal(
@@ -695,7 +695,7 @@ async function main() {
 
     await openConversation(page, conversationId)
     await page.getByRole('button', { name: '星图 · 协作关系' }).click()
-    const controls = page.locator('.ev-run-controls:visible')
+    const controls = page.locator('#thread .ev-run-controls:visible')
     await controls.waitFor({ state: 'visible' })
     assert.equal(await controls.getAttribute('data-run-state'), 'canceled')
     assert.equal(await controls.locator('.ev-run-status strong').textContent(), '已取消')

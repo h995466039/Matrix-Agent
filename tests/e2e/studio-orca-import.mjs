@@ -506,7 +506,7 @@ async function run() {
     assert.equal(await followUpBot.getAttribute('data-followup-state'), 'idle')
     assert.equal(await followUpSsh.getAttribute('data-followup-state'), 'idle')
     assert.ok(
-      (await followUpSsh.innerText()).includes('测试 SSH 连接'),
+      (await followUpSsh.innerText()).includes('检查 SSH 连接'),
       await followUpSsh.innerText(),
     )
     assert.equal(

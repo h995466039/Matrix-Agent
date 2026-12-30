@@ -101,7 +101,7 @@ test('explicit unavailable engine blocks task but preserves reply true source', 
   const fixtureReply = describeTargetSource(unavailableEngine, fixtureCatalog, null, 'reply')
   assert.equal(fixtureReply.unavailable, undefined)
   assert.equal(fixtureReply.isDemo, true)
-  assert.equal(fixtureReply.label, '演示模式 · 本地离线回复')
+  assert.equal(fixtureReply.label, '离线模板回复')
 
   const realEngine = makeEngineTarget(
     unavailableEngine.availability,
@@ -112,7 +112,7 @@ test('explicit unavailable engine blocks task but preserves reply true source', 
   assert.equal(realReply.isDemo, false)
   assert.equal(realReply.isReal, true)
   assert.equal(realReply.provider, '自建 HTTP 供应商')
-  assert.equal(realReply.label, '真实模型 · 自建 HTTP 供应商')
+  assert.equal(realReply.label, 'API · 自建 HTTP 供应商')
 
   assert.equal(targetRouteSummary(unavailableEngine), '回复（工程任务不可用）')
 })

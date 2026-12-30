@@ -588,7 +588,7 @@ test('resolveStudioModel resolves non-fixture providers, supports /v1 bases and 
   assertApiError(
     () => resolveStudioModel(services.db, 'mdl-chat'),
     'CAPABILITY_UNSUPPORTED',
-    'fixture',
+    '没有可用的供应商连接',
   )
 
   const localEndpoint = 'http://127.0.0.1:9/v1'

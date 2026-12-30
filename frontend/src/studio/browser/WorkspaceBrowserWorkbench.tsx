@@ -107,6 +107,13 @@ function tabLabel(title: string, url: string): string {
   return url
 }
 
+function profileScopeLabel(scope: string): string {
+  if (scope === 'project') return '项目'
+  if (scope === 'workspace') return '工作区'
+  if (scope === 'conversation' || scope === 'session') return '当前会话'
+  return scope
+}
+
 function networkStatusLabel(record: WorkspaceBrowserNetworkRecord): string {
   if (record.status !== null) return String(record.status)
   if (record.failed) return '失败'
@@ -296,11 +303,11 @@ export default function WorkspaceBrowserWorkbench({
       ? profiles.find((profile) => profile.id === session.profileId) ?? null
       : null
     const label = named
-      ? `${named.name} · ${named.scope}`
+      ? `${named.name} · ${profileScopeLabel(named.scope)}`
       : session.profileId
         ? `命名 Profile ${session.profileId}`
         : session.profile.persistent
-          ? `持久 Profile（${session.profile.scope}）`
+          ? `持久 Profile（${profileScopeLabel(session.profile.scope)}）`
           : '临时 Profile（关闭即清理）'
     return { named, label }
   }, [session, profiles])
@@ -2158,7 +2165,7 @@ export default function WorkspaceBrowserWorkbench({
                 ) : null}
                 {activeAnnotationsForRef ? (
                   <p className="wbw-muted wbw-selected-hint">
-                    已选择元素 <code>{activeAnnotationsForRef}</code>；填充 / 点击 / 读取 / 输入会携带 snapshotRevision。
+                    已选择元素 <code>{activeAnnotationsForRef}</code>；填充 / 点击 / 读取 / 输入将作用于该元素。
                   </p>
                 ) : null}
                 <div className="wbw-action-card">
@@ -2793,8 +2800,7 @@ export default function WorkspaceBrowserWorkbench({
                       <div className="wbw-kv-row">
                         <span>可用性</span>
                         <span>
-                          {runtime.available ? '可用' : '不可用'} · kind={runtime.kind} · source=
-                          {runtime.source}
+                          {runtime.available ? '可用' : '不可用'}
                           {runtime.degraded ? ' · 降级' : ''}
                         </span>
                       </div>
@@ -2836,9 +2842,8 @@ export default function WorkspaceBrowserWorkbench({
                   <div className="wbw-kv-row">
                     <span>当前会话</span>
                     <span>
-                      runtimeKind={session.runtimeKind}
-                      {session.runtimeVersion ? ` · v${session.runtimeVersion}` : ''} · pageRevision=
-                      {session.pageRevision} · snapshotRevision={session.snapshotRevision}
+                      {session.runtimeKind === 'system' ? '系统浏览器' : '托管 Chromium'}
+                      {session.runtimeVersion ? ` · v${session.runtimeVersion}` : ''}
                     </span>
                   </div>
                   <div className="wbw-kv-row">
@@ -2855,7 +2860,8 @@ export default function WorkspaceBrowserWorkbench({
                   <div className="wbw-subcard-head">
                     <strong>当前 Profile</strong>
                     <span className="wbw-muted">
-                      {session.profile.mode} · {session.profile.scope}
+                      {session.profile.persistent ? '持久 Profile' : '临时 Profile'} ·{' '}
+                      {profileScopeLabel(session.profile.scope)}
                     </span>
                   </div>
                   <div className="wbw-kv-row">
@@ -2867,17 +2873,16 @@ export default function WorkspaceBrowserWorkbench({
                     <span>
                       {session.profile.persistent ? '持久' : '临时'}
                       {session.profile.persistent
-                        ? ` · keepOnClose=${session.profile.keepOnClose ? 'true' : 'false'} · retained=${
-                            session.profile.retained ? 'true' : 'false'
+                        ? ` · ${session.profile.keepOnClose ? '关闭时保留 Cookies / localStorage' : '关闭时清除'} · 数据${
+                            session.profile.retained ? '已保留' : '未保留'
                           }`
                         : ' · 关闭即清理'}
-                      {session.profile.key ? ` · key=${session.profile.key}` : ''}
                     </span>
                   </div>
                   <div className="wbw-kv-row">
                     <span>切换 Profile</span>
                     <span className="wbw-muted">
-                      后端 setProfile 动作为 P1；当前会话的 Profile 在创建时确定，可新建浏览器并选择命名 Profile。
+                      当前会话的 Profile 在创建时确定；如需切换，请新建浏览器并选择命名 Profile。
                     </span>
                   </div>
                   {confirmClearProfile ? (
@@ -2976,7 +2981,7 @@ export default function WorkspaceBrowserWorkbench({
                             <div className="wbw-profile-main">
                               <b>{profile.name}</b>
                               <small className="wbw-muted">
-                                {profile.id} · {profile.scope}
+                                {profile.id} · {profileScopeLabel(profile.scope)}
                                 {profile.scopeId ? ` · ${profile.scopeId}` : ''}
                                 {inUse ? ' · 当前会话使用中' : ''}
                                 {profile.lastUsedAt ? ` · 最近使用 ${shortTime(profile.lastUsedAt)}` : ''}

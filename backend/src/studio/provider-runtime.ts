@@ -323,8 +323,8 @@ export function resolveStudioModel(db: RelayDatabase, modelId: string): Resolved
     throw new ApiError(
       422,
       'CAPABILITY_UNSUPPORTED',
-      `fixture 模型 ${model.id} 仅用于显式演示，不能通过供应商运行时解析。`,
-      `Fixture model ${model.id} is for explicit demo use only and cannot be resolved by the provider runtime.`,
+      `该模型没有可用的供应商连接，请选择其他模型。`,
+      `This model has no provider connection. Select another model.`,
       { modelId: model.id },
     )
   }

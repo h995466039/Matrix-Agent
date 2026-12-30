@@ -26,12 +26,12 @@ type GitView =
   | { kind: 'action'; data: GitActionResult }
 
 const GIT_ACTIONS: Array<{ value: GitActionName; zh: string; en: string }> = [
-  { value: 'stage', zh: 'stage · 暂存文件', en: 'stage · stage files' },
-  { value: 'unstage', zh: 'unstage · 取消暂存', en: 'unstage · unstage files' },
-  { value: 'commit', zh: 'commit · 提交暂存区', en: 'commit · commit staged changes' },
-  { value: 'create_branch', zh: 'create_branch · 创建分支', en: 'create_branch · create branch' },
-  { value: 'switch_branch', zh: 'switch_branch · 切换分支', en: 'switch_branch · switch branch' },
-  { value: 'switch_tree', zh: 'switch_tree · 切换工作树', en: 'switch_tree · switch working tree' },
+  { value: 'stage', zh: '暂存文件', en: 'Stage files' },
+  { value: 'unstage', zh: '取消暂存', en: 'Unstage files' },
+  { value: 'commit', zh: '提交暂存区', en: 'Commit staged changes' },
+  { value: 'create_branch', zh: '创建分支', en: 'Create branch' },
+  { value: 'switch_branch', zh: '切换分支', en: 'Switch branch' },
+  { value: 'switch_tree', zh: '切换工作树', en: 'Switch working tree' },
 ]
 
 function splitPaths(raw: string): string[] {
@@ -173,7 +173,6 @@ function GitViewPanel({
       <div className="studio-p2-row">
         <span className="studio-p2-tag">{result.branch}</span>
         <code className="studio-p2-code">{result.head || '(no commits)'}</code>
-        <span className="studio-p2-muted">indexDigest {result.indexDigest}</span>
       </div>
       {result.commit ? (
         <div className="studio-p2-muted studio-p2-wrap-text">commit {result.commit}</div>
@@ -243,7 +242,7 @@ export function P2GitSection({ locale, conversationId, projectId, onChanged }: P
     }
     const limit = Number(historyLimit)
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
-      action.setError(t(locale, 'history limit 必须是 1–100 的整数。', 'history limit must be an integer between 1 and 100.'))
+      action.setError(t(locale, '历史记录数量必须是 1–100 的整数。', 'History limit must be an integer between 1 and 100.'))
       return
     }
     void action.run('history', async () => {
@@ -263,7 +262,7 @@ export function P2GitSection({ locale, conversationId, projectId, onChanged }: P
     const base = compareBase.trim()
     const head = compareHead.trim()
     if (!base || !head) {
-      action.setError(t(locale, '比较需要 base 与 head。', 'Compare requires base and head.'))
+      action.setError(t(locale, '请填写比较基准与比较目标。', 'Compare requires a base and a head.'))
       return
     }
     void action.run('compare', async () => {
@@ -284,8 +283,8 @@ export function P2GitSection({ locale, conversationId, projectId, onChanged }: P
       action.setError(
         t(
           locale,
-          '请先加载 Git Status/Diff/History 获取 expectedHead 与 indexDigest。',
-          'Load Git Status/Diff/History first to obtain expectedHead and indexDigest.',
+          '请先读取 Git 仓库状态，再执行写操作。',
+          'Load the repository status before running a write action.',
         ),
       )
       return
@@ -422,7 +421,6 @@ export function P2GitSection({ locale, conversationId, projectId, onChanged }: P
           <div className="studio-p2-row studio-p2-subsection">
             <span className="studio-p2-tag">{gitRef.branch}</span>
             <code className="studio-p2-code">{gitRef.head || '(no commits)'}</code>
-            <span className="studio-p2-muted studio-p2-wrap-text">indexDigest {gitRef.indexDigest}</span>
           </div>
         ) : null}
         {view ? (
@@ -451,11 +449,11 @@ export function P2GitSection({ locale, conversationId, projectId, onChanged }: P
               </select>
             </Field>
             <div className="studio-p2-field">
-              <span>expectedHead / indexDigest</span>
+              <span>{t(locale, '当前仓库基线', 'Repository base')}</span>
               <div className="studio-p2-readonly studio-p2-wrap-text">
                 {gitRef
-                  ? `${gitRef.head || '(no commits)'} · ${gitRef.indexDigest}`
-                  : t(locale, '尚未加载 Git 状态', 'Git status not loaded yet')}
+                  ? `${gitRef.branch} · ${gitRef.head || '(no commits)'}`
+                  : t(locale, '尚未加载仓库状态', 'Repository status not loaded yet')}
               </div>
             </div>
           </div>
@@ -502,7 +500,7 @@ export function P2GitSection({ locale, conversationId, projectId, onChanged }: P
                 : t(locale, '执行 Git 动作', 'Run Git action')}
             </button>
             <span className="studio-p2-hint">
-              {t(locale, '写前需先加载 Status/Diff/History；冲突 409 后请重读。', 'Load Status/Diff/History first; reload after a 409 conflict.')}
+              {t(locale, '执行写操作前需先读取仓库状态；如遇冲突请重新读取。', 'Load repository status before writing; reload if a conflict occurs.')}
             </span>
           </div>
         </form>

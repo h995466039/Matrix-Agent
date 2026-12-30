@@ -653,7 +653,7 @@ process.stdin.on('end', () => { void shutdown() })
 
     // P1/P2 advanced panels open and close without runtime errors.
     await page.getByTestId('studio-p1-toggle').click()
-    const p1Dialog = page.getByRole('dialog', { name: /Matrix Studio P1/ })
+    const p1Dialog = page.getByRole('dialog', { name: /Matrix Studio (面板|panel)/ })
     await p1Dialog.waitFor({ state: 'visible' })
     await page.keyboard.press('Escape')
     await p1Dialog.waitFor({ state: 'hidden' })

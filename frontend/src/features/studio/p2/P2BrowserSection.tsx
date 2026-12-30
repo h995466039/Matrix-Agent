@@ -165,8 +165,8 @@ export function P2BrowserSection({ locale, conversationId, projectId, onChanged 
       setRecordsLoaded(true)
       return t(
         locale,
-        `已加载 ${list.length} 条记录（nextAfter ${result.nextAfter}）。`,
-        `Loaded ${list.length} records (nextAfter ${result.nextAfter}).`,
+        `已加载 ${list.length} 条记录。`,
+        `Loaded ${list.length} records.`,
       )
     })
   }
@@ -297,7 +297,7 @@ export function P2BrowserSection({ locale, conversationId, projectId, onChanged 
             <div className="studio-p2-subsection studio-p2-stack">
               <div className="studio-p2-row studio-p2-row-end">
                 <label className="studio-p2-inline-field">
-                  <span>records kind</span>
+                  <span>{t(locale, '记录类型', 'Record kind')}</span>
                   <select value={recordsKind} onChange={(event) => setRecordsKind(event.target.value)}>
                     <option value="all">{t(locale, '全部', 'all')}</option>
                     <option value="console">console</option>
@@ -307,7 +307,7 @@ export function P2BrowserSection({ locale, conversationId, projectId, onChanged 
                   </select>
                 </label>
                 <label className="studio-p2-inline-field">
-                  <span>pageRevision</span>
+                  <span>{t(locale, '页面修订', 'Page revision')}</span>
                   <input
                     type="text"
                     inputMode="numeric"
@@ -340,7 +340,7 @@ export function P2BrowserSection({ locale, conversationId, projectId, onChanged 
                 )
               ) : (
                 <Hint>
-                  {t(locale, '按 kind / pageRevision 读取 console、network、selection 与 comment 记录。', 'Load console, network, selection and comment records by kind / pageRevision.')}
+                  {t(locale, '按类型与页面修订读取控制台、网络、选区与评论记录。', 'Load console, network, selection and comment records by kind and page revision.')}
                 </Hint>
               )}
             </div>

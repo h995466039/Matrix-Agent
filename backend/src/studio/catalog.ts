@@ -37,9 +37,43 @@ export const STUDIO_PROTOCOL = 1
 export const STUDIO_DEMO_CATALOG_ENV = 'RELAY_STUDIO_DEMO_CATALOG'
 
 export function isStudioDemoCatalogEnabled(): boolean {
-  const raw = process.env[STUDIO_DEMO_CATALOG_ENV]
-  if (raw === undefined) return false
-  return !['0', 'false', 'no', 'off'].includes(raw.trim().toLowerCase())
+  const raw = process.env[STUDIO_DEMO_CATALOG_ENV]?.trim().toLowerCase()
+  return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on'
+}
+
+// Keep legacy rows available for history without offering them for new work.
+// Apply this predicate before pagination and before choosing a default worker.
+export function enabledStudioTargetCondition(): string {
+  if (isStudioDemoCatalogEnabled()) return 'enabled = 1'
+  return `enabled = 1 AND (
+    kind IN ('engine', 'team') OR
+    CASE WHEN kind = 'model' THEN id ELSE COALESCE(default_model_id, '') END NOT IN (
+      SELECT id FROM studio_models AS m
+      WHERE (provider = 'fixture' OR endpoint_ref LIKE 'fixture://%')
+        AND version = (SELECT MAX(version) FROM studio_models WHERE id = m.id)
+      UNION SELECT 'mdl-chat' UNION SELECT 'mdl-vision'
+    )
+  )`
+}
+
+// Older catalogs gave built-in tools an ordinary reply route backed by a local
+// template. Keep the tools available for engineering work in production.
+export function productionTaskTarget(row: {
+  kind: string
+  id: string
+  default_model_id: string | null
+}): Pick<StudioTarget, 'bio' | 'routes' | 'models' | 'defaultModelId'> | null {
+  if (isStudioDemoCatalogEnabled()) return null
+  const matrix = row.kind === 'team' && row.id === 'matrix' && !row.default_model_id
+  const legacyEngine = row.kind === 'engine' &&
+    (row.default_model_id === 'mdl-chat' || row.default_model_id === 'mdl-vision')
+  if (!matrix && !legacyEngine) return null
+  return {
+    bio: matrix ? '协调多个项目的工程任务' : '本机编码引擎',
+    routes: ['task'],
+    models: [],
+    defaultModelId: null,
+  }
 }
 
 export const STUDIO_FEATURES: StudioFeatures = {
@@ -391,10 +425,11 @@ function migratePristineDemoCatalog(db: RelayDatabase): void {
   }
   if (tableExists(db, 'studio_profiles')) {
     const builtinProfileIds = new Set(['ag-qh', 'bot-release'])
-    const profileRows = db.prepare('SELECT id FROM studio_profiles').all() as Array<{
+    const profileRows = db.prepare('SELECT id, version FROM studio_profiles').all() as Array<{
       id: string
+      version: number
     }>
-    if (profileRows.some((row) => !builtinProfileIds.has(row.id))) {
+    if (profileRows.some((row) => !builtinProfileIds.has(row.id) || row.version > 1)) {
       setSeedMode(db, 'legacy')
       return
     }
@@ -866,6 +901,7 @@ function mapTargetRow(
     harness,
     engineAvailability ?? readEngineAvailability(db),
   )
+  const taskTarget = productionTaskTarget(row)
   const hasBinding =
     (row.kind === 'agent' || row.kind === 'engine') &&
     row.id !== 'eng-pi' &&
@@ -903,13 +939,13 @@ function mapTargetRow(
     id: row.id,
     version: Number(row.version),
     name: row.name,
-    bio: row.bio,
+    bio: taskTarget?.bio ?? row.bio,
     harness,
-    routes: config.routes ?? [],
+    routes: taskTarget?.routes ?? config.routes ?? [],
     reason: config.reason ?? null,
-    defaultModelId: row.default_model_id,
-    ...(config.reasoningOptions ? { reasoningOptions: config.reasoningOptions } : {}),
-    models: (config.models ?? []).map((model) => ({
+    defaultModelId: taskTarget ? null : row.default_model_id,
+    ...(!taskTarget && config.reasoningOptions ? { reasoningOptions: config.reasoningOptions } : {}),
+    models: taskTarget?.models ?? (config.models ?? []).map((model) => ({
       ...model,
       version: Number(model.version),
     })),
@@ -937,7 +973,7 @@ export function listStudioTargets(
   },
 ): { catalogRevision: number; items: StudioTarget[]; nextCursor: string | null } {
   seedStudioCatalog(db)
-  const clauses = ['enabled = 1']
+  const clauses = [enabledStudioTargetCondition()]
   const params: Array<string | number> = []
   if (!isOpencodeCliInstalled()) {
     clauses.push('NOT (kind = ? AND id = ?)')
@@ -992,7 +1028,7 @@ export function requireTarget(
     )
   }
   const row = db
-    .prepare('SELECT * FROM studio_targets WHERE kind = ? AND id = ? AND version = ? AND enabled = 1')
+    .prepare(`SELECT * FROM studio_targets WHERE kind = ? AND id = ? AND version = ? AND ${enabledStudioTargetCondition()}`)
     .get(key.kind, key.id, key.version) as unknown as TargetRow | undefined
   if (!row) {
     throw new ApiError(

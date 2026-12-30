@@ -634,7 +634,7 @@ test('workflow plan execute=true rejects invalid scope/membership/route/fixture 
   })
   assert.equal(fixtureTarget.statusCode, 422, fixtureTarget.body)
   assert.equal(fixtureTarget.json().error.code, 'CAPABILITY_UNSUPPORTED')
-  assert.match(fixtureTarget.json().error.message, /fixture 演示模型模板/)
+  assert.match(fixtureTarget.json().error.message, /该执行者没有可用于工作流的模型/)
 
   // Targets with no scheduler-executable route fail before run creation.
   services.db
@@ -1340,7 +1340,7 @@ test('automation runs: previews never execute, real precheck gates formal runs, 
   assert.equal(precheckRun.precheckResult.timedOut, false)
   assert.ok(precheckRun.precheckResult.durationMs >= 0)
   assert.match(precheckRun.precheckResult.stdout, /ok/)
-  assert.match(precheckRun.error, /fixture 演示模型模板/)
+  assert.match(precheckRun.error, /该执行者没有可用于工作流的模型/)
   assert.equal(precheckRun.conversationId, null)
   assert.equal(countConversations(), initialConversations)
 
@@ -1376,7 +1376,7 @@ test('automation runs: previews never execute, real precheck gates formal runs, 
   const fixtureRun = fixtureFormal.json().data
   assert.equal(fixtureRun.state, 'failed')
   assert.equal(fixtureRun.preview, false)
-  assert.match(fixtureRun.error, /fixture 演示模型模板/)
+  assert.match(fixtureRun.error, /该执行者没有可用于工作流的模型/)
   assert.equal(fixtureRun.conversationId, null)
   assert.equal(fixtureRun.generationId, null)
   assert.equal(countConversations(), initialConversations)
@@ -1632,7 +1632,7 @@ test('workflow reply steps using fixture template models are rejected and never 
   assert.equal(run.state, 'failed')
   const step = run.steps[0]
   assert.equal(step.state, 'failed')
-  assert.match(step.error, /fixture 演示模型模板/)
+  assert.match(step.error, /该执行者没有可用于工作流的模型/)
   assert.equal(step.output, null)
   assert.equal(
     Number(
@@ -2877,7 +2877,7 @@ test('automation retry settings validate/persist, precheck failure schedules a d
   assert.equal(botFailure.runId, botRun.json().data.runId)
   assert.equal(botFailure.retryScheduled, false)
   assert.equal(botFailure.retryReason, 'retry_disabled')
-  assert.match(String(botFailure.error), /fixture 演示模型模板/)
+  assert.match(String(botFailure.error), /该执行者没有可用于工作流的模型/)
 })
 
 test('automation retries stop at retryMax and pending retries are canceled when the automation is disabled', async context => {

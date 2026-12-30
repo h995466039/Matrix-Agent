@@ -238,8 +238,8 @@ export function QuickMessageDialog({
             disabled={busy || !sendable}
           >
             <option value="auto">自动（空闲立即投递，运行中排队）</option>
-            <option value="after_turn">下一轮投递（after_turn）</option>
-            <option value="steer">立即插入（steer，可能被适配器降级为排队）</option>
+            <option value="after_turn">下一轮投递</option>
+            <option value="steer">立即插入（可能转为排队）</option>
           </select>
         </CfField>
         <div className="cf-form-feedback">
@@ -355,7 +355,7 @@ export function CleanupDialog({
               ))}
             </ul>
             <p className="cf-muted">
-              后端仍会校验 dirty / 活动会话等安全规则；不满足条件的工作树会被跳过并记录原因。
+              不满足未提交改动或活动会话检查的工作树会被跳过并记录原因。
             </p>
           </div>
         }
@@ -456,7 +456,7 @@ export function CleanupDialog({
           <div className="stack">
             <CfError message={previewError} />
             {unsupported ? (
-              <p className="cf-muted">当前后端未启用清理预览能力，或该工作区不存在。</p>
+              <p className="cf-muted">当前环境未启用清理预览，或该工作区不存在。</p>
             ) : null}
             <div>
               <button type="button" className="btn" onClick={() => void loadPreview()}>

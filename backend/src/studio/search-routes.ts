@@ -4,6 +4,7 @@ import type { RelayDatabase } from '../db.js'
 import { ok, parseWith } from '../routes/helpers.js'
 import type { RelayServices } from '../routes/types.js'
 import { parseJson } from '../util.js'
+import { isStudioDemoCatalogEnabled, productionTaskTarget } from './catalog.js'
 import { OPENCODE_GO_MODEL_ID } from './opencode-go.js'
 
 /**
@@ -443,7 +444,7 @@ function isFixtureModel(model: ModelRow, provider: ProviderRow | undefined): boo
   if (isDemoSourceToken(model.provider) || model.provider === 'fixture') return true
   if (normalizedToken(model.endpoint_ref).startsWith('fixture://')) return true
   if (DEMO_MODEL_IDS.has(model.id)) return true
-  if (provider && (isDemoSourceToken(provider.protocol) || isDemoSourceToken(provider.name))) return true
+  if (provider && isDemoSourceToken(provider.protocol)) return true
   const probe = parseJson<Record<string, unknown>>(model.probe_json, {})
   if (isDemoSourceToken(probe.source) || isDemoSourceToken(probe.state)) return true
   return false
@@ -460,7 +461,6 @@ function modelDisplayName(model: ModelRow | undefined, fallbackId?: string | nul
 function classifySource(params: {
   id: string
   kind: string
-  bio: string
   modelIds: string[]
   defaultModelId: string | null
   config: Record<string, unknown>
@@ -516,14 +516,13 @@ function classifySource(params: {
   if (hasRealModel) return 'real'
   if (hasDemoModel) return 'demo'
   if (SEEDED_DEMO_TARGET_IDS.has(params.id)) return 'demo'
-  if (/(fixture|demo|mock|演示|占位|离线)/i.test(`${params.id} ${params.bio}`)) return 'demo'
-  return params.kind === 'model' || params.kind === 'agent' || params.kind === 'bot' ? 'demo' : 'real'
+  return 'real'
 }
 
-function sourceLabel(source: StudioSearchSource): string {
+function sourceLabel(source: StudioSearchSource, kind: string): string {
   if (source === 'opencode-go') return 'OpenCode Go'
-  if (source === 'demo') return '演示'
-  return '真实'
+  if (source === 'demo') return '离线模板'
+  return kind === 'model' ? 'API' : targetKindLabel(kind)
 }
 
 function targetKindLabel(kind: string): string {
@@ -710,15 +709,15 @@ function searchTargets(
     const source = classifySource({
       id: params.id,
       kind: params.kind,
-      bio: params.bio,
       modelIds: params.modelIds,
       defaultModelId: params.defaultModelId,
       config: params.config,
       models,
       providers,
     })
+    if (source === 'demo' && !isStudioDemoCatalogEnabled()) return null
     const kindLabel = targetKindLabel(params.kind)
-    const sourceText = sourceLabel(source)
+    const sourceText = sourceLabel(source, params.kind)
     const modelName = params.defaultModelId
       ? modelDisplayName(models.get(params.defaultModelId), params.defaultModelId)
       : null
@@ -779,6 +778,7 @@ function searchTargets(
       const config = parseJson<Record<string, unknown>>(row.config_json, {})
       const configHarness =
         typeof config.harness === 'string' && config.harness.trim() ? config.harness.trim() : null
+      const taskTarget = productionTaskTarget(row)
       const modelIds = parseJson<string[]>(row.model_ids_json, []).filter(
         (value): value is string => typeof value === 'string',
       )
@@ -787,9 +787,9 @@ function searchTargets(
         kind: row.kind,
         version: Number(row.version),
         name: row.name,
-        bio: row.bio,
-        modelIds,
-        defaultModelId: row.default_model_id,
+        bio: taskTarget?.bio ?? row.bio,
+        modelIds: taskTarget ? [] : modelIds,
+        defaultModelId: taskTarget ? null : row.default_model_id,
         config,
         harness: configHarness,
         enabled: Boolean(row.enabled),

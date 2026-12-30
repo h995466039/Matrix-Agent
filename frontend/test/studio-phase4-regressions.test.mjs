@@ -143,7 +143,7 @@ test('automation UI blocks formal runs for disabled tasks and flags active runs'
   )
   assert.match(
     automationFormalRunBlockReason({ automationsEnabled: false, itemEnabled: true }) ?? '',
-    /未开启自动化能力/,
+    /未开启自动化功能/,
   )
   assert.equal(isAutomationRunActive('queued'), true)
   assert.equal(isAutomationRunActive('running'), true)

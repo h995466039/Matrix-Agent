@@ -719,7 +719,10 @@ async function main() {
     const session = makeSession('AGS-PHASE12-004')
     await installAgentSessionMock(page, { session })
     await openSession(page, session.id)
-    await page.getByRole('tab', { name: '终端', exact: true }).click()
+    await page
+      .getByRole('tablist', { name: 'Agent 会话视图' })
+      .getByRole('tab', { name: '终端', exact: true })
+      .click()
     await page.locator('.cf-terminal-host .xterm').waitFor({ state: 'visible' })
     await page.waitForFunction(() => {
       const text = document.querySelector('.cf-terminal-toolbar small')?.textContent ?? ''
@@ -865,7 +868,10 @@ async function main() {
 
     await page.reload({ waitUntil: 'domcontentloaded' })
     await page.locator('.cf-session-view').waitFor({ state: 'visible' })
-    await page.getByRole('tab', { name: '终端', exact: true }).click()
+    await page
+      .getByRole('tablist', { name: 'Agent 会话视图' })
+      .getByRole('tab', { name: '终端', exact: true })
+      .click()
     await page.locator('.cf-terminal-host .xterm').waitFor({ state: 'visible' })
     assert.equal(
       await page.locator('.cf-terminal-toolbar').getByText('13px', { exact: true }).count(),

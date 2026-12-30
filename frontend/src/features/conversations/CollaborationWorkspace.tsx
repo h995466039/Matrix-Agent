@@ -862,7 +862,7 @@ function SwarmRunView({
     return (
       <div className="v5-collab-empty">
         <Activity size={22} />
-        <p>{t(locale, '当前筛选下没有成员或步骤。调整筛选查看真实投影。', 'No members or steps match the current filter.')}</p>
+        <p>{t(locale, '当前筛选下没有成员或步骤。请调整筛选条件。', 'No members or steps match the current filter.')}</p>
       </div>
     )
   }
@@ -1294,7 +1294,7 @@ function NodeInspector({
             <small>{node.attempts.length ? `${node.attempts.length}` : t(locale, '未记录', 'Not recorded')}</small>
           </div>
           {attempts.length === 0 ? (
-            <p className="v5-muted-line">{t(locale, '尚无执行尝试；不会显示模拟运行进度。', 'No attempt recorded; simulated progress is never shown.')}</p>
+            <p className="v5-muted-line">{t(locale, '暂无执行记录。', 'No execution attempts yet.')}</p>
           ) : (
             <div className="v5-inspect-attempts">
               {attempts.map((attempt) => (

@@ -207,7 +207,7 @@ export function buildStarterPrompts(selectedProjects: unknown): StarterPrompt[] 
     return [
       { id: 'inspect-changes', text: `检查 ${count} 个项目的当前改动和风险` },
       { id: 'map-entry-points', text: `梳理 ${count} 个项目的调用关系与入口` },
-      { id: 'plan-tests', text: `为 ${count} 个项目制定联调与测试计划` },
+      { id: 'plan-tests', text: `为 ${count} 个项目制定联调与验收计划` },
     ]
   }
 
@@ -216,13 +216,13 @@ export function buildStarterPrompts(selectedProjects: unknown): StarterPrompt[] 
     return [
       { id: 'inspect-changes', text: `检查 ${target} 当前改动和风险` },
       { id: 'map-entry-points', text: `梳理 ${target} 的结构与关键入口` },
-      { id: 'plan-tests', text: `为 ${target} 制定实施与测试计划` },
+      { id: 'plan-tests', text: `为 ${target} 制定实施与验收计划` },
     ]
   }
 
   return [
     { id: 'inspect-changes', text: '分析报错和排查步骤' },
     { id: 'map-entry-points', text: '解释一段代码' },
-    { id: 'plan-tests', text: '拆解需求和测试计划' },
+    { id: 'plan-tests', text: '拆解需求并安排实施步骤' },
   ]
 }

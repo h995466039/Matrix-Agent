@@ -346,8 +346,8 @@ export function EvidencePlanTab({
         title={t(locale, '证据文件', 'Evidence files')}
         subtitle={t(
           locale,
-          '只读登记快照；快照过期返回 410 EVIDENCE_EXPIRED。',
-          'Read-only registered snapshots; expired snapshots return 410 EVIDENCE_EXPIRED.',
+          '只读证据快照；快照过期后请重新读取。',
+          'Read-only registered snapshots; reload an expired snapshot.',
         )}
       >
         <div className="studio-p1-grid">
@@ -356,7 +356,7 @@ export function EvidencePlanTab({
             hint={
               members.length > 0
                 ? t(locale, '来自会话成员：点选输入框可从候选中选择。', 'From conversation members: choose from suggestions.')
-                : t(locale, '会话投影尚未加载成员。', 'Conversation members are not loaded yet.')
+                : t(locale, '会话数据尚未加载成员。', 'Conversation members are not loaded yet.')
             }
           >
             <input
@@ -439,7 +439,7 @@ export function EvidencePlanTab({
         ) : null}
         {files?.nextCursor ? (
           <p className="studio-p1-hint">
-            {t(locale, `还有更多文件，nextCursor=${files.nextCursor}。`, `More files exist, nextCursor=${files.nextCursor}.`)}
+            {t(locale, '还有更多文件可读取。', 'More files are available.')}
           </p>
         ) : null}
 
@@ -486,12 +486,12 @@ export function EvidencePlanTab({
         title={t(locale, '尝试 Diff 与记录', 'Attempt diff & records')}
         subtitle={t(
           locale,
-          'Diff 需要 path（上方输入）与 patchHash；记录按 seq 显示。',
-          'Diff needs path (above) and patchHash; records are shown by seq.',
+          '加载 Diff 需要上方路径与补丁哈希；记录按序号显示。',
+          'Diff requires the path above and a patch hash; records are shown by sequence.',
         )}
       >
         <div className="studio-p1-grid">
-          <Field label="patchHash" hint={t(locale, '来自变更条目 payload.patchHash 或证据摘要。', 'From the change item payload.patchHash or evidence digest.')}>
+          <Field label="patchHash" hint={t(locale, '来自变更记录中的补丁哈希或证据摘要。', 'From the change record patch hash or evidence digest.')}>
             <input
               value={patchHash}
               onChange={event => setPatchHash(event.target.value)}
@@ -501,7 +501,7 @@ export function EvidencePlanTab({
         </div>
 
         {attempts.length === 0 ? (
-          <p className="studio-p1-empty">{t(locale, '会话投影中没有尝试记录。', 'No attempts in the conversation projection.')}</p>
+          <p className="studio-p1-empty">{t(locale, '会话中没有尝试记录。', 'No attempts in this conversation.')}</p>
         ) : (
           <ul className="studio-p1-list" aria-label={t(locale, '尝试列表', 'Attempt list')}>
             {attempts.map((attempt, index) => {
@@ -595,7 +595,7 @@ export function EvidencePlanTab({
             </div>
             {diff.nextCursor ? (
               <p className="studio-p1-hint">
-                {t(locale, `Diff 已截断，nextCursor=${diff.nextCursor}。`, `Diff truncated, nextCursor=${diff.nextCursor}.`)}
+                {t(locale, 'Diff 内容已截断。', 'Diff truncated.')}
               </p>
             ) : null}
           </div>
@@ -609,7 +609,8 @@ export function EvidencePlanTab({
               <span>run {records.runId}</span>
               <span>{records.complete ? t(locale, '尝试已结束', 'attempt finished') : t(locale, '尝试进行中', 'attempt in flight')}</span>
               <span>
-                {records.records.length} {t(locale, '条', 'records')} · hasMore {String(records.hasMore)} · nextAfter {records.nextAfter}
+                {t(locale, `${records.records.length} 条记录`, `${records.records.length} records`)}
+                {records.hasMore ? t(locale, ' · 还有更多记录', ' · more available') : ''}
               </span>
             </div>
             {records.records.length === 0 ? (
@@ -642,8 +643,8 @@ export function EvidencePlanTab({
         title={t(locale, '退回方案（只读调查）', 'Return plan (read-only investigation)')}
         subtitle={t(
           locale,
-          '仅当前未授权方案可退回；使用最新投影里的会话修订。',
-          'Only the current unauthorized plan can be returned; uses the latest projected conversation revision.',
+          '仅当前未授权方案可退回；提交时会校验最新会话修订。',
+          'Only the current unauthorized plan can be returned; the latest conversation revision is checked on submit.',
         )}
         actions={
           plan ? (
@@ -662,7 +663,7 @@ export function EvidencePlanTab({
             <span className="studio-p1-mono">{shortHash(plan.digest)}</span>
           </div>
         ) : (
-          <p className="studio-p1-empty">{t(locale, '当前会话投影没有待审方案。', 'No pending plan in the current projection.')}</p>
+          <p className="studio-p1-empty">{t(locale, '当前会话没有待审方案。', 'No pending plan in the current conversation.')}</p>
         )}
         <div className="studio-p1-grid">
           <Field label="planId">
@@ -704,9 +705,6 @@ export function EvidencePlanTab({
           >
             {returnBusy ? t(locale, '提交中…', 'Submitting…') : t(locale, '退回方案', 'Return plan')}
           </button>
-          <span className="studio-p1-hint">
-            expectedConversationRevision = {revision}
-          </span>
         </div>
         <ErrorNotice message={returnError} />
         <OkNotice message={returnOk} />
@@ -780,13 +778,12 @@ export function EvidencePlanTab({
           >
             {retryBusy ? t(locale, '提交中…', 'Submitting…') : t(locale, '提交只读重试', 'Queue read-only retry')}
           </button>
-          <span className="studio-p1-hint">expectedConversationRevision = {revision}</span>
         </div>
         <ErrorNotice message={retryError} />
         <OkNotice message={retryOk} />
       </Section>
 
-      {!projection ? <LoadingLine>{t(locale, '会话投影加载中，字段可手动填写。', 'Conversation projection loading; fields remain editable.')}</LoadingLine> : null}
+      {!projection ? <LoadingLine>{t(locale, '会话数据加载中，字段仍可编辑。', 'Conversation data loading; fields remain editable.')}</LoadingLine> : null}
     </div>
   )
 }

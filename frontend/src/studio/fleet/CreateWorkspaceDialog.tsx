@@ -219,7 +219,7 @@ export default function CreateWorkspaceDialog({
         ) : null}
         <CfField
           label="交换目录父目录（可选）"
-          hint="留空时由后端在 dataDir 下生成默认安全交换目录。"
+          hint="留空时自动生成默认交换目录。"
         >
           <input
             className="cf-input cf-mono"

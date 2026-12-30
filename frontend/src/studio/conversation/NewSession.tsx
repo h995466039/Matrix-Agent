@@ -34,7 +34,7 @@ const START_ACTIONS: Array<{
 const STARTER_ACTIONS = {
   'inspect-changes': { icon: GitCompare, label: '检查改动与风险', emptyIcon: Bug, emptyLabel: '排查报错' },
   'map-entry-points': { icon: Network, label: '梳理调用关系', emptyIcon: CodeXml, emptyLabel: '解释代码' },
-  'plan-tests': { icon: ListChecks, label: '制定测试计划', emptyIcon: ListChecks, emptyLabel: '拆解需求' },
+  'plan-tests': { icon: ListChecks, label: '制定实施计划', emptyIcon: ListChecks, emptyLabel: '拆解需求' },
 }
 
 const GROUP_QUERY: Record<'agent' | 'bot' | 'team', string> = {
