@@ -5,15 +5,15 @@
 <h1 align="center">Matrix Agent</h1>
 
 <p align="center">
-  <strong>多项目、多仓库、多 Agent 协作工作台。</strong><br />
-  System One 模型辅助判断，协调员负责编排与分发，隔离 worktree 执行，验收门收口。
+  <strong>本地运行的多仓库、多 Agent 协作工作台</strong><br />
+  用一条工程任务协调多个仓库，在同一张任务图里跟踪分工、依赖和验收证据。
 </p>
 
 <p align="center">
   <a href="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-4f7cff?style=flat-square"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-4f7cff?style=flat-square" alt="Platform: Windows | macOS" /></a>
   <a href="https://img.shields.io/badge/Tauri-2-7b6cf5?style=flat-square"><img src="https://img.shields.io/badge/Tauri-2-7b6cf5?style=flat-square" alt="Tauri 2" /></a>
   <a href="https://img.shields.io/badge/Node.js-%E2%89%A524.9-339933?style=flat-square"><img src="https://img.shields.io/badge/Node.js-%E2%89%A524.9-339933?style=flat-square" alt="Node.js >= 24.9" /></a>
-  <a href="https://img.shields.io/badge/version-0.2.0%20candidate-7b6cf5?style=flat-square"><img src="https://img.shields.io/badge/version-0.2.0%20candidate-7b6cf5?style=flat-square" alt="Version 0.2.0 candidate" /></a>
+  <a href="https://github.com/h995466039/Matrix-Agent/releases/tag/v0.2.0"><img src="https://img.shields.io/badge/release-v0.2.0-7b6cf5?style=flat-square" alt="Release v0.2.0" /></a>
   <a href="https://github.com/h995466039/Matrix-Agent/actions/workflows/ci.yml"><img src="https://github.com/h995466039/Matrix-Agent/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" /></a>
   <a href="https://github.com/h995466039/Matrix-Agent/actions/workflows/desktop-release.yml"><img src="https://github.com/h995466039/Matrix-Agent/actions/workflows/desktop-release.yml/badge.svg?branch=main" alt="Desktop Release" /></a>
   <a href="https://h995466039.github.io/Matrix-Agent/"><img src="https://img.shields.io/badge/%E4%BB%8B%E7%BB%8D%E9%A1%B5-online-4f7cff?style=flat-square" alt="介绍页 online" /></a>
@@ -21,150 +21,166 @@
 
 <p align="center">
   <a href="https://h995466039.github.io/Matrix-Agent/"><strong>介绍页</strong></a> ·
-  <a href="https://h995466039.github.io/Matrix-Agent/#workbench">16 秒演示</a> ·
-  <a href="https://github.com/h995466039/Matrix-Agent/releases"><strong>下载桌面版</strong></a> ·
-  <a href="#方案全景">方案</a> ·
-  <a href="#system-one-辅助决策与分发">System One</a> ·
+  <a href="https://h995466039.github.io/Matrix-Agent/#workbench">操作录屏</a> ·
+  <a href="https://github.com/h995466039/Matrix-Agent/releases/latest"><strong>下载桌面版</strong></a> ·
   <a href="#快速开始">快速开始</a> ·
+  <a href="#方案全景">跨仓任务流</a> ·
+  <a href="#system-one-辅助决策与分发">System One</a> ·
   <a href="#文档">文档</a>
 </p>
 
 <p align="center">
-  <img src="site/assets/og.png" width="100%" alt="Matrix Agent — 多项目、多仓库、多 Agent 协作工作台" />
+  <a href="https://h995466039.github.io/Matrix-Agent/#workbench"><img src="site/assets/screenshots/collaboration.webp" width="100%" alt="订单退款任务。中间是协调员的分工和验收条件，右侧任务图展示 Laya 建议、三个仓库的调查与执行依赖，底栏展示运行主机的资源占用。" /></a>
 </p>
 
-Matrix Agent 是一个本地运行的多项目、多仓库、多 Agent 协作工作台。它想解决的不是“让一个 Agent 改一个文件”，而是真实团队里跨仓任务最难的两步：**判断该做什么、该分给谁**。
+**一笔退款，三个仓库。** 用户在订单页提交申请，订单服务生成退款单，支付服务处理回调。要验证重复提交只产生一笔退款，三个仓库的改动和联调结果都得对得上。
 
-- **协作空间**把多个本地 Git 仓库编成同一个任务上下文。每个成员项目有自己的分支和 worktree，也可以为每个成员创建独立 linked worktree；工具按成员项目校验权限。
-- **System One 决策模型**默认使用本机 Laya Multilingual，辅助协调员选择仓库、拆分任务、分配角色及复核交付证据。可切换到自建 Laya、TypeSafe Jev 或兼容服务。
-- **协调员**把判断落成计划、跨仓契约与步骤，把任务分发给对应 Agent 会话或新启动的 worker；执行层用 **Collab 的 Run / Task / Message / Dispatch / Worker / Gate** 组织任务板和协作消息。
-- **隔离 worktree、跨仓契约、联合测试与交付门禁**负责收口。签收只冻结交付记录，不合并、不推送。
+在 Matrix Agent 中，选择相关项目并把任务交给 Matrix。默认启用的 **System One** 使用本机 **Laya Multilingual** 辅助选仓和拆分。协调员汇总只读调查，列出步骤、依赖和跨仓契约。你确认计划后，Agent 在隔离工作树中执行。右侧协作图随任务展开，点选节点可以查看建议、实际分工和复核结果。
 
-读写文件、终端、浏览器、SSH、MCP、插件这些是配套工具，不是这套方案的主线。
+## 快速开始
+
+### 直接下载桌面版
+
+| 平台 | v0.2.0 下载 | 启动方式 |
+| --- | --- | --- |
+| Windows 10/11 x64 | [便携 ZIP](https://github.com/h995466039/Matrix-Agent/releases/download/v0.2.0/Matrix-Agent_0.2.0_x64-portable.zip) · [安装程序](https://github.com/h995466039/Matrix-Agent/releases/download/v0.2.0/Matrix.Agent_0.2.0_x64-setup.exe) | 便携版解压到可写目录，双击 `Matrix Agent.exe`。需要 WebView2 Runtime |
+| macOS 13.5+ | [Apple Silicon DMG](https://github.com/h995466039/Matrix-Agent/releases/download/v0.2.0/Matrix.Agent_0.2.0_aarch64.dmg) · [Intel DMG](https://github.com/h995466039/Matrix-Agent/releases/download/v0.2.0/Matrix.Agent_0.2.0_x64.dmg) | 选择对应芯片的安装包，打开 DMG，将应用拖入「应用程序」 |
+
+桌面版内置 Node.js 和 `matrix` CLI。管理仓库需要支持 `git worktree` 的 Git。Windows 安装包未签名，macOS 使用临时签名且未经公证。发布页提供各文件的 SHA-256 校验值。[发行说明与校验值](https://github.com/h995466039/Matrix-Agent/releases/tag/v0.2.0)
+
+### 从源码运行
+
+安装 Node.js 24.9.0 或更高版本和 Git，然后执行以下命令。
+
+```bash
+git clone https://github.com/h995466039/Matrix-Agent.git
+cd Matrix-Agent
+npm install
+npm run setup
+npm start
+```
+
+首次启动会自动构建。打开 [本机工作台](http://127.0.0.1:4080)。开发时可用 `npm run dev` 同时启动后端（4080）和 Vite（5173）。
+
+### 第一次使用
+
+| 你想做什么 | 如何开始 |
+| --- | --- |
+| 普通对话 | 默认模型为 DeepSeek V4.1 Flash（Magpie），使用前启动本机 Magpie 代理 `http://127.0.0.1:3425/v1`。也可选择已登录的 OpenCode Go，或在「设置 → 智能与模型 → 供应商」保存自己的服务，依次点击「检查连接」「探测模型」「导入所选」 |
+| 跨仓工程任务 | 安装并配置 PI、DSH 或符合要求的 OpenCode v2。添加本地 Git 项目，选择本次涉及的仓库和 Matrix，使用「工程任务」发送目标。先核对范围和计划，再授权执行 |
+| 使用决策模型 | 默认使用内置 Laya，首次需要判断时自动准备依赖和权重。在「设置 → 智能与模型 → System One」可提前点击「检查连接」，或为不同空间选择模型和模式 |
 
 ## 方案全景
 
+以订单退款为例，把 WEB、API、PAY 加入同一个协作空间。可以先发起只读调查，确认谁负责生成退款单、谁负责处理重复回调，再决定改动范围。
+
+> 请调查订单详情页到原路退款的完整链路。梳理 WEB、API 和 PAY 各自要改的地方，给出防止重复退款的接口约定、执行顺序和验收用例。先只读调查，等我确认计划。
+
 ```mermaid
 flowchart TB
-  subgraph SPACE["协作空间 · 多项目成员"]
-    R1["matrix-relay"] --- R2["docs-site"] --- R3["api-gateway"]
-  end
-
-  TASK["任务：目标、范围、成员仓库"]
-  SO["System One 模型<br/>choice / score / noul"]
-  COORD["协调员"]
-  PLAN["计划 · 步骤 · 跨仓契约"]
-  DISPATCH["分发：Agent 会话 / Worker"]
-  WT["隔离 linked worktree × N"]
-  COLLAB["Collab<br/>Run / Task / Message / Dispatch / Worker / Gate"]
-  VERIFY["契约冻结 · 联合测试 · 交付门禁"]
-  DELIVERY["交付修订 vN"]
-  HUMAN["人工签收 · 只冻结记录"]
-
-  SPACE --> TASK
-  TASK --> SO
-  SO -->|类型化答案 · 概率 · 置信度| COORD
-  COORD --> PLAN
-  PLAN --> DISPATCH
-  DISPATCH --> WT
-  WT --> COLLAB
-  COLLAB --> VERIFY
-  VERIFY --> DELIVERY
-  DELIVERY --> HUMAN
-  COORD -. 低置信度 / 高风险 .-> HUMAN
+  TASK["订单退款 · 选定 WEB / API / PAY"] --> COORD["Matrix 协调员"]
+  SO["System One · 默认本机 Laya"] -. "选仓、角色与拆分建议" .-> COORD
+  COORD --> WEB["WEB · 订单页与进度显示"]
+  COORD --> API["API · 退款申请与查询"]
+  COORD --> PAY["PAY · 支付回调与去重"]
+  WEB & API & PAY --> PLAN["汇总只读调查 · 确认接口契约和计划"]
+  PLAN -->|授权执行| EXEC["按依赖分发到隔离工作树"]
+  EXEC --> VERIFY["联调验证 · 交付门禁"]
+  SO -. "复核步骤报告与验收证据" .-> VERIFY
+  VERIFY --> DELIVERY["交付修订 · 人工签收"]
 ```
 
 ## 多项目协作空间
 
-- **空间是任务的边界**：协作空间绑定一组已注册的本地项目；任务属于空间，带上目标、范围、意图和成员仓库。分析、计划、步骤、契约和交付证据都按成员项目汇总。
-- **每个成员有自己的执行环境**：成员项目保留自己的分支与 worktree；空间可以按成员开启独立 linked worktree（`treeMode=space`），Workspace 进一步支持 1:N 工作树和每个 Agent 独立工作树。
-- **跨仓契约**：一个仓库对另一个仓库的接口约定（主题、版本、期望、冻结状态）会随计划对齐；下游派发前会检查上游契约是否有效，冲突会被挡下或升级给人。
-- **联合测试与交付门禁**：多个仓库的改动需要按提交准备快照并运行联合测试；交付前重算门禁，检查在途作业、验证结果、待办和契约状态，再由人签收。
-- **权限按成员校验**：会话与工具调用只对当前任务的成员项目生效，非成员项目会被拒绝；空间具备独立的交换目录和证据汇总。
+- **限定任务范围**。空间管理一组本地仓库。每轮任务可以只选其中几个，工具权限按成员项目校验。明确指定的项目、负责人和只读要求优先。
+- **从工作树进入会话**。在 Git 面板的「本地工作树」中选择「在此树开始会话」或「打开关联会话」。编辑器、终端和工具使用会话绑定的目录，审批时可以核对操作位置。切换会话会保留草稿，编辑器会提示磁盘变更冲突。
+- **按版本协作**。空间可以为成员创建独立 linked worktree。协调员将跨仓接口的版本、上下游和验收条件写进计划，下游执行前检查契约状态。空间配置发生变化时，重新核对受影响的计划。
 
 ## System One 辅助决策与分发
 
-首次启动默认启用 **Laya Multilingual · 辅助决策**。桌面对话右侧的「详情 → 协作」展示当前模型、分工建议、协调员实际选仓、执行步骤和交付状态。窄屏可从工作台打开。普通对话期间模型待命。
+对话模型、工程执行引擎和 System One 决策模型分别配置。开启 System One 后，桌面对话默认打开「详情 → 协作」。新会话显示主控和决策模型，普通回复期间 Laya 待命。团队工程任务启动后，右侧 DAG 显示模型建议、协调员实际选仓、并行调查、执行依赖和交付状态。窄屏可从工作台打开协作面板。
 
-首次提交团队工程任务、触发 Collab 分工或复核、在「设置 → 智能与模型 → System One」点击「检查连接」时，后台自动准备独立 Python 环境及 Laya 0.7.1 多语权重。Windows x64 实测缓存约 1.4 GB。安装期间由原协调员继续处理，准备完成后可离线推理。设置 `MATRIX_STUDIO_LAYA_CACHE` 可指定缓存根目录，默认使用 `~/.cache/matrix-agent/laya`。`MATRIX_STUDIO_LAYA_AUTOINSTALL=0` 仅使用已安装的模型。
+| 能力 | 在工作台中如何使用 |
+| --- | --- |
+| 建议分工 | 对未指派的 Collab 任务推荐空闲参与者。点「按建议派发」预填收件人，核对后发送 |
+| 匹配执行者 | 展开建议查看项目、能力、工作树、历史结果和当前负载。信心不足时显示「规则推荐」 |
+| 复核子任务 | 对照需求覆盖、验证证据、结果一致性检查每份报告。交付后逐项查看直接证据、间接证据、缺失和冲突 |
+| 执行提醒 | 派发超时、同一任务连续失败两次，或执行中连续五分钟没有进展时，定位到对应任务或步骤。等待审批、阻塞和暂停期间抑制停滞提醒 |
 
-窗口底栏显示运行主机的 CPU、内存和显存用量，点击可查看容量与占用明细。托管 Laya 启动时显示加载提示，就绪后显示进程驻留内存，已计入整机内存。Windows x64 实测约 1.6 GiB，实际用量随环境和负载变化。
+### 模型与运行模式
 
-Collab 任务板会根据项目、技能、历史结果和空闲情况自动推荐参与者。展开建议查看依据，点击「按建议派发」核对后发送。执行结果回传后可查看需求覆盖、验证证据和结果一致性。团队工程对话在右侧任务图显示步骤复核。执行中连续 5 分钟没有进展或同一任务连续失败 2 次时，界面会提示排查。
+在「设置 → 智能与模型 → System One」选择全局默认，也可为单个空间覆盖。**辅助决策**把有效建议交给协调员。**仅观察**调用模型并记录结果供对照。**关闭**停用该范围的判断。模型不可用或判断不确定时，协调员按原流程继续。远端调用需要显式选择远端配置。
 
-可以按空间改用自建 Laya、Jev 或其他兼容 `POST /v1/systemone` 的服务，选择仅观察或关闭。远端凭据通过后端环境变量按名称绑定。例如 `TEAM_JEV` 对应 `MATRIX_STUDIO_SYSTEM_ONE_API_KEY_TEAM_JEV` 与 `MATRIX_STUDIO_SYSTEM_ONE_URL_TEAM_JEV=https://api.typesafe.ai/v1`。配置和协议示例见 [开发规格](docs/system-one/SPEC.md)。
+| 连接方式 | 配置 |
+| --- | --- |
+| 内置 Laya（默认） | 本机管理 Laya 0.7.1 Multilingual，按需启动，准备完成后可离线推理 |
+| 自建 Laya | 填写服务基址和模型 ID，例如 `http://127.0.0.1:8000/v1` 与 `multilingual` |
+| TypeSafe Jev 或兼容服务 | 选择 Jev 预设或支持 `POST /v1/systemone` 的服务，填写模型 ID 和凭据名称。以 `TEAM_JEV` 为例，在后端设置 `MATRIX_STUDIO_SYSTEM_ONE_API_KEY_TEAM_JEV` 和 `MATRIX_STUDIO_SYSTEM_ONE_URL_TEAM_JEV=https://api.typesafe.ai/v1` |
 
-| 决策点 | 问题类型 | 示例 | 协调员怎么用 |
-|---|---|---|---|
-| 任务分诊与拆分 | `choice` | 单仓、并行调查、跨仓契约、故障定位、澄清 | 核对任务范围与依赖 |
-| 参与仓库与角色 | `noul` / `choice` | 哪些已选项目负责调查、实施或核对 | 结合原目标与负责人复核分发 |
-| 风险 | `noul` | 是否涉及高风险操作 | 增加风险核查 |
-| 交付复查 | `choice` | 直接或间接证据、缺证、冲突 | 辅助人工判断证据是否充分 |
+远端服务在辅助和观察模式下都会接收脱敏后的任务目标、项目和 Agent 能力摘要、报告片段及验收摘要，可能产生费用。[协议、请求示例与配置约束](docs/system-one/SPEC.md)
 
-System One 使用经过筛选的任务摘要和候选信息。服务离线、答案不可靠时，协调员按原流程继续。本机推理失败时不会自动切到云端。执行、授权和签收由已有控制面处理。
+### 首次加载与资源占用
+
+首次团队工程任务、Collab 分工或复核、手动检查连接都可以触发本机安装。后台联网准备独立 Python 环境和权重，期间协调员继续处理任务。底栏显示「安装中」「启动中」，就绪后可查看 Laya 的驻留内存。
+
+- Windows x64 实测缓存约 **1.4 GB**，运行后额外占用约 **1.6 GiB** 内存，实际用量随环境变化。内置 Laya 使用 CPU 推理，其内存已计入整机用量。
+- 点击窗口底栏查看运行主机的 CPU、内存和显存明细。Apple Silicon 使用统一内存，专用显存读数取决于系统和驱动。
+- 缓存默认位于 `~/.cache/matrix-agent/laya`。用 `MATRIX_STUDIO_LAYA_CACHE` 指定缓存根目录，或用 `MATRIX_STUDIO_LAYA_AUTOINSTALL=0` 仅使用已安装的模型。
 
 ## 协调与任务分发
 
 ### 任务级：从系统判断到计划与派发
 
-1. **任务进入空间**：成员仓库与目标确定，协调员开始处理。
-2. **System One 分诊**。给出任务类型、参与仓库、角色、风险与拆分建议。
-3. **仓库分析与契约对齐**：先只读分析；需要多个仓库参与时，接口约定形成契约并随计划对齐。
-4. **生成计划与步骤**：步骤标明目标仓库、访问级别、依赖与验收方式；计划通过摘要和版本绑定这次执行。
-5. **分发执行**：步骤派给对应仓库的 Agent 会话或新 worker，在各自的隔离 worktree 里执行；测试真实运行，失败如实记录。
-6. **验证与交付**：联合测试、契约冻结和门禁通过后形成交付修订；签收只冻结本地记录，合并、推送、发布仍由人决定。
+1. 协调员结合本轮范围与 System One 建议，分发只读调查，汇总各仓库的改动点和依赖。
+2. 计划列出目标仓库、步骤、权限、跨仓契约和验收方式。授权绑定计划版本与摘要。
+3. 执行者按依赖在隔离工作树中工作。以退款为例，API 定义退款接口，PAY 处理重复回调，WEB 按约定展示进度。
+4. 联合测试按提交准备快照。交付门禁检查在途作业、验证结果、待办和契约状态。返工会生成新修订。
 
 ### 执行级：Collab 与 Agent Session
 
-- **Collab**：`Run` 组织一次多 Agent 协作；`Task` 是任务板条目；`Message` 是参与者之间/人工的消息；`Dispatch` 把任务派给已有会话或按任务启动新 Worker；`Gate` 是可选的人工或指定会话决策点。
-- **收件箱与等待语义**：发给 Agent 的消息支持 `wait`，等目标会话处理完再继续；派发结果与 `autoSettle` 状态持久化。
-- **Agent Session**：PI、DSH、OpenCode v2、Claude Code、Codex、Gemini CLI 和自定义 CLI 统一为会话，支持 chat / terminal、排队、steer、等待、停止、重启；每个会话有独立控制令牌，与 operator 令牌分开。
-- **单 Agent 也可以**：小任务直接由一个 Agent 完成，沿用隔离 worktree、权限和交付记录；多 Agent 只在需要并行、跨仓或分角色验收时使用。
+- **Collab** 用 `Run` 组织协作，`Task` 记录任务，`Message` 传递消息。`Dispatch` 可派给已有会话或新建 Worker，`Gate` 交给指定会话或人工决策。
+- **收件箱**支持 `wait`，允许发送方等待目标会话处理完毕。系统持久化派发结果和 `autoSettle` 状态。
+- **Agent Session** 支持对话、终端、排队、引导、等待、停止和重启。每个会话拥有独立控制令牌。单个 Agent 也可独立完成任务。
 
 ## 隔离执行与验收
 
-- **只读规划在前**：引擎先在只读权限下读仓库、产出步骤和验收方式；OpenCode v2 的只读隔离会拒绝 `edit` / `shell`，只允许 `read` / `grep` / `glob` / `list`。
-- **改动只在隔离 worktree**：每次执行落在独立 linked worktree；worktree 失效直接报错，不回退主工作树。写锁避免同一项目被多个执行者同时修改。
-- **交付是修订而不是总结**：每次交付保存 Diff、文件清单、测试结果、契约状态和决定记录；可以返工生成新修订，也可以导出交接包。
-- **签收不等于合并**：签收只冻结当前修订和证据，不自动 merge、push 或发布。PR / MR 只在确认弹层放行后交给系统 `gh` / `glab` 创建。
+- 工程任务先只读规划。OpenCode v2 的只读隔离允许 `read`、`grep`、`glob`、`list`，拒绝 `edit` 和 `shell`。
+- 工程写入使用隔离工作树。工作树失效时停止执行，写锁避免同一项目被多个执行者同时修改。
+- 每份交付修订保存 Diff、文件清单、验证结果、契约状态和决定记录，可导出交接包。签收只冻结当前修订与证据，合并、推送和发布另行决定。创建 PR / MR 需先确认，再调用 `gh` / `glab`。
 
 ## 引擎与模型
 
-- 本机引擎：PI、DeepSeek Harness、OpenCode、Claude Code、Codex、Gemini CLI 与自定义 CLI，统一探测版本、可用状态与能力，可在 Agents 页面管理。
-- 模型接入：OpenAI 兼容 Chat Completions（`openai-compatible`）和 Responses（`openai-responses`）双协议，连接测试、模型探测与导入统一走 `GET /models`；也支持本机 OpenCode Go 与 `low` / `medium` / `high` 推理强度。
-- 不管底层用哪个引擎或模型，权限、审批、审计、任务板和交付记录的规则一致。
+- 「智能体 · Agents」管理 PI、DeepSeek Harness、OpenCode、Claude Code、Codex、Gemini CLI 与自定义 CLI 会话。可用的工程任务路线取决于本机引擎能力。
+- 「供应商」支持 OpenAI 兼容 Chat Completions 和 Responses，使用 `GET /models` 探测并导入模型。也可使用本机 OpenCode Go 登录，选择支持的推理强度。
 
 ## 配套能力
 
-- **权限与审计**：四档会话权限（询问批准 / 接受编辑 / 替我批准 / 完全访问），时间线与 `Ctrl+I` 跨会话待办审批，脱敏审计记录，62 个 `studio_*` 受控工具。
-- **编辑器与调试**：Monaco 编辑器接入外部 LSP（Python / Java / Go / Rust / TypeScript / JavaScript），测试面板识别 npm test、pytest、go test、cargo test，带 Node Inspector 断点调试。
-- **终端、浏览器与 SSH**：真实 PTY 终端 + xterm；内嵌 Edge/Chrome 浏览器支持多标签、Console / Network；SSH 工作台基于系统 OpenSSH，支持远程文件、worktree 与端口转发。
-- **图片与附件**：图片粘贴、查看、标注与多轮图片历史；文本/代码附件内联，附件正文不写入时间线或后续历史。
-- **自动化与扩展**：自定义 RRULE（IANA 时区）、运行前真实预检与失败重试；真实 MCP 客户端（stdio / HTTP、工具同步与调用、资源与提示词）；本地声明式插件市场；从 Orca 只读导入项目、供应商、SSH、Bot 与自动化。
-- **Windows / macOS 桌面与 CLI**：Tauri 2 在 Windows 上打包便携 ZIP 与 NSIS 安装包，在 macOS 上生成 Apple Silicon / Intel 双架构 DMG；内置 Node 与零额外依赖的 `matrix` CLI。GitHub Actions 自动构建，推 `v*` 标签发布 Release。
-- **本地优先**：控制面只监听 `127.0.0.1:4080`，数据保存在本机 SQLite；外部密钥只用 `env:MATRIX_STUDIO_KEY_<NAME>` 引用；子进程环境过滤、日志脱敏与进程树清理。
+- **权限与审计**。会话可选询问批准、接受编辑、替我批准、完全访问。用 `Ctrl+I` 集中处理跨会话待办，工具调用写入脱敏审计。
+- **编辑与调试**。Monaco 接入本机 LSP，支持 Python、Java、Go、Rust、TypeScript 和 JavaScript。测试面板识别 npm、pytest、Go 和 Cargo，支持 Node Inspector 断点调试。
+- **终端、浏览器与 SSH**。内置 PTY 终端、Edge/Chrome 多标签工作台、Console 和 Network。系统 OpenSSH 支持远程文件、工作树和端口转发。
+- **图片与附件**。支持图片粘贴、标注和多轮图片历史。文本与代码附件正文随当前请求发送，历史记录保留引用。
+- **自动化**。按 IANA 时区设置 RRULE、预检和失败重试。可启用后台常驻守护，在桌面退出后继续调度。SSH 远程项目支持派发前审批。
+- **扩展与导入**。通过 stdio / HTTP 连接 MCP 服务，调用工具、读取资源和提示词。支持本地声明式插件，以及从 Orca 只读导入项目、历史会话、供应商、SSH、Bot 和自动化等数据。
 
 ## 看它跑起来
 
 <p align="center">
-  <a href="site/assets/demo.gif"><img src="site/assets/demo-poster.webp" width="900" alt="点击播放 Matrix Agent 16 秒操作演示" /></a>
+  <a href="site/assets/demo.gif"><img src="site/assets/demo-poster.webp" width="900" alt="点击查看订单退款任务的协作图、计划和模型设置录屏" /></a>
 </p>
 
-<p align="center"><sub>点击画面播放 16 秒录屏（GIF）：新会话 → Agents 引擎目录 → 模型 → 会话权限 → 供应商 → Bots。截图与动图来自真实界面，使用隔离的演示数据。</sub></p>
+[在介绍页播放录屏](https://h995466039.github.io/Matrix-Agent/#workbench) · [查看动态 GIF](site/assets/demo.gif)
 
 ### 界面截图
 
-| Agents 引擎与会话入口 | 模型与供应商 |
-|---|---|
-| ![Agents](site/assets/screenshots/agents.webp) | ![模型目录](site/assets/screenshots/models.webp) |
-
-| 会话权限 | 目标驱动编排 |
-|---|---|
+| 任务计划与执行依赖 | System One 模型与空间配置 |
+| --- | --- |
+| ![团队计划](site/assets/screenshots/plan.webp) | ![System One 设置](site/assets/screenshots/system-one.webp) |
+| **运行主机资源与 Laya 内存** | **Collab 分工与复核** |
+| ![运行资源](site/assets/screenshots/resources.webp) | ![任务板](site/assets/screenshots/collab.webp) |
+| **会话权限** | **编排与自动化** |
 | ![权限](site/assets/screenshots/permissions.webp) | ![编排](site/assets/screenshots/orchestration.webp) |
 
-| Bots 与角色 | 技能库、MCP 与插件 |
-|---|---|
-| ![Bots](site/assets/screenshots/bots.webp) | ![技能库](site/assets/screenshots/library.webp) |
+截图和录屏来自 v0.2.0 工作台。退款任务、模型结果和资源读数使用示例数据。
 
 ## 架构
 
@@ -174,52 +190,29 @@ System One 使用经过筛选的任务摘要和候选信息。服务离线、答
         ▼
 本机控制面（Fastify 5 · 127.0.0.1:4080）
         ├─ 协作空间 / 任务 / 计划 / 契约 / 交付（SQLite WAL）
-        ├─ 协调员 + System One 决策模型
-        ├─ Collab 运行层：Run / Task / Message / Dispatch / Worker / Gate
-        ├─ Agent Session：PI / DSH / OpenCode / Claude / Codex / Gemini / 自定义 CLI
-        ├─ 模型接口：OpenAI Chat Completions / Responses / OpenCode Go
-        └─ 本机工具：Git · 隔离 worktree · PTY 终端 · 内嵌浏览器 · SSH · MCP
+        ├─ 协调员 + System One（内置 Laya / 自建服务 / Jev）
+        ├─ Collab 运行层（Run / Task / Message / Dispatch / Worker / Gate）
+        ├─ Agent Session（PI / DSH / OpenCode / Claude / Codex / Gemini / 自定义 CLI）
+        ├─ 对话模型（OpenAI Chat Completions / Responses / OpenCode Go）
+        └─ 本机工具（Git / 工作树 / PTY / 浏览器 / SSH / MCP）
 ```
 
 ```text
 .
-├─ backend/                 Node.js 控制面（Fastify + SQLite + 协作与 Studio 领域服务）
-├─ frontend/                React 19 控制台
-├─ cli/  bin/               matrix CLI（零新增依赖，只调用 REST API）
+├─ backend/                 Fastify、SQLite、协作与 Studio 领域服务
+│  └─ src/system-one/       模型适配、Laya 运行时、决策与复核
+├─ frontend/                React 19 控制台与协作图
+├─ cli/  bin/               matrix CLI，通过 REST API 连接控制面
 ├─ src-tauri/               Tauri 2 桌面壳（Rust）
 ├─ scripts/                 启动、构建、资源暂存、便携打包、Chromium 校验
 ├─ tests/                   CLI / UI / E2E / harness / 场景测试
 ├─ docs/                    产品、架构、接口、CLI、构建与验收文档
-├─ landing/                 GitHub Pages 介绍页源码（React + Tailwind CSS + Radix UI / shadcn 风格组件）
-├─ site/                    README 与介绍页共用的徽标、主视觉、截图与演示资源
+├─ landing/                 GitHub Pages 介绍页源码
+├─ site/                    README 与介绍页共用的徽标、主视觉、截图与录屏
 └─ .github/workflows/       CI / Desktop Release / Deploy Landing Page
 ```
 
-技术栈：Tauri 2 · Rust（`Cargo.lock` 要求 ≥ 1.94）· Node.js 24.9+ · TypeScript · Fastify 5 · `node:sqlite`（WAL）· React 19 · Vite 8 · Monaco · xterm.js。
-
-## 快速开始
-
-**环境要求**：Node.js `>= 24.9.0`（使用内置 `node:sqlite`）、支持 `git worktree` 的 Git。桌面打包额外需要稳定版 Rust；Windows 10/11 需要 WebView2 Runtime，macOS 需要 13.5 或更高版本。
-
-### 直接下载桌面版
-
-从 [Releases](https://github.com/h995466039/Matrix-Agent/releases) 下载 Windows x64 便携 ZIP、NSIS 安装包，或 macOS DMG（Apple Silicon / Intel）。便携版解压到可写目录后双击 `Matrix Agent.exe`，不需要系统预装 Node.js；macOS 当前为 ad-hoc 签名且未公证，首次打开可能需要在“系统设置 → 隐私与安全性”中允许。
-
-首次启动不会进入演示模式。默认会把本机 Magpie OpenCode Go 代理（`http://127.0.0.1:3425/v1`）登记为一个目标；也可以在「设置 → 供应商」接入自己的 OpenAI 协议服务，或让本机已登录的 OpenCode 作为模型入口。
-
-### 从源码运行
-
-```bash
-npm install
-npm run setup          # 安装 backend / frontend 依赖
-npm start              # 首次启动自动构建，访问 http://127.0.0.1:4080
-```
-
-开发模式（后端 4080 + Vite 5173）：
-
-```bash
-npm run dev
-```
+开发栈包括 Tauri 2、Rust（`Cargo.lock` 要求 ≥ 1.94）、Node.js 24.9+、TypeScript、Fastify 5、`node:sqlite`（WAL）、React 19、Vite 8、Monaco 和 xterm.js。
 
 ### 打包桌面版
 
@@ -250,34 +243,22 @@ npm run test:acceptance  # HTTP + Playwright 验收（首次需安装 Chromium�
 
 ## 适合什么情况
 
-**可能适合：**
-
-- 同时维护多个有关联的仓库，需要协调员判断哪些仓库参与、先后顺序和跨仓契约。
-- 任务很多，需要快速的类型分诊、优先级排序、风险判断和下一步分发建议。
-- 需要多 Agent 在各自隔离 worktree 并行执行，并且能保留交付记录和人工验收门。
-- 本机已经装了 PI、DSH、OpenCode，或有自己的 OpenAI 兼容服务，并愿意接入 System One 模型辅助决策。
-
-**可能不适合：**
-
-- 只在单仓库里改一个小文件，不需要多项目协作、分发、契约或验收门。
-- 只想要一个网页聊天工具或移动端 App（这个项目不做移动端）。
-- 希望安装后无需配置模型、外部 CLI 或 System One 服务就能完成所有工作。
-- 希望 Agent 自动合并、推送和发布，不需要人工确认。
-- 需要正式版的稳定承诺。当前是 0.2.0 候选版，桌面安装包尚未配置正式代码签名。
+- 维护有依赖关系的多个仓库，希望在动手前明确接口约定、执行次序和验收条件。
+- 多个 Agent 并行工作，需要通过独立工作树分隔改动，统一检查交付证据和审批。
+- 已有对话模型或本机工程引擎，希望在同一工作台管理项目、分工和结果复核。
 
 ## 当前限制
 
-- 默认决策模型在本机运行。选择远端服务后，辅助和观察模式都会发送受限摘要，按服务方条款计费。
-- OpenCode Go 和 HTTP 模型按各自账号与上游规则计费，附件正文会发往所选上游。
-- 完全访问模式只跳过当前会话的工具审批，不扩大工具目录；本地命令、终端、SSH 和浏览器工具不是系统沙箱。
-- 定时与重试依赖应用运行时，应用关闭期间不会触发；SSH 远程任务入口独立于本地 Studio 调度器。
-- Windows 安装包默认未签名，SmartScreen 可能提示；macOS 为 ad-hoc 签名且未公证，Gatekeeper 可能要求手动放行。请从可信来源下载并核对 SHA-256。
-- 0.2.0 候选版接口和界面仍可能调整；升级前请完全退出旧实例并备份完整的 `data/` 目录。
+- 本机控制面默认监听 `127.0.0.1:4080`，数据保存在本机 SQLite。外部引擎和对话模型需要各自配置，云端调用按服务方条款计费。
+- 完全访问模式跳过当前会话的工具审批。工具范围仍受现有权限限制，本地命令、终端、SSH 和浏览器操作直接作用于目标环境。
+- 定时与重试需要调度器运行。希望退出桌面后继续执行时，请开启并核对后台守护状态。
+- 升级前请退出旧实例并备份完整的数据目录。Windows 便携版的数据位于解压目录下的 `data/`。
 
 ## 文档
 
-- [0.2.0 候选版用户指南](docs/STUDIO_RELEASE.zh-CN.md)
-- [供应商试用指南（快速上手）](docs/STUDIO_QUICKSTART.zh-CN.md)
+- [System One 产品设计](docs/system-one/DESIGN.md) · [架构与适配器](docs/system-one/ARCHITECTURE.md) · [开发规格与验收标准](docs/system-one/SPEC.md)
+- [Studio 用户指南](docs/STUDIO_RELEASE.zh-CN.md)
+- [供应商接入指南](docs/STUDIO_QUICKSTART.zh-CN.md)
 - [matrix CLI 中文说明](docs/STUDIO_CLI.zh-CN.md)
 - [便携包校验指南](docs/STUDIO_VERIFY.zh-CN.md)
 - [桌面版打包构建指南](docs/DESKTOP_BUILD.md)
@@ -290,4 +271,10 @@ npm run test:acceptance  # HTTP + Playwright 验收（首次需安装 Chromium�
 - [开发者发布素材与演示指引](docs/STUDIO_LAUNCH.zh-CN.md)
 - [完整联调规格](spec.md)
 
-设计与原型文档在 `docs/design/`。介绍页线上地址：https://h995466039.github.io/Matrix-Agent/ 。介绍页源码在 `landing/`，基于 React、Tailwind CSS、Radix UI（shadcn/ui 风格组件）、Motion、Lucide 图标、Inter / Noto Sans SC / JetBrains Mono 字体，以及 Aceternity UI / Magic UI 的 MIT 开源组件模式（边框光束、跑马灯、聚光卡片）改编。徽标为无底框的极光双环轨道 + 中心棱镜 SVG（白 → 青 → 蓝 → 紫渐变），首屏与 System One 主视觉为 AI 生成的原创背景图；页面包含平滑滚动、滚动进度条、视差、逐项渐显与弹窗/菜单过渡动效。本地预览：`npm ci --prefix landing && npm run dev --prefix landing`。
+设计与原型文档位于 `docs/design/`。[GitHub Pages 介绍页](https://h995466039.github.io/Matrix-Agent/) 使用 React、Tailwind CSS、Radix UI、Motion 和 Lucide，沿用 Aceternity UI 与 Magic UI 的 MIT 许可动效模式。主视觉使用 AI 生成的原创背景。修改 `landing/` 或 `site/assets/` 后，推送到 `main` 会触发 [Pages 工作流](.github/workflows/pages.yml)。
+
+```bash
+npm ci --prefix landing
+npm run dev --prefix landing
+npm run build --prefix landing
+```
