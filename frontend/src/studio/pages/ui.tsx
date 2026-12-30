@@ -10,6 +10,7 @@ import { ArrowLeft, Loader2, Minus, Square, X } from 'lucide-react'
 import { newClientKey } from '../../api'
 import { desktopBridge } from '../../desktop'
 import { newIdempotencyKey, request } from '../../features/studio/p1/p1Api'
+import StatusBar from '../shell/StatusBar'
 import { useStudioActions } from '../store'
 
 /** Writes that the page-level P1 helper has not wrapped yet (space edit/delete, automation edit/delete). */
@@ -187,6 +188,7 @@ export function PageDialog({
         </div>
       </header>
       {children}
+      <StatusBar />
     </dialog>
   )
 }

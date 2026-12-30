@@ -64,6 +64,7 @@ function isolatedEnv(root) {
   )
   return {
     ...inherited,
+    MATRIX_STUDIO_LAYA_AUTOINSTALL: '0',
     HOME: home,
     USERPROFILE: home,
     APPDATA: path.join(home, 'AppData', 'Roaming'),

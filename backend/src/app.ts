@@ -39,6 +39,7 @@ import { HarnessHandshake } from './harnesses/probe.js'
 import { WorkConversationService } from './work-conversation/service.js'
 import { StudioService } from './studio/service.js'
 import { StudioEventStore } from './studio/events.js'
+import { SystemOneService } from './system-one/service.js'
 import { AgentRuntimeService } from './studio/agent-runtime.js'
 import { AgentSessionRuntime } from './studio/agent-session.js'
 import { WorkspaceFleetService } from './studio/workspace-fleet.js'
@@ -310,7 +311,10 @@ export async function createRelayApp(
     managerLogger,
   )
   const harnessHandshake = new HarnessHandshake(env, config, db)
+  const studioEvents = new StudioEventStore(db)
+  const systemOne = new SystemOneService(db, env, studioEvents, overrides.env ?? process.env)
   const conversations = new WorkConversationService({
+    systemOne,
     db,
     env,
     config,
@@ -329,7 +333,6 @@ export async function createRelayApp(
     logger: managerLogger,
     dataDir: env.dataDir,
   })
-  const studioEvents = new StudioEventStore(db)
   const studioWorkspaces = new WorkspaceFleetService({ db, env, events: studioEvents })
   const studioAgentRuntime = new AgentRuntimeService({ db, env, events: studioEvents })
   const studioAgentSessions = new AgentSessionRuntime({
@@ -345,6 +348,7 @@ export async function createRelayApp(
     env,
     events: studioEvents,
     sessions: studioAgentSessions,
+    advisor: systemOne.collab,
   })
   const studioBrowser = new StudioBrowserService({ db, env, events: studioEvents })
   coordinator.setDependencySync((missionId) =>
@@ -385,6 +389,7 @@ export async function createRelayApp(
     coordinator,
     conversations,
     studio,
+    systemOne,
     studioEvents,
     studioAgentRuntime,
     studioAgentSessions,
@@ -595,6 +600,7 @@ export async function createRelayApp(
   })
 
   app.addHook('onClose', async () => {
+    await systemOne.close()
     await studio.close()
   })
 
@@ -613,6 +619,7 @@ export async function createRelayApp(
     probes.stop()
     await Promise.all([stopCoordinator(), stopSpaceSession()])
     studioCollab.close()
+    await systemOne.close()
     await Promise.allSettled([studioAgentSessions.close(), studioBrowser.close()])
     await studio.close()
     await conversations.close()

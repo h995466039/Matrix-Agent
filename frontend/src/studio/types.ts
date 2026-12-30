@@ -31,6 +31,7 @@ export type StudioConversationView = 'chat' | 'plan' | 'team' | 'swarm' | 'revie
 export type StudioLens = 'star' | 'swarm' | 'list' | 'communication' | 'map'
 
 export const BENCH_TABS = [
+  'flow',
   'details',
   'file',
   'diff',
@@ -196,6 +197,8 @@ export interface StudioActions {
     onError?: (message: string) => void,
   ) => Promise<boolean>
   attachProjects: (projectIds: string[], purpose?: string) => Promise<void>
+  setBenchCompact: (compact: boolean) => void
+  syncSystemOneBench: (enabled: boolean) => void
   setBenchTab: (tab: BenchTab) => void
   toggleBench: (force?: boolean) => void
   toggleNav: (force?: boolean) => void

@@ -3261,6 +3261,114 @@ dialog.cf-dialog--browser {
   font-size: 11.5px;
 }
 
+.cf-so-status,
+.cf-so-warning {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: light-dark(#087369, #76d7ca);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.cf-so-warning,
+.cf-so-result[data-tone='warn'] > summary {
+  color: light-dark(#935200, #ffbd72) !important;
+}
+
+.cf-so-alerts,
+.cf-so-task,
+.cf-so-body,
+.cf-so-candidate,
+.cf-so-traits {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 5px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.cf-so-task,
+.cf-so-body {
+  padding-block: 3px;
+}
+
+.cf-so-task .cf-link-btn,
+.cf-so-alerts .cf-link-btn,
+.cf-so-body .cf-link-btn {
+  align-self: flex-start;
+  flex-wrap: wrap;
+}
+
+.cf-so-result {
+  min-width: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.cf-so-result > summary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 4px 2px;
+  white-space: normal;
+  font-size: inherit;
+  list-style: none;
+  cursor: pointer;
+  color: light-dark(#087369, #76d7ca);
+  font-weight: 600;
+}
+
+.cf-so-result > summary::-webkit-details-marker {
+  display: none;
+}
+
+.cf-so-result > summary span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.cf-so-status svg,
+.cf-so-warning svg,
+.cf-so-result svg {
+  flex: none;
+}
+
+.cf-so-result[open] > summary svg:last-child {
+  transform: rotate(180deg);
+}
+
+.cf-so-candidate {
+  gap: 2px;
+  padding: 5px 7px;
+  border-left: 2px solid var(--line);
+}
+
+.cf-so-candidate[data-selected='true'] {
+  border-color: light-dark(#087369, #76d7ca);
+  background: color-mix(in srgb, var(--ok) 6%, transparent);
+}
+
+.cf-so-score,
+.cf-so-traits {
+  gap: 1px;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.cf-so-actions,
+.cf-so-check {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: 240px;
+}
+
 .cf-task-actions {
   display: flex;
   align-items: center;
@@ -4919,6 +5027,10 @@ dialog.cf-dialog--browser {
   .cf-task-list-row {
     flex-direction: column;
     gap: 3px;
+  }
+
+  .cf-task-list-body {
+    width: 100%;
   }
 
   .cf-task-list-row > .cf-pill {

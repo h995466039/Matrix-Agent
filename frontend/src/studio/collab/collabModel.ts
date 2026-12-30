@@ -2,6 +2,8 @@
  * task board grouping, message filtering, gate resolution display and stats.
  * Kept free of runtime imports so `node --test` can import it directly. */
 
+import type { CollabAssistance } from '../../../../backend/src/types/collab-assistance'
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
@@ -827,6 +829,45 @@ export function activeDispatchForTask(
 
 export function dispatchesForTask(dispatches: CollabDispatch[], taskId: string): CollabDispatch[] {
   return dispatches.filter((dispatch) => dispatch.taskId === taskId)
+}
+
+export interface DispatchSuggestion {
+  taskId: string
+  taskVersion: number
+  recipientSessionId: string
+  recommendationId: string
+}
+
+/** Match suggestions only to the currently actionable task and roster. A load
+ * change can invalidate a candidate while the operator has the dialog open. */
+export function taskAssistance(
+  task: CollabTask,
+  data: CollabAssistance | null,
+  activeDispatch: CollabDispatch | null,
+) {
+  if (!data || data.mode !== 'assist' || data.runId !== task.runId || task.state === 'canceled') return null
+  const matchable = !activeDispatch && ['todo', 'blocked', 'in_progress'].includes(task.state)
+  const hasCandidates = data.agents.some((agent) =>
+    agent.available && (!task.assigneeSessionId || task.assigneeSessionId === agent.sessionId),
+  )
+  const assignment = matchable ? data.assignments.find((item) => item.taskId === task.id) : null
+  const candidate = assignment?.candidates.find((item) => item.sessionId === assignment.sessionId)
+  let suggestion: DispatchSuggestion | null = null
+  if (assignment && candidate && ['completed', 'fallback'].includes(assignment.status)
+    && (!task.assigneeSessionId || task.assigneeSessionId === candidate.sessionId)
+    && data.agents.some((item) => item.sessionId === candidate.sessionId && item.available)) {
+    suggestion = {
+      taskId: task.id,
+      taskVersion: task.version,
+      recipientSessionId: candidate.sessionId,
+      recommendationId: assignment.id,
+    }
+  }
+  const review = activeDispatch ? null : data.reviews.find((item) => item.taskId === task.id)
+  const alerts = data.alerts.filter((item) =>
+    item.taskId === task.id && (!activeDispatch || activeDispatch.id === item.dispatchId),
+  )
+  return { assignment, candidate, suggestion, review, alerts, matchable, hasCandidates }
 }
 
 export function parseLabelsInput(text: string): string[] {

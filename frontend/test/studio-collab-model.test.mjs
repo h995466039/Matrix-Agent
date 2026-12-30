@@ -47,6 +47,7 @@ import {
   sortGates,
   sortMessagesChronologically,
   sortTasks,
+  taskAssistance,
   taskStateCounts,
   taskStateLabel,
   validateOperatorMessageInput,
@@ -135,6 +136,52 @@ function makeGate(overrides = {}) {
     ...overrides,
   })
 }
+
+test('System One suggestions only apply in the same assisting room and with the current eligible assignee', () => {
+  const task = makeTask({ version: 4 })
+  const worker = { ...makeParticipant({ role: 'worker', state: 'idle' }), available: true }
+  const assignment = {
+    id: 'SOA-1', taskId: task.id, status: 'completed', sessionId: worker.sessionId, candidates: [worker],
+  }
+  const data = {
+    runId: task.runId, mode: 'assist', agents: [worker], assignments: [assignment], reviews: [], alerts: [],
+  }
+  const expected = {
+    taskId: task.id, taskVersion: task.version, recipientSessionId: worker.sessionId, recommendationId: assignment.id,
+  }
+  const info = (options = {}) => taskAssistance(task, { ...data, ...options }, null)
+  assert.deepEqual(info().suggestion, expected)
+  assert.deepEqual(info({ assignments: [{ ...assignment, status: 'fallback' }] }).suggestion, expected)
+  assert.equal(info({ mode: 'off' }), null)
+  assert.equal(info({ mode: 'observe' }), null)
+  assert.equal(info({ runId: 'RUN-2' }), null)
+  assert.equal(info({ agents: [{ ...worker, available: false }] }).suggestion, null)
+  assert.equal(info({ assignments: [{ ...assignment, status: 'pending' }] }).suggestion, null)
+  assert.equal(info({ assignments: [{ ...assignment, sessionId: null }] }).suggestion, null)
+  assert.equal(taskAssistance(task, data, makeDispatch()).suggestion, null)
+  assert.equal(taskAssistance(makeTask({ state: 'done' }), data, null).suggestion, null)
+  assert.equal(taskAssistance(makeTask({ state: 'canceled' }), data, null), null)
+  const assigned = taskAssistance(makeTask({ assigneeSessionId: 'AGS-2' }), data, null)
+  assert.equal(assigned.suggestion, null)
+  assert.equal(assigned.hasCandidates, false)
+})
+
+test('System One associates reviews and execution warnings by task even when tasks share a worker', () => {
+  const task = makeTask({ state: 'blocked' })
+  const review = { taskId: task.id, messageId: 'CMSG-1', finding: 'conflict' }
+  const alert = { taskId: task.id, dispatchId: 'DSP-1', kind: 'repeated_failure', sessionId: 'AGS-1', count: 2 }
+  const data = {
+    runId: task.runId, mode: 'assist', agents: [], assignments: [],
+    reviews: [{ ...review, taskId: 'CT-2' }, review],
+    alerts: [{ ...alert, taskId: 'CT-3' }, alert, { ...alert, taskId: null }],
+  }
+  const result = taskAssistance(task, data, null)
+  assert.equal(result.review, review)
+  assert.deepEqual(result.alerts, [alert])
+  const retry = taskAssistance(task, data, makeDispatch({ id: 'DSP-retry' }))
+  assert.equal(retry.review, null)
+  assert.deepEqual(retry.alerts, [])
+})
 
 test('run/task/message/dispatch/gate normalizers follow the camelCase wire contract', () => {
   const run = normalizeCollabRun({

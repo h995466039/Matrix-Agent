@@ -1,6 +1,7 @@
 import type { RelayDatabase } from '../db.js'
 import type { RuntimeEnvironment } from '../env.js'
 import type { StudioEventStore } from './events.js'
+import type { CollabAdvisor } from '../system-one/collab-advisor.js'
 import type { AgentSessionPort, CollabActor, CollabRole, SessionStateChangeEvent } from './contracts.js'
 import { ApiError, notFound } from '../errors.js'
 import { makeId, nowIso, parseJson } from '../util.js'
@@ -10,6 +11,7 @@ export interface CollabServiceDeps {
   env: RuntimeEnvironment
   events: StudioEventStore
   sessions: AgentSessionPort
+  advisor?: CollabAdvisor
   /** Optional dispatch timeout override (defaults to 30 minutes or MATRIX_COLLAB_DISPATCH_TIMEOUT_MS). */
   dispatchTimeoutMs?: number
 }
@@ -255,7 +257,7 @@ function mergePolicyFromJson(policyJson: string | null | undefined, patch?: unkn
   return normalizePolicyPatch(patch, base)
 }
 
-function parseDbPolicy(policyJson: string | null | undefined): CollabPolicy {
+export function parseDbPolicy(policyJson: string | null | undefined): CollabPolicy {
   const parsed = parseJson<unknown>(policyJson, {})
   try {
     return normalizePolicyPatch(parsed, { ...DEFAULT_COLLAB_POLICY })
@@ -1657,11 +1659,12 @@ export class CollabService {
     const nextLabels = fields.labels ?? parseJson<string[]>(task.labels_json, [])
     const nextAssignee = fields.assigneeSessionId !== undefined ? fields.assigneeSessionId : (task.assignee_session_id ?? null)
     const nextParent = fields.parentTaskId !== undefined ? fields.parentTaskId : (task.parent_task_id ?? null)
+    const reopened = ['done', 'review', 'canceled'].includes(task.state) && ['todo', 'in_progress', 'blocked'].includes(nextState)
     const result = this.db
       .prepare(
         `UPDATE studio_collab_tasks
          SET parent_task_id = ?, title = ?, description = ?, state = ?, priority = ?, labels_json = ?,
-             assignee_session_id = ?, completed_at = ?, version = version + 1, updated_at = ?
+             assignee_session_id = ?, completed_at = ?, result_since = ?, version = version + 1, updated_at = ?
          WHERE id = ? AND version = ?`,
       )
       .run(
@@ -1673,6 +1676,7 @@ export class CollabService {
         JSON.stringify(nextLabels),
         nextAssignee,
         nextCompletedAt,
+        reopened ? now : task.result_since,
         now,
         taskId,
         Number(task.version),
@@ -2143,6 +2147,14 @@ export class CollabService {
           : 'delivered'
     const messageId = makeId('CMSG')
     const now = nowIso()
+    // Delivery may yield while the operator cancels or reassigns work. Bind the
+    // result to the original dispatch before notifying listeners or sending it.
+    const matches = kind === 'result' && fromSessionId
+      ? this.db.prepare(`SELECT id, fence_epoch FROM studio_collab_dispatches
+          WHERE run_id = ? AND worker_session_id = ? AND state IN ('queued','starting','running')
+            AND (? IS NULL OR task_id = ?) LIMIT 2`).all(runId, fromSessionId, taskId, taskId)
+      : []
+    const resultDispatch = matches.length === 1 ? matches[0] : null
     try {
       this.db
         .prepare(
@@ -2297,26 +2309,13 @@ export class CollabService {
       )
     }
 
-    // Worker explicit result message settles its active dispatch.
-    if (actor.kind === 'session' && fromSessionId && kind === 'result') {
-      const activeDispatches = this.db
-        .prepare(
-          `SELECT * FROM studio_collab_dispatches
-           WHERE run_id = ? AND worker_session_id = ? AND state IN ('queued','starting','running')
-           ORDER BY created_at DESC, rowid DESC`,
-        )
-        .all(runId, fromSessionId) as any[]
-      const matching = taskId
-        ? activeDispatches.find((row) => row.task_id === taskId) ?? activeDispatches[0]
-        : activeDispatches[0]
-      if (matching) {
-        await this.settleDispatch(String(matching.id), {
-          reason: 'result',
-          summary: input.body,
-          resultMessageId: messageId,
-          fenceEpoch: Number(matching.fence_epoch ?? 0),
-        })
-      }
+    if (resultDispatch) {
+      await this.settleDispatch(String(resultDispatch.id), {
+        reason: 'result',
+        summary: input.body,
+        resultMessageId: messageId,
+        fenceEpoch: Number(resultDispatch.fence_epoch),
+      })
     }
 
     const fresh = this.getMessageRow(runId, messageId)
@@ -2519,7 +2518,7 @@ export class CollabService {
         task
           ? `- Update task status: matrix collab task update ${task.id} --state in_progress|blocked|review|done --description "<note>" --json`
           : '- List tasks: matrix collab task list --json',
-        '- Report completion/result: matrix collab send --to @coordinator --kind result --body "<summary>" --json',
+        `- Report completion/result: matrix collab send --to @coordinator --kind result${task ? ' --task ' + task.id : ''} --body "<summary>" --json`,
         '- Reply to messages with: matrix collab reply <messageId> --body "<text>" --json',
       ].join('\n'),
     )
@@ -2624,6 +2623,14 @@ export class CollabService {
     const now = nowIso()
     const senderSessionId = actor.kind === 'session' ? actor.sessionId! : null
 
+    if (input.recommendationId !== undefined) {
+      this.requireOperator(actor)
+      if (modeRaw !== 'session' || !taskId || !this.deps.advisor) {
+        throw validationError('建议分工需要指定任务和成员会话。', 'A recommendation needs a task and participant.')
+      }
+      this.deps.advisor.assertAssignment(runId, taskId, String(input.recipientSessionId), String(input.recommendationId))
+    }
+
     if (modeRaw === 'session') {
       const recipientSessionId = requireNonEmptyTrimmed(input.recipientSessionId, 'recipientSessionId', 200)
       const recipientParticipant = this.participantRow(runId, recipientSessionId)
@@ -2703,6 +2710,11 @@ export class CollabService {
         { workspaceId: run.space_id, runId, sessionId: recipientSessionId },
       )
       const outcome = await this.deliverDispatchPrompt(run, recipientSessionId, composed, dispatchId, policy, actor, role)
+      // Delivery can race cancellation, reset, or a worker settling immediately.
+      const latest = this.getDispatchRow(dispatchId)
+      if (!latest || !ACTIVE_DISPATCH_STATES.has(latest.state) || Number(latest.fence_epoch) !== 0) {
+        return { dispatch: this.dispatchView(dispatchId), message: mapMessageRow(this.getMessageRow(runId, messageId)), delivery: outcome }
+      }
       const messageState =
         outcome.messageState ?? (outcome.state === 'failed' ? 'failed' : outcome.state === 'queued' ? 'queued' : 'delivered')
       this.db.prepare('UPDATE studio_collab_messages SET state = ? WHERE id = ?').run(messageState, messageId)
@@ -2745,6 +2757,22 @@ export class CollabService {
           dispatchState === 'running' ? null : JSON.stringify({ reason: outcome.reason ?? 'session_offline' }),
           dispatchId,
         )
+      if (input.recommendationId && taskRow) {
+        // The operator accepted this suggestion. Preserve edits made while the
+        // dispatch was being delivered and keep the original manual path intact.
+        const assigned = this.db.prepare(`UPDATE studio_collab_tasks
+          SET assignee_session_id = ?, state = 'in_progress', version = version + 1, updated_at = ?
+          WHERE id = ? AND run_id = ? AND version = ? AND state IN ('todo','blocked','in_progress')
+            AND EXISTS (SELECT 1 FROM studio_collab_dispatches WHERE id = ? AND state IN ('queued','running') AND fence_epoch = 0)`)
+          .run(recipientSessionId, nowIso(), taskRow.id, runId, taskRow.version, dispatchId)
+        if (assigned.changes) {
+          this.recordBaseline(dispatchId, this.getTaskRow(taskRow.id))
+          this.emitCollab('studio.collab.task', {
+            runId, taskId: taskRow.id, action: 'updated', state: 'in_progress', assigneeSessionId: recipientSessionId,
+            version: Number(taskRow.version) + 1, changed: ['assigneeSessionId', 'state'],
+          }, { workspaceId: run.space_id, runId, sessionId: recipientSessionId })
+        }
+      }
       this.recordAutoSettle(dispatchId, autoSettle)
       this.scheduleDispatchTimeout(dispatchId, 0)
       const dispatchView = this.dispatchView(dispatchId)
@@ -3234,7 +3262,8 @@ export class CollabService {
         )
       }
       const now = nowIso()
-      const summary = this.latestWorkerSummary(workerSessionId, run.id)
+      const result = dispatch.result_message_id && this.getMessageRow(run.id, dispatch.result_message_id)
+      const summary = result?.body ?? this.latestWorkerSummary(dispatch)
       try {
         this.db
           .prepare(
@@ -3758,7 +3787,17 @@ export class CollabService {
   // Settlement / worker state observation
   // ---------------------------------------------------------------------------
 
+  // Session output has no task ID. An overlapping dispatch in any run makes
+  // that output ambiguous even after one of the worker's tasks has settled.
+  private sharesWorker(dispatch: any): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM studio_collab_dispatches
+      WHERE worker_session_id = ? AND id <> ? AND (settled_at IS NULL OR settled_at >= ?)
+        AND created_at <= ? LIMIT 1`)
+      .get(dispatch.worker_session_id, dispatch.id, dispatch.created_at, dispatch.settled_at ?? nowIso()))
+  }
+
   private hasWorkerActivity(dispatch: any): boolean {
+    if (this.sharesWorker(dispatch)) return false
     const since = String(dispatch.created_at ?? '')
     if (dispatch.task_id) {
       const task = this.getTaskRow(dispatch.task_id)
@@ -3790,9 +3829,9 @@ export class CollabService {
       const collabMessage = this.db
         .prepare(
           `SELECT 1 AS ok FROM studio_collab_messages
-           WHERE run_id = ? AND from_session_id = ? AND created_at >= ? LIMIT 1`,
+           WHERE run_id = ? AND from_session_id = ? AND task_id IS ? AND created_at >= ? LIMIT 1`,
         )
-        .get(dispatch.run_id, dispatch.worker_session_id, since) as any
+        .get(dispatch.run_id, dispatch.worker_session_id, dispatch.task_id, since) as any
       if (collabMessage?.ok) return true
     }
     return false
@@ -3917,23 +3956,26 @@ export class CollabService {
     }
   }
 
-  private latestWorkerSummary(sessionId: string, runId?: string): string {
-    if (!sessionId) return ''
+  private latestWorkerSummary(dispatch: any): string {
+    const sessionId = dispatch.worker_session_id
+    if (!sessionId || this.sharesWorker(dispatch)) return ''
+    const since = dispatch.created_at
+    const until = dispatch.settled_at ?? nowIso()
     const outRow = this.db
       .prepare(
         `SELECT body FROM studio_agent_messages
-         WHERE session_id = ? AND direction = 'out'
+         WHERE session_id = ? AND direction = 'out' AND created_at BETWEEN ? AND ?
          ORDER BY created_at DESC, rowid DESC LIMIT 1`,
       )
-      .get(sessionId) as any
+      .get(sessionId, since, until) as any
     if (outRow?.body) return String(outRow.body)
     const eventRow = this.db
       .prepare(
         `SELECT payload_json FROM studio_agent_session_events
-         WHERE session_id = ? AND role IN ('assistant','agent')
+         WHERE session_id = ? AND role IN ('assistant','agent') AND created_at BETWEEN ? AND ?
          ORDER BY id DESC LIMIT 1`,
       )
-      .get(sessionId) as any
+      .get(sessionId, since, until) as any
     if (eventRow?.payload_json) {
       const parsed = parseJson<unknown>(eventRow.payload_json, null)
       if (isPlainObject(parsed)) {
@@ -3945,20 +3987,8 @@ export class CollabService {
       }
       if (typeof parsed === 'string') return parsed
     }
-    if (runId) {
-      const dispatchRow = this.db
-        .prepare(
-          `SELECT task_id FROM studio_collab_dispatches
-           WHERE run_id = ? AND (worker_session_id = ? OR recipient_session_id = ?)
-           ORDER BY created_at DESC, rowid DESC LIMIT 1`,
-        )
-        .get(runId, sessionId, sessionId) as any
-      if (dispatchRow?.task_id) {
-        const task = this.getTaskRow(dispatchRow.task_id)
-        if (task) return `Task ${task.id} (${task.state}): ${task.title}`
-      }
-    }
-    return ''
+    const task = dispatch.task_id ? this.getTaskRow(dispatch.task_id) : null
+    return task ? `Task ${task.id} (${task.state}): ${task.title}` : ''
   }
 
   private updateMessageState(messageId: string, state: string): void {
@@ -3992,7 +4022,7 @@ export class CollabService {
     if (typeof options.summary === 'string' && options.summary.trim()) {
       summary = options.summary
     } else {
-      summary = this.latestWorkerSummary(dispatch.worker_session_id ? String(dispatch.worker_session_id) : '', run.id)
+      summary = this.latestWorkerSummary(dispatch)
       if (!summary) {
         const taskBits = taskRow ? `Task ${taskRow.id} state=${taskRow.state}: ${taskRow.title}` : 'No task linked.'
         summary = `Dispatch ${dispatchId} settled (${reason}). ${taskBits}`

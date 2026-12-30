@@ -135,8 +135,26 @@ async function assertFreshPrototype(page) {
   return { fresh, textarea, quick }
 }
 
-async function assertBenchCollapsedByDefault(page) {
-  await page.locator('#hBench').waitFor({ state: 'hidden' })
+async function assertCollaborationPreview(page) {
+  const bench = page.locator('#hBench')
+  const flow = bench.locator('[data-bench-body="flow"]')
+  await flow.waitFor({ state: 'visible' })
+  await flow.locator('[data-node-id="system-one"]').filter({ hasText: 'Laya Multilingual' }).waitFor()
+  assert.match(await flow.innerText(), /模型协作预览.+System One.+Laya Multilingual/s)
+  const graph = flow.getByRole('group', { name: '任务流' })
+  const decision = graph.locator('[data-node-id="system-one"]')
+  assert.equal(await graph.locator('path[data-edge-from="main"][data-edge-to="system-one"]').count(), 1)
+  const nodeIds = await graph.locator('[data-node-id]').evaluateAll((nodes) => nodes.map((node) => node.dataset.nodeId))
+  assert.deepEqual(nodeIds, ['main', 'system-one'], 'A new chat only shows the bound models')
+  assert.doesNotMatch(await flow.innerText(), /工程任务示意|Engineering preview/)
+  await decision.click()
+  assert.equal(await decision.getAttribute('aria-pressed'), 'true')
+  assert.match(await flow.locator('.flow-details').innerText(), /System One.+本机/s)
+  await decision.press('Escape')
+  assert.equal(await flow.locator('.flow-details').count(), 0)
+  assert.equal(await bench.locator('#bench-subtab-flow').getAttribute('aria-selected'), 'true')
+  await bench.locator('.bench-close').click()
+  await bench.waitFor({ state: 'hidden' })
   await page.locator('#benchRail').waitFor({ state: 'visible' })
   const toggle = page
     .locator('#bar [data-action="bench"], #bar button[aria-controls="hBench"]')
@@ -144,9 +162,52 @@ async function assertBenchCollapsedByDefault(page) {
   if (await toggle.count()) {
     const expanded = await toggle.getAttribute('aria-expanded')
     if (expanded !== null) {
-      assert.equal(expanded, 'false', 'workbench toggle must report collapsed by default')
+      assert.equal(expanded, 'false', 'workbench toggle reports the collapsed state')
     }
   }
+  await page.locator('#benchRail [data-rail-tab="flow"]').click()
+  await flow.waitFor({ state: 'visible' })
+}
+
+async function assertCollaborationSettings(page) {
+  const bench = page.locator('#hBench')
+  const flow = bench.locator('[data-bench-body="flow"]')
+  const shortcut = page.locator('#benchRail [data-rail-tab="flow"]')
+  const desktop = page.viewportSize()
+  const compact = { ...desktop, width: 920 }
+  await flow.getByRole('button', { name: 'System One 设置' }).click()
+  const settings = page.locator('dialog#panel.preferences[open]')
+  const enabled = settings.getByRole('switch', { name: '启用 System One' })
+  const save = settings.getByRole('button', { name: '保存设置' })
+  await enabled.waitFor({ state: 'visible' })
+  assert.equal(await enabled.getAttribute('aria-checked'), 'true')
+  await settings.getByRole('button', { name: '检查连接', exact: true }).waitFor({ state: 'visible' })
+  assert.doesNotMatch(await settings.innerText(), /固定测试题/)
+
+  // Switching to an overlay drawer while settings is open must preserve the desktop layout.
+  await page.setViewportSize(compact)
+  await bench.waitFor({ state: 'hidden' })
+  await page.setViewportSize(desktop)
+  await flow.waitFor({ state: 'visible' })
+
+  await enabled.click()
+  await save.click()
+  await flow.waitFor({ state: 'detached' })
+  await shortcut.waitFor({ state: 'detached' })
+  await bench.waitFor({ state: 'hidden' })
+  await enabled.click()
+  await save.click()
+  await flow.waitFor({ state: 'visible' })
+  await page.keyboard.press('Escape')
+  await settings.waitFor({ state: 'hidden' })
+
+  // An explicit close, on the other hand, persists across the same resize.
+  await bench.locator('.bench-close').click()
+  await page.setViewportSize(compact)
+  await shortcut.waitFor({ state: 'visible' })
+  await page.setViewportSize(desktop)
+  await shortcut.click()
+  await flow.waitFor({ state: 'visible' })
 }
 
 async function ensureWorkbenchOpen(page) {
@@ -218,8 +279,9 @@ try {
     'legacy waveform must stay removed under no-preference',
   )
 
-  // The right workbench is collapsed to its rail by default on a fresh session.
-  await assertBenchCollapsedByDefault(page)
+  // The default model preview can be dismissed and reopened from the rail.
+  await assertCollaborationPreview(page)
+  await assertCollaborationSettings(page)
 
   // 2. Send a project-less reply directly from the fresh composer.
   const question = 'STUDIO_PROTOTYPE_E2E 你好'
@@ -238,6 +300,11 @@ try {
   await textarea.press('Enter')
   await page.waitForURL(/#\/conversations\/CNV-/, { timeout: 20_000 })
   await page.getByText(`的回复：${question}`).waitFor({ state: 'visible' })
+  const directFlow = page.locator('#hBench .model-flow')
+  await directFlow.locator('[data-node-id="reply"]').waitFor({ state: 'visible' })
+  assert.equal(await directFlow.locator('[data-edge-from="main"][data-edge-to="reply"]').count(), 1)
+  assert.equal(await directFlow.locator('[data-edge-to="system-one"], [data-kind="worker"]').count(), 0)
+  await directFlow.locator('[data-node-id="system-one"]').getByText('待命').waitFor()
   const conversationId = new URL(page.url()).hash.split('?')[0].split('/').pop()
   assert.ok(conversationId?.startsWith('CNV-'), `unexpected conversation id: ${conversationId}`)
   await page.locator('#hNav').getByText(question, { exact: false }).first().waitFor({ state: 'visible' })
@@ -317,7 +384,7 @@ try {
   const afterBlockedDiff = await benchSelection()
   assert.deepEqual(afterBlockedDiff, beforeBlockedDiff, 'clicking disabled Diff must not change selection')
 
-  for (const tab of ['details', 'trace', 'checks', 'editor', 'terminal', 'browser', 'ssh', 'git', 'file']) {
+  for (const tab of ['details', 'trace', 'checks', 'editor', 'terminal', 'browser', 'ssh', 'git', 'flow', 'file']) {
     await selectBenchTab(tab)
   }
   await selectBenchTab('editor')
@@ -594,7 +661,7 @@ try {
     true,
     'reduced context should run with prefers-reduced-motion: reduce',
   )
-  await assertBenchCollapsedByDefault(reducedPage)
+  await assertCollaborationPreview(reducedPage)
 
   const reducedQuestion = 'STUDIO_PROTOTYPE_E2E 减少动效'
   await reducedFresh.textarea.fill(reducedQuestion)

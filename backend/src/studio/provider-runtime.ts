@@ -405,7 +405,7 @@ function networkErrorCode(error: unknown): string | null {
   return typeof code === 'string' && /^[A-Z0-9_]{2,40}$/.test(code) ? code : null
 }
 
-async function readLimitedText(response: Response, maxBytes: number): Promise<string> {
+export async function readLimitedText(response: Response, maxBytes: number): Promise<string> {
   const header = response.headers.get('content-length')
   if (header && /^\d+$/.test(header.trim()) && Number(header.trim()) > maxBytes) {
     await response.body?.cancel().catch(() => {})

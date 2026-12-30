@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
 import path from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -1251,6 +1252,8 @@ test('service: session dispatch, auto-settle, explicit result, stop/abandon/keep
     assert.equal(archivePayload.source, 'collab.release')
     assert.equal(archivePayload.dispatchId, first.dispatch.id)
     assert.ok(typeof archivePayload.summary === 'string')
+    assert.match(archivePayload.summary, /assistant result/)
+    assert.doesNotMatch(archivePayload.summary, /working on second/)
     assert.equal(archivePayload.summary.includes('mst_SUPERSECRET12345'), false)
     const participant = db
       .prepare('SELECT * FROM studio_collab_participants WHERE run_id = ? AND session_id = ?')
@@ -1264,6 +1267,62 @@ test('service: session dispatch, auto-settle, explicit result, stop/abandon/keep
   } finally {
     h.close()
   }
+})
+
+test('service: a delayed result cannot settle a replacement dispatch for the same task', async (context) => {
+  const h = createServiceHarness()
+  context.after(h.close)
+  const { service, sessions } = h
+  const { runId, coordId, workerId } = await seedBasicRun(h)
+  const taskId = service.createTask(runId, { title: 'Retry' }).task.id
+  const request = { mode: 'session', recipientSessionId: workerId, taskId }
+  const first = await service.createDispatch(runId, request)
+  const delivered = Promise.withResolvers<void>()
+  const send = sessions.sendMessage.bind(sessions)
+  context.mock.method(sessions, 'sendMessage', async (id: string, input: unknown) => {
+    if (id === coordId) await delivered.promise
+    return send(id, input)
+  })
+  const report = service.sendMessage(runId, {
+    to: '@coordinator', kind: 'result', taskId, body: 'Old result',
+  }, { kind: 'session', sessionId: workerId })
+  await service.dispatchAction(first.dispatch.id, { action: 'abandon' })
+  const replacement = await service.createDispatch(runId, request)
+  delivered.resolve()
+  await report
+  assert.equal(service.getDispatch(first.dispatch.id).dispatch.state, 'abandoned')
+  assert.equal(service.getDispatch(replacement.dispatch.id).dispatch.state, 'running')
+  assert.equal(service.getDispatch(replacement.dispatch.id).dispatch.resultMessageId, null)
+})
+
+test('service: concurrent tasks on one session require task-specific results', async (context) => {
+  const h = createServiceHarness()
+  context.after(h.close)
+  const { service, sessions } = h
+  const { runId, workerId } = await seedBasicRun(h)
+  async function dispatch(title: string) {
+    const taskId = service.createTask(runId, { title }).task.id
+    const { dispatch } = await service.createDispatch(runId, { mode: 'session', taskId, recipientSessionId: workerId })
+    assert.ok(sessions.sendCalls.at(-1)!.input.body.includes('--kind result --task ' + taskId))
+    return dispatch
+  }
+  const first = await dispatch('First')
+  const second = await dispatch('Second')
+  const worker = { kind: 'session', sessionId: workerId }
+  const result = { to: '@coordinator', kind: 'result', body: 'First task complete', deliver: false }
+  await service.sendMessage(runId, result, worker)
+  sessions.appendAssistantOutput(workerId, result.body)
+  sessions.setSessionState(workerId, 'idle')
+  assert.equal(service.getDispatch(first.id).dispatch.state, 'running')
+  assert.equal(service.getDispatch(second.id).dispatch.state, 'running')
+
+  await service.sendMessage(runId, { ...result, taskId: first.taskId }, worker)
+  assert.equal(service.getDispatch(first.id).dispatch.state, 'settled')
+  sessions.setSessionState(workerId, 'idle')
+  assert.equal(service.getDispatch(second.id).dispatch.state, 'running')
+  await service.settleDispatch(second.id, { reason: 'timeout' })
+  const timeout = service.getDispatch(second.id).dispatch
+  assert.doesNotMatch(service.getMessage(runId, timeout.resultMessageId).message.body, /First task complete/)
 })
 
 test('service: spawn dispatch, failure handling, retry and session failure/unknown states', async () => {
@@ -1917,6 +1976,146 @@ let idemSeq = 1
 function idem(prefix = 'k'): string {
   return `${prefix}-${Date.now()}-${idemSeq++}`
 }
+
+test('Collab System One matches current participants, validates adoption and reviews each result once', async (context) => {
+  const requests: string[] = []
+  const held = Promise.withResolvers<void>()
+  const server = createServer(async (request, response) => {
+    let body = ''
+    for await (const part of request) body += part
+    requests.push(body)
+    if (body.includes('DELAY')) await held.promise
+    const { questions } = JSON.parse(body)
+    const answers = Object.fromEntries(Object.keys(questions).map((key) => {
+      const choice = key === 'assignee' ? 'a0' : key === 'evidence' ? 'fail' : 'pass'
+      const options = Object.keys(questions[key].criteria)
+      return [key, { type: 'choice', choice, probabilities: Object.fromEntries(options.map(id => [id, Number(id === choice)])) }]
+    }))
+    response.setHeader('Content-Type', 'application/json')
+    response.end(JSON.stringify({ model: 'multilingual', answers }))
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  context.after(() => {
+    held.resolve()
+    server.close()
+    server.closeAllConnections()
+  })
+  const addr = server.address()
+  assert.ok(addr && typeof addr === 'object')
+  const { app, services, close } = await createTestApp(makeTempDir('studio-collab-assist-'))
+  context.after(close)
+  const db = services.db
+  const collab = services.studioCollab
+  const spaceId = 'SPACE-COLLAB'
+  seedSpace(db, spaceId)
+  const config = {
+    enabled: true,
+    profiles: [{ id: 'test', name: 'Local', preset: 'laya', driver: 'systemone-http-v1', baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+      model: 'multilingual', credentialSlot: null, timeoutMs: 5000 }],
+    defaultBinding: { mode: 'assist', profileId: 'test' }, overrides: [],
+  }
+  const settings = '/api/v1/studio/settings/system-one'
+  const save = async (payload: object) => {
+    const result = await api(app, 'PUT', settings, { idem: idem(), payload: { ...config, ...payload } })
+    assert.equal(result.statusCode, 200, result.body)
+  }
+  await save({ expectedVersion: 0 })
+  const { run } = await collab.createRun({ spaceId, title: 'Checkout' })
+  const path = '/api/v1/studio/collab/runs/' + run.id
+  for (const [id, title] of [['client', 'React'], ['server', 'SQL'], ['audit', 'PRIVATE OBSERVER']] as const) {
+    seedSession(db, { id, spaceId, title })
+    collab.addParticipant(run.id, { sessionId: id, role: id === 'audit' ? 'observer' : 'worker' })
+  }
+  async function read() {
+    const result = await api(app, 'GET', path + '/system-one')
+    assert.equal(result.statusCode, 200, result.body)
+    return result.json().data
+  }
+  async function until(check: () => boolean | Promise<boolean>) {
+    for (let retry = 0; retry < 120; retry++) {
+      if (await check()) return
+      await delay(30)
+    }
+    assert.fail('Expected System One event did not arrive')
+  }
+  const secret = crypto.randomUUID()
+  const { task } = collab.createTask(run.id, { title: 'React checkout', description: 'token=' + secret })
+  await until(async () => (await read()).assignments[0]?.status === 'completed')
+  const match = (await read()).assignments[0]
+  assert.equal(match.sessionId, 'client')
+  assert.equal(match.candidates.length, 2)
+  assert.equal(match.probability, 1)
+  assert.equal(requests.length, 1)
+  assert.doesNotMatch(requests[0]!, /PRIVATE OBSERVER/)
+  assert.equal(requests[0]!.includes(secret), false)
+  const send = context.mock.method(services.studioAgentSessions, 'sendMessage', async () => ({ state: 'delivered' }))
+  const payload = { mode: 'session', taskId: task.id, recipientSessionId: 'client', recommendationId: match.id }
+  const wrong = await api(app, 'POST', path + '/dispatches', { idem: idem(), payload: { ...payload, recipientSessionId: 'server' } })
+  assert.equal(wrong.statusCode, 409)
+  assert.equal(send.mock.calls.length, 0)
+  const key = idem()
+  for (let i = 0; i < 2; i++) {
+    const delivery = await api(app, 'POST', path + '/dispatches', { idem: key, payload })
+    assert.equal(delivery.statusCode, 201, delivery.body)
+  }
+  assert.equal(send.mock.calls.length, 1)
+  assert.equal(collab.getTask(task.id).task.assigneeSessionId, 'client')
+  assert.equal((await read()).assignments.length, 0)
+  await collab.sendMessage(run.id, { kind: 'result', taskId: task.id, body: 'Checkout changed', to: '@coordinator', deliver: false },
+    { kind: 'session', sessionId: 'client' })
+  collab.updateTask(task.id, { state: 'done' })
+  await until(async () => (await read()).reviews[0]?.status === 'completed')
+  const assessment = (await read()).reviews[0]
+  assert.equal(assessment.finding, 'indirect')
+  assert.equal(assessment.checks.length, 3)
+  assert.equal(requests.length, 2)
+  assert.match(requests[1]!, /Checkout changed/)
+  collab.updateTask(task.id, { state: 'in_progress' })
+  assert.equal((await read()).reviews.length, 0)
+  collab.updateTask(task.id, { state: 'done' })
+  await until(async () => (await read()).reviews[0]?.finding === 'missing')
+  assert.equal((await read()).reviews[0].model, null)
+  const child = collab.createTask(run.id, { title: 'Verify', parentTaskId: task.id, assigneeSessionId: 'server' }).task
+  collab.updateTask(child.id, { state: 'done' })
+  await until(async () => (await read()).reviews.some((r: any) => r.taskId === child.id && r.finding === 'missing'))
+  assert.equal(requests.length, 2)
+  const delayed = collab.createTask(run.id, { title: 'DELAY React' }).task
+  await until(() => requests.length === 3)
+  collab.removeParticipant(run.id, 'client')
+  held.resolve()
+  await until(async () => (await read()).assignments.some((a: any) => a.taskId === delayed.id && a.sessionId === 'server'))
+  assert.equal((await read()).assignments.length, 1)
+  await save({ expectedVersion: 1, overrides: [{ scopeKey: 'studio:' + spaceId, mode: 'observe', profileId: 'test' }] })
+  collab.createTask(run.id, { title: 'Observe only' })
+  await until(() => requests.some(request => request.includes('Observe only')))
+  assert.equal((await read()).mode, 'observe')
+  assert.deepEqual((await read()).assignments, [])
+  await save({ expectedVersion: 2, enabled: false })
+  const previous = requests.length
+  collab.createTask(run.id, { title: 'Disabled' })
+  assert.equal((await read()).mode, 'off')
+  assert.equal(requests.length, previous)
+  await until(() => !db.prepare("SELECT 1 FROM studio_system_one_collab WHERE status='pending'").get())
+
+  await save({ expectedVersion: 3 })
+  const another = (await collab.createRun({ spaceId, title: 'Parallel work' })).run
+  for (const sessionId of ['client', 'server']) collab.addParticipant(another.id, { sessionId, role: 'worker' })
+  const first = collab.createTask(another.id, { title: 'React form', labels: ['forms'] }).task
+  const second = collab.createTask(another.id, { title: 'React validation' }).task
+  const matches = () => services.systemOne.collab.preview(another.id).assignments
+  await until(() => matches().filter((a) => a.sessionId === 'client').length === 2)
+  const accepted = matches().find((a) => a.taskId === first.id)!
+  const old = matches().find((a) => a.taskId === second.id)!
+  const delivery = await collab.createDispatch(another.id, {
+    mode: 'session', taskId: first.id, recipientSessionId: 'client', recommendationId: accepted.id,
+  })
+  await until(() => matches().some((a) => a.taskId === second.id && a.sessionId === 'server'))
+  assert.throws(() => services.systemOne.collab.assertAssignment(another.id, second.id, 'client', old.id), ApiError)
+  await collab.settleDispatch(delivery.dispatch.id, { summary: 'Form tests passed.' })
+  collab.updateTask(first.id, { state: 'done' })
+  await until(() => matches().some((a) => a.taskId === second.id && a.sessionId === 'client'
+    && a.candidates[0]?.skills.includes('forms') === true))
+})
 
 test('routes: operator API, idempotency, auth isolation and agent-control permissions (no-auth mode)', async () => {
   const root = makeTempDir('relay-collab-routes-')

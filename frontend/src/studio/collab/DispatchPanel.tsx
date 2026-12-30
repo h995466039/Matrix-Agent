@@ -35,7 +35,10 @@ import {
 import { getWorkspace } from '../fleet/fleetApi'
 import { agentStore, useAgentStore } from '../agents/agentStore'
 import { collabStore, useCollabStore } from './collabStore'
+import { useSuggestions } from './AssistanceProvider'
+import { AlertText, ReviewResult } from './TaskAssistance'
 import {
+  activeDispatchForTask,
   dispatchIsActive,
   dispatchStateLabel,
   dispatchStateTone,
@@ -43,6 +46,7 @@ import {
   runCanOperate,
   sessionStateLabel,
   sessionStateTone,
+  taskAssistance,
   workerDisplayName,
   workerLatestDispatch,
   type CollabDispatch,
@@ -50,6 +54,7 @@ import {
   type CollabRun,
   type CollabTask,
   type CollabWorker,
+  type DispatchSuggestion,
 } from './collabModel'
 import type { CollabDispatchAction, CreateCollabDispatchInput } from './collabApi'
 
@@ -395,21 +400,25 @@ interface DispatchDialogProps {
   run: CollabRun
   participants: CollabParticipant[]
   tasks: CollabTask[]
+  initialSuggestion?: DispatchSuggestion
   onClose: () => void
-  onCreated: (sessionId: string | null) => void
+  onCreated?: (sessionId: string | null) => void
 }
 
-function DispatchDialog({ run, participants, tasks, onClose, onCreated }: DispatchDialogProps) {
+export function DispatchDialog({ run, participants, tasks, initialSuggestion, onClose, onCreated }: DispatchDialogProps) {
   const actions = useStudioActions()
+  const data = useSuggestions()
+  const dispatches = useCollabStore((state) => state.dispatches)
   const studioProjects = useStudio((state) => state.projects)
   const agentState = useAgentStore((state) => state)
   const activeParticipants = participants.filter((participant) => !participant.leftAt)
+  const [suggestion, setSuggestion] = useState(initialSuggestion)
   const [mode, setMode] = useState<'session' | 'spawn'>(
-    activeParticipants.length > 0 ? 'session' : 'spawn',
+    initialSuggestion || activeParticipants.length > 0 ? 'session' : 'spawn',
   )
-  const [taskId, setTaskId] = useState('')
+  const [taskId, setTaskId] = useState(initialSuggestion?.taskId ?? '')
   const [recipientSessionId, setRecipientSessionId] = useState(
-    activeParticipants[0]?.sessionId ?? '',
+    initialSuggestion?.recipientSessionId ?? activeParticipants[0]?.sessionId ?? '',
   )
   const [prompt, setPrompt] = useState('')
   const [autoSettle, setAutoSettle] = useState(true)
@@ -493,9 +502,17 @@ function DispatchDialog({ run, participants, tasks, onClose, onCreated }: Dispat
   const profiles = agentState.profiles.filter((profile) => profile.agentId === agentId)
   const models = selectedRuntime?.models.map((item) => item.id) ?? []
   const selectedTask = tasks.find((task) => task.id === taskId) ?? null
+  const info = selectedTask && taskAssistance(selectedTask, data, activeDispatchForTask(dispatches, taskId))
+  const current = info?.suggestion
+  const stale = suggestion && (
+    suggestion.recommendationId !== current?.recommendationId ||
+    suggestion.taskVersion !== current.taskVersion ||
+    suggestion.recipientSessionId !== current.recipientSessionId ||
+    !activeParticipants.some((participant) => participant.sessionId === suggestion.recipientSessionId)
+  )
   const agentInstalled = Boolean(selectedRuntime?.installed && selectedRuntime?.enabled)
   const canSubmit =
-    !busy &&
+    !busy && !stale &&
     (mode === 'session'
       ? Boolean(recipientSessionId)
       : Boolean(agentId) && agentInstalled) &&
@@ -504,7 +521,7 @@ function DispatchDialog({ run, participants, tasks, onClose, onCreated }: Dispat
 
   const submit = async (event?: FormEvent) => {
     event?.preventDefault()
-    if (busy) return
+    if (busy || stale) return
     if (mode === 'session' && !recipientSessionId) {
       setError('请选择要接收派发的参与者会话。')
       setErrorDetail(null)
@@ -523,6 +540,7 @@ function DispatchDialog({ run, participants, tasks, onClose, onCreated }: Dispat
     const input: CreateCollabDispatchInput = {
       mode,
       ...(taskId ? { taskId } : {}),
+      ...(suggestion ? { recommendationId: suggestion.recommendationId } : {}),
       ...(prompt.trim() ? { prompt: prompt.trim() } : {}),
       autoSettle,
       ...(mode === 'session'
@@ -556,7 +574,7 @@ function DispatchDialog({ run, participants, tasks, onClose, onCreated }: Dispat
           : `派发 ${result.dispatch.id}`,
         'ok',
       )
-      onCreated(result.sessionId)
+      onCreated?.(result.sessionId)
       onClose()
     } catch (caught) {
       setError('派发创建失败，表单设置仍保留。请重试。')
@@ -602,7 +620,10 @@ function DispatchDialog({ run, participants, tasks, onClose, onCreated }: Dispat
           <select
             className="cf-select"
             value={taskId}
-            onChange={(event) => setTaskId(event.target.value)}
+            onChange={(event) => {
+              setSuggestion(undefined)
+              setTaskId(event.target.value)
+            }}
             disabled={busy}
           >
             <option value="">不关联任务</option>
@@ -615,6 +636,26 @@ function DispatchDialog({ run, participants, tasks, onClose, onCreated }: Dispat
               ))}
           </select>
         </CfField>
+
+        {stale ? (
+          <p className="cf-notice cf-notice--warn" role="alert">
+            分工建议已失效，请重新选择接收者或返回任务卡重新匹配。
+          </p>
+        ) : mode === 'session' && current && info?.candidate ? (
+          <div className="cf-row-wrap cf-so-status">
+            <span>
+              {info.assignment?.status === 'fallback' ? '规则推荐' : 'System One 建议'} · {info.candidate.title || info.candidate.agentId}
+            </span>
+            {suggestion ? (
+              <span>已预填，发送后同步负责人和任务状态</span>
+            ) : (
+              <button type="button" className="cf-link-btn" disabled={busy} onClick={() => {
+                setRecipientSessionId(current.recipientSessionId)
+                setSuggestion(current)
+              }}>使用建议</button>
+            )}
+          </div>
+        ) : null}
 
         <fieldset className="cf-fieldset">
           <legend>派发模式</legend>
@@ -637,7 +678,10 @@ function DispatchDialog({ run, participants, tasks, onClose, onCreated }: Dispat
               type="button"
               aria-pressed={mode === 'spawn'}
               className={mode === 'spawn' ? 'is-active' : ''}
-              onClick={() => setMode('spawn')}
+              onClick={() => {
+                setSuggestion(undefined)
+                setMode('spawn')
+              }}
               disabled={busy}
             >
               启动新 Worker
@@ -650,7 +694,10 @@ function DispatchDialog({ run, participants, tasks, onClose, onCreated }: Dispat
             <select
               className="cf-select"
               value={recipientSessionId}
-              onChange={(event) => setRecipientSessionId(event.target.value)}
+              onChange={(event) => {
+                setSuggestion(undefined)
+                setRecipientSessionId(event.target.value)
+              }}
               disabled={busy}
             >
               <option value="">请选择参与者会话</option>
@@ -857,6 +904,7 @@ interface DispatchPanelProps {
 
 export default function DispatchPanel({ run, participants, onOpenSession }: DispatchPanelProps) {
   const actions = useStudioActions()
+  const assistance = useSuggestions()
   const store = useCollabStore((state) => state)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [readTarget, setReadTarget] = useState<CollabWorker | null>(null)
@@ -1003,6 +1051,9 @@ export default function DispatchPanel({ run, participants, onOpenSession }: Disp
             {formatRelativeTime(worker.lastActivityAt ?? worker.updatedAt)}
           </span>
         </div>
+        {assistance?.alerts.filter((alert) => alert.dispatchId === latest?.id).map((alert) => (
+          <AlertText key={alert.kind} alert={alert} />
+        ))}
         {retryable && latest ? (
           <p className="cf-worker-retry-hint">
             <RotateCcw size={12} aria-hidden="true" />
@@ -1141,6 +1192,7 @@ export default function DispatchPanel({ run, participants, onOpenSession }: Disp
 
   const renderDispatchRow = (dispatch: CollabDispatch) => {
     const task = taskMap.get(dispatch.taskId ?? '') ?? null
+    const review = assistance?.reviews.find((item) => item.dispatchId === dispatch.id)
     const worker = dispatch.workerSessionId
       ? store.workers.find((item) => item.sessionId === dispatch.workerSessionId) ?? null
       : null
@@ -1148,7 +1200,7 @@ export default function DispatchPanel({ run, participants, onOpenSession }: Disp
     const retryable = dispatchRetryable(dispatch.state)
     const rowBusy = busyKey?.startsWith(`${dispatch.id}:`) ?? false
     return (
-      <article key={dispatch.id} className="cf-dispatch-card">
+      <article key={dispatch.id} id={`cf-dispatch-${dispatch.id}`} className="cf-dispatch-card">
         <header className="cf-row-wrap">
           <b className="cf-mono">{dispatch.id}</b>
           <CfPill tone={dispatchStateTone(dispatch.state)}>
@@ -1186,6 +1238,10 @@ export default function DispatchPanel({ run, participants, onOpenSession }: Disp
           </span>
           {dispatch.error ? <span className="cf-error-inline">错误：{dispatch.error}</span> : null}
         </div>
+        {assistance?.alerts.filter((alert) => alert.dispatchId === dispatch.id).map((alert) => (
+          <AlertText key={alert.kind} alert={alert} />
+        ))}
+        {review && <ReviewResult review={review} canRepeat={runCanOperate(run.state) && run.state !== 'paused'} />}
         <details className="cf-tech-details cf-dispatch-details">
           <summary>派发详情</summary>
           <dl className="cf-tech-list">
@@ -1324,6 +1380,18 @@ export default function DispatchPanel({ run, participants, onOpenSession }: Disp
           新建派发 / 启动 Worker
         </button>
       </div>
+
+      {assistance && assistance.alerts.length > 0 && (
+        <section className="cf-so-alerts" aria-label="执行提醒">
+          {assistance.alerts.map((alert) => (
+            <button type="button" key={alert.kind + alert.dispatchId} className="cf-link-btn"
+              onClick={() => document.getElementById(`cf-dispatch-${alert.dispatchId}`)?.scrollIntoView({ block: 'center' })}>
+              <AlertText alert={alert} />
+              <span>{taskMap.get(alert.taskId ?? '')?.title ?? alert.dispatchId}</span>
+            </button>
+          ))}
+        </section>
+      )}
 
       <section aria-label="Worker 卡片">
         {workers.length === 0 ? (

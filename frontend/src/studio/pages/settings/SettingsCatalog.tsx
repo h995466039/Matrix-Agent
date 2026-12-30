@@ -3160,7 +3160,7 @@ export function ModelsSettings() {
                 ) : null}
                 {selectedModelOpenCodeGo ? (
                   <p className="page-notice" role="status">
-                    来源：{OPENCODE_GO_SOURCE_LABEL}。消息将发往云端生成；登录由本机 OpenCode Go 管理，Matrix Studio 未在此验证登录状态，也不将其视为普通 HTTP 供应商或 fixture。仅在会话中明确选择该模型后才会用于发送。
+                    来源：{OPENCODE_GO_SOURCE_LABEL}。登录由本机 OpenCode Go 管理。仅在会话中选择该模型后，消息才会发往云端生成。
                   </p>
                 ) : null}
                 {selectedProvider &&
@@ -4606,7 +4606,7 @@ export function ProvidersSettings() {
                     <div className="pp-line">
                       <span className="pp-key">调用方式</span>
                       <div className="flex">
-                        本机 OpenCode Go 登录后调用云端生成；不是普通 HTTP endpoint，也不是 fixture 演示回复。需在会话收件人/模型选择器中明确选择 DeepSeek V4.1 Flash 才会发送。
+                        登录本机 OpenCode Go 后，在会话中选择 DeepSeek V4.1 Flash 即可调用云端模型。
                       </div>
                     </div>
                     <div className="pp-line">

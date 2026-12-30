@@ -17,6 +17,7 @@ import {
 } from '../components/ui'
 import { listWorkspaces } from '../fleet/fleetApi'
 import CollabBoard from './CollabBoard'
+import AssistanceProvider from './AssistanceProvider'
 import CreateRunDialog, { type CollabWorkspaceOption } from './CreateRunDialog'
 import { collabStore, useCollabStore } from './collabStore'
 import {
@@ -326,7 +327,9 @@ export default function CollabPage() {
 
               <main className={`cf-collab-main-pane ${collabRunId ? 'is-detail' : ''}`}>
                 {collabRunId ? (
-                  <CollabBoard runId={collabRunId} workspaceName={selectedWorkspaceName} />
+                  <AssistanceProvider key={collabRunId} runId={collabRunId}>
+                    <CollabBoard runId={collabRunId} workspaceName={selectedWorkspaceName} />
+                  </AssistanceProvider>
                 ) : (
                   <div className="cf-collab-overview cf-scroll">
                     <div className="between cf-section-head">

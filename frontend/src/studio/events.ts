@@ -13,6 +13,8 @@ const TOKEN_KEY = 'relay.token'
 const ENV_TOKEN = (ENV.VITE_RELAY_TOKEN ?? '').trim()
 
 export const STUDIO_EVENT_TYPES = [
+  'studio.system_one.settings',
+  'studio.system_one.decision',
   'studio.agent.session',
   'studio.agent.message',
   'studio.agent.request',

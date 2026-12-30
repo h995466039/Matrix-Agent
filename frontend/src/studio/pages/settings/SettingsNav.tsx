@@ -3,6 +3,7 @@ import type { KeyboardEvent as ReactKeyboardEvent, SyntheticEvent } from 'react'
 import {
   ArrowLeft,
   Bot,
+  BrainCircuit,
   Boxes,
   ChevronDown,
   Clock,
@@ -108,6 +109,12 @@ export const SETTINGS_GROUPS: SettingsNavGroup[] = [
         label: '模型',
         icon: Cpu,
         keywords: '模型 引擎 GPT DeepSeek 默认 多模态 推理强度 视觉 图片 探测 上下文',
+      },
+      {
+        key: 'system-one',
+        label: 'System One',
+        icon: BrainCircuit,
+        keywords: '决策 模型 Laya Jev 本地 拆分 分配 分诊 模型协作 预览 任务流 路由',
       },
       {
         key: 'providers',

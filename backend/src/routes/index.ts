@@ -16,6 +16,7 @@ import { registerAssignmentRoutes } from './assignments.js'
 import { registerConversationRoutes } from './conversations.js'
 import { registerAttachmentRoutes } from './attachments.js'
 import { registerStudioRoutes } from '../studio/routes.js'
+import { registerSystemOneRoutes } from '../studio/system-one-routes.js'
 import { registerStudioCatalogAdminRoutes } from '../studio/catalog-admin.js'
 import { registerStudioSpaceRoutes } from '../studio/spaces.js'
 import { registerStudioGroupRoutes } from '../studio/group-chat.js'
@@ -68,6 +69,7 @@ export async function registerRoutes(
   registerConversationRoutes(app, services, API_PREFIX)
   registerAttachmentRoutes(app, services, API_PREFIX)
   registerStudioRoutes(app, services, API_PREFIX)
+  registerSystemOneRoutes(app, services, API_PREFIX)
   registerStudioCatalogAdminRoutes(app, services, API_PREFIX)
   registerStudioSpaceRoutes(app, services, API_PREFIX)
   registerStudioGroupRoutes(app, services, API_PREFIX)

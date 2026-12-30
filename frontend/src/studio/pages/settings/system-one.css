@@ -1,0 +1,110 @@
+.so-settings fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+
+.so-settings .so-save,
+.so-settings .so-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+}
+
+.so-settings .so-save {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  justify-content: flex-end;
+  padding: 8px 0;
+  margin-bottom: 6px;
+  background: var(--base);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+#prefContent .so-settings .so-save h3 {
+  flex: 1;
+  margin: 0;
+  white-space: nowrap;
+}
+.so-settings .so-save span:empty {
+  display: none;
+}
+.so-settings fieldset > section {
+  margin: 0;
+}
+.so-settings .so-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
+  align-items: end;
+  gap: 16px;
+  padding: 12px;
+  border-block: 1px solid var(--line);
+}
+
+.so-settings .so-fields label,
+.so-settings .so-runtime {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 7px;
+  font-size: 13px;
+}
+
+.so-settings .so-wide {
+  grid-column: 1 / -1;
+}
+.so-settings .so-fields .so-auto {
+  flex-direction: row;
+  align-items: center;
+  min-height: 32px;
+}
+.so-settings .so-runtime {
+  flex-direction: row;
+  align-items: center;
+  min-height: 32px;
+  color: var(--muted);
+}
+.so-settings .so-hint,
+.so-settings .so-history {
+  padding: 9px 12px;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.so-settings summary {
+  cursor: pointer;
+}
+.so-settings select,
+.so-settings input:not([type='checkbox']) {
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--fg);
+  background-color: var(--panel);
+  max-width: 100%;
+  min-width: 0;
+}
+
+.so-settings .so-controls select {
+  max-width: min(245px, 100%);
+  text-overflow: ellipsis;
+}
+.so-settings .pref-row {
+  flex-wrap: wrap;
+}
+.so-settings .page-notice {
+  margin: 10px 12px;
+}

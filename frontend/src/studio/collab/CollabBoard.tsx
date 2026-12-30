@@ -26,6 +26,7 @@ import {
   ConfirmDialog,
 } from '../components/ui'
 import { collabStore, useCollabStore } from './collabStore'
+import { AssistanceStatus } from './TaskAssistance'
 import DispatchPanel from './DispatchPanel'
 import GatePanel, { ParticipantsPanel } from './GatePanel'
 import MessageFeed from './MessageFeed'
@@ -280,6 +281,7 @@ export default function CollabBoard({
               >
                 {store.connected ? '实时连接' : '轮询兜底'}
               </CfPill>
+              <AssistanceStatus onOpenWorkers={() => setTab('workers')} />
             </div>
             {run.goal ? <p className="cf-run-goal">{run.goal}</p> : null}
             <div className="cf-row-wrap cf-run-meta">

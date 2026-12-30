@@ -43,6 +43,7 @@ export function isStudioDemoCatalogEnabled(): boolean {
 }
 
 export const STUDIO_FEATURES: StudioFeatures = {
+  systemOne: true,
   reply: true,
   task: true,
   attachProjects: true,

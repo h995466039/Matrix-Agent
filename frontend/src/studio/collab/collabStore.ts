@@ -215,7 +215,8 @@ export class CollabStore {
   /* -------------------------------- Active -------------------------------- */
 
   async openRun(runId: string): Promise<void> {
-    this.stopRealtime()
+    // Retrying a failed load in the current board keeps its event subscription.
+    if (this.realtimeRunId !== runId) this.stopRealtime()
     const epoch = ++this.runRequestEpoch
     this.set({
       activeRunId: runId,
@@ -232,7 +233,7 @@ export class CollabStore {
       messagesLoading: true,
       messagesError: null,
       lastSyncedAt: null,
-      connected: false,
+      connected: this.realtimeRunId === runId && studioEventSource.isConnected(),
     })
     try {
       const detail = await getCollabRun(runId)

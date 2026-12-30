@@ -1,6 +1,7 @@
 /* Operator API client for Collab runs / tasks / messages / dispatches / gates
  * (SPEC §6.3). All mutating calls send an Idempotency-Key via apiWrite. */
 
+import type { CollabAssistance } from '../../../../backend/src/types/collab-assistance'
 import {
   apiRequest,
   apiWrite,
@@ -117,6 +118,7 @@ export interface CreateCollabDispatchInput {
   taskId?: string
   mode: 'session' | 'spawn'
   recipientSessionId?: string
+  recommendationId?: string
   spawn?: CollabSpawnInput
   prompt?: string
   autoSettle?: boolean
@@ -205,6 +207,21 @@ export async function getCollabRun(runId: string): Promise<CollabRunDetail> {
     `/studio/collab/runs/${encodeURIComponent(runId)}`,
   )
   return normalizeRunDetail(unwrapEntity(data, 'detail'))
+}
+
+export function getCollabAssistance(runId: string, signal: AbortSignal) {
+  return apiRequest<CollabAssistance>(
+    `/studio/collab/runs/${encodeURIComponent(runId)}/system-one`,
+    { signal },
+  )
+}
+
+export function requestCollabAssessment(runId: string, taskId: string, action: 'match' | 'review') {
+  return apiWrite<CollabAssistance>(
+    'POST',
+    `/studio/collab/runs/${encodeURIComponent(runId)}/system-one/${action}`,
+    { taskId },
+  )
 }
 
 export interface UpdateCollabRunPatch {
@@ -411,6 +428,7 @@ export async function createCollabDispatch(
   if (input.taskId) body.taskId = input.taskId
   if (input.mode === 'session' && input.recipientSessionId) {
     body.recipientSessionId = input.recipientSessionId
+    if (input.taskId && input.recommendationId) body.recommendationId = input.recommendationId
   }
   if (input.mode === 'spawn' && input.spawn) {
     const spawn: Record<string, unknown> = { agentId: input.spawn.agentId }

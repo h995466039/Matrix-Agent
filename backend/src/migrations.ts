@@ -17,7 +17,7 @@ import { migrateStudioV31 } from './studio/schema-v31.js'
 import { DEFAULT_COORDINATOR_JSON } from './coordinator-defaults.js'
 import { makeId, nowIso, parseJson } from './util.js'
 
-export const SCHEMA_VERSION = 31
+export const SCHEMA_VERSION = 33
 
 interface MissionRow {
   id: string
@@ -1200,6 +1200,79 @@ export function runMigrations(db: RelayDatabase): void {
     db.transaction(() => {
       migrateStudioV31(db)
       db.exec('PRAGMA user_version = 31')
+    })
+  }
+  if (version < 32) {
+    db.transaction(() => {
+      addColumn(db, 'user_input_queue', 'project_scope_json', 'TEXT')
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS studio_system_one_settings (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          version INTEGER NOT NULL,
+          config_json TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS studio_system_one_scopes (
+          goal_input_id TEXT PRIMARY KEY REFERENCES user_input_queue(id) ON DELETE CASCADE,
+          conversation_id TEXT NOT NULL,
+          scope_key TEXT,
+          scope_digest TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS studio_system_one_decisions (
+          id TEXT PRIMARY KEY,
+          dedupe_key TEXT UNIQUE NOT NULL,
+          conversation_id TEXT NOT NULL REFERENCES work_conversations(id) ON DELETE CASCADE,
+          goal_input_id TEXT NOT NULL,
+          stage TEXT NOT NULL,
+          settings_version INTEGER NOT NULL,
+          profile_id TEXT NOT NULL,
+          snapshot_json TEXT NOT NULL,
+          status TEXT NOT NULL,
+          reason TEXT,
+          result_json TEXT,
+          selection_json TEXT,
+          elapsed_ms INTEGER,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_system_one_history
+          ON studio_system_one_decisions(conversation_id, created_at DESC, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_system_one_profile
+          ON studio_system_one_decisions(profile_id, created_at DESC, id DESC);
+        CREATE TABLE IF NOT EXISTS studio_system_one_calls (
+          call_key TEXT PRIMARY KEY,
+          decision_id TEXT REFERENCES studio_system_one_decisions(id) ON DELETE CASCADE,
+          profile_digest TEXT NOT NULL,
+          request_digest TEXT NOT NULL,
+          state TEXT NOT NULL,
+          result_json TEXT,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_system_one_calls ON studio_system_one_calls(decision_id);
+        CREATE INDEX IF NOT EXISTS idx_system_one_probes
+          ON studio_system_one_calls(profile_digest, created_at DESC) WHERE decision_id IS NULL;
+        PRAGMA user_version = 32;
+      `)
+    })
+  }
+  if (version < 33) {
+    db.transaction(() => {
+      addColumn(db, 'studio_collab_tasks', 'result_since', 'TEXT')
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS studio_system_one_collab (
+          id TEXT PRIMARY KEY,
+          run_id TEXT NOT NULL REFERENCES studio_collab_runs(id) ON DELETE CASCADE,
+          task_id TEXT NOT NULL REFERENCES studio_collab_tasks(id) ON DELETE CASCADE,
+          stage TEXT NOT NULL CHECK(stage IN ('match', 'review')),
+          fingerprint TEXT NOT NULL,
+          status TEXT NOT NULL,
+          result_json TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE(task_id, stage)
+        );
+        CREATE INDEX IF NOT EXISTS idx_system_one_collab_run ON studio_system_one_collab(run_id);
+        PRAGMA user_version = 33;
+      `)
     })
   }
   db.prepare(

@@ -6,7 +6,7 @@ import { redactPublicText } from './conversation/public-text.js'
 
 const MASK = '[REDACTED]'
 const SECRET_ENV_NAME = /(^|_)(?:API_?KEY|APIKEY|TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE_?KEY|ACCESS_?KEY|SECRET_?KEY|CREDENTIALS?|COOKIE|AUTHORIZATION)(_|$)/i
-const SECRET_ENV_PREFIXES = ['MATRIX_STUDIO_KEY_', 'MATRIX_STUDIO_URL_']
+const SECRET_ENV_PREFIXES = ['MATRIX_STUDIO_KEY_', 'MATRIX_STUDIO_URL_', 'MATRIX_STUDIO_SYSTEM_ONE_URL_']
 
 function isSecretEnvName(name: string): boolean {
   const upper = name.toUpperCase()

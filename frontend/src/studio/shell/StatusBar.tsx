@@ -4,6 +4,7 @@ import { useStudio, useStudioActions } from '../store'
 import { isDraftKey, type StudioFontScale } from '../types'
 import { collectPending, pendingTotal } from './pending'
 import { modLabel, preserveComposerFocus, resolveScope } from './utils'
+import HostResources from './HostResources'
 
 const STUDIO_VERSION = '0.2.0'
 
@@ -123,6 +124,7 @@ export default function StatusBar() {
   return (
     <footer id="status">
       <div className="row">
+        <HostResources />
         <span
           className="local-note studio-operation"
           title={`当前操作项目：${operationProjectLabel}`}

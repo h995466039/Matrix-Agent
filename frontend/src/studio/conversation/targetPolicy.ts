@@ -451,7 +451,7 @@ export function describeTargetSource(
         isTaskTool: true,
         label:
           route === 'task'
-            ? '真实工程调度 · 多仓协作'
+            ? '工程调度 · 多仓协作'
             : '协作对象 · 支持工程调度',
         shortLabel: route === 'task' ? '工程调度' : '协作',
         provider: target.name || 'Matrix',
@@ -459,8 +459,8 @@ export function describeTargetSource(
         modelName,
         detail:
           route === 'task'
-            ? `${target.name} · 真实工程调度（由 Matrix 协调多仓任务，不是本地演示）`
-            : `${target.name} · 协作对象（回复为分工建议，工程任务路线执行真实多仓调度，不是本地演示）`,
+            ? `${target.name} · Matrix 协调多仓任务`
+            : `${target.name} · 普通回复提供分工建议，工程任务由 Matrix 协调多仓执行`,
       }
     }
     if (target.kind === 'engine') {
@@ -478,7 +478,7 @@ export function describeTargetSource(
         provider: harness,
         providerId: null,
         modelName,
-        detail: `${target.name} · 真实工程引擎${target.harness ? ` ${target.harness}` : ''}；工程任务由本机引擎执行，状态如实显示，不标记为演示`,
+        detail: `${target.name} · 工程任务由本机 ${harness} 引擎执行`,
       }
     }
     const harness = target.harness?.trim()
@@ -489,13 +489,13 @@ export function describeTargetSource(
       isTaskTool: true,
       label:
         route === 'task'
-          ? `真实 Agent 任务${harness ? ` · ${harness}` : ''}`
+          ? `Agent 任务${harness ? ` · ${harness}` : ''}`
           : `Agent${harness ? ` · ${harness}` : ''}（支持工程任务）`,
       shortLabel: 'Agent',
       provider: harness || target.name,
       providerId: null,
       modelName,
-      detail: `${target.name} · 真实 Agent${harness ? ` ${harness}` : ''} 任务，由实际引擎执行`,
+      detail: `${target.name} · Agent 任务${harness ? ` · ${harness}` : ''}`,
     }
   }
 
@@ -514,7 +514,7 @@ export function describeTargetSource(
         provider: target.name || '协作',
         providerId: null,
         modelName,
-        detail: `${target.name} · 协作回复（分工建议）；工程任务路线可调用真实多仓调度`,
+        detail: `${target.name} · 本轮提供分工建议，切换到工程任务可协调多仓执行`,
       }
     }
     return {
@@ -527,7 +527,7 @@ export function describeTargetSource(
       provider: target.name || 'Matrix',
       providerId: null,
       modelName,
-      detail: `${target.name} · 协作对象（回复为分工建议，工程任务路线执行真实多仓调度，不是本地演示）`,
+      detail: `${target.name} · 普通回复提供分工建议，工程任务由 Matrix 协调多仓执行`,
     }
   }
 
@@ -628,7 +628,7 @@ export function describeTargetSource(
         provider: null,
         providerId: null,
         modelName,
-        detail: `${target.name} · 当前回复路线使用本地演示模型（fixture），不会调用 ${harness} ${engineLabel}；切换到工程任务路线后才由真实${engineLabel}执行`,
+        detail: `${target.name} · 本地演示回复不会调用 ${harness} ${engineLabel}。切换到工程任务可使用${engineLabel}。`,
       }
     }
     const detail = `${target.name} · 本地演示回复（不发送到外部服务）`

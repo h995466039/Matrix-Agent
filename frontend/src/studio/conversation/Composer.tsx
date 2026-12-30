@@ -2822,7 +2822,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
           <AlertTriangle size={13} aria-hidden="true" />
           <span>
             <b>{targetAvailability.label}</b>
-            ：原草稿与工程任务意图已保留，发送已禁用，不会自动改为普通回复或发送演示回复。
+            ：原草稿与工程任务意图已保留，发送已禁用。
             {targetAvailability.reason ? ` 探测信息：${targetAvailability.reason}` : ''}
           </span>
           <button

@@ -20,6 +20,8 @@ import {
   ModalDialog,
 } from '../components/ui'
 import { collabStore, useCollabStore } from './collabStore'
+import { DispatchDialog } from './DispatchPanel'
+import TaskAssistance from './TaskAssistance'
 import {
   TASK_STATE_OPTIONS,
   activeDispatchForTask,
@@ -40,6 +42,7 @@ import {
   type CollabParticipant,
   type CollabRun,
   type CollabTask,
+  type DispatchSuggestion,
 } from './collabModel'
 
 const COMPACT_TASK_QUERY = '(max-width: 1024px)'
@@ -331,6 +334,7 @@ export default function TaskBoard({ run, participants, onOpenSession }: TaskBoar
   const [search, setSearch] = useState('')
   const [assigneeFilter, setAssigneeFilter] = useState('')
   const [dialog, setDialog] = useState<{ task: CollabTask | null } | null>(null)
+  const [suggestion, setSuggestion] = useState<DispatchSuggestion | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<CollabTask | null>(null)
   const [forceDelete, setForceDelete] = useState(false)
   const [deleteBusy, setDeleteBusy] = useState(false)
@@ -358,6 +362,12 @@ export default function TaskBoard({ run, participants, onOpenSession }: TaskBoar
   const activeParticipants = useMemo(
     () => participants.filter((participant) => !participant.leftAt),
     [participants],
+  )
+  const tasksWithResults = useMemo(
+    () => new Set(store.messages
+      .filter((message) => message.kind === 'result' && message.fromKind !== 'system')
+      .map((message) => message.taskId)),
+    [store.messages],
   )
   const preferList =
     closed ||
@@ -494,6 +504,14 @@ export default function TaskBoard({ run, participants, onOpenSession }: TaskBoar
             </span>
           ) : null}
         </div>
+        <TaskAssistance
+          run={run}
+          task={task}
+          latestDispatch={latestDispatch}
+          activeDispatch={activeDispatch}
+          hasResult={tasksWithResults.has(task.id)}
+          onSuggest={setSuggestion}
+        />
         <div className="cf-task-actions">
           <label className="cf-inline-field">
             <span className="cf-sr-only">任务状态</span>
@@ -740,6 +758,16 @@ export default function TaskBoard({ run, participants, onOpenSession }: TaskBoar
             </div>
           ))}
         </div>
+      )}
+
+      {suggestion && (
+        <DispatchDialog
+          run={run}
+          participants={participants}
+          tasks={store.tasks}
+          initialSuggestion={suggestion}
+          onClose={() => setSuggestion(null)}
+        />
       )}
 
       {dialog ? (

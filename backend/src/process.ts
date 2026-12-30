@@ -37,6 +37,7 @@ export function sanitizeChildProcessEnv(
     const secretKey =
       upper.startsWith('MATRIX_STUDIO_KEY_') ||
       upper.startsWith('MATRIX_STUDIO_URL_') ||
+      upper.startsWith('MATRIX_STUDIO_SYSTEM_ONE_URL_') ||
       SECRET_ENV_NAME.test(upper)
     if (secretKey) secretValues.add(value)
   }

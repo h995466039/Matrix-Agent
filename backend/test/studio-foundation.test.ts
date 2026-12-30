@@ -18,9 +18,9 @@ test('v31 migration creates all collaboration tables and is idempotent', () => {
   try {
     const version = db.prepare('PRAGMA user_version').get() as { user_version: number }
     assert.equal(Number(version.user_version), SCHEMA_VERSION)
-    assert.equal(SCHEMA_VERSION, 31)
+    assert.equal(SCHEMA_VERSION, 33)
     const meta = db.prepare("SELECT value FROM schema_meta WHERE key = 'schema_version'").get() as { value: string }
-    assert.equal(meta.value, '31')
+    assert.equal(meta.value, String(SCHEMA_VERSION))
 
     const tables = new Set(
       (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map(
@@ -42,6 +42,7 @@ test('v31 migration creates all collaboration tables and is idempotent', () => {
       'studio_collab_dispatches',
       'studio_collab_messages',
       'studio_collab_gates',
+      'studio_system_one_collab',
       'studio_events',
       'studio_browser_profiles',
       'studio_browser_annotations',

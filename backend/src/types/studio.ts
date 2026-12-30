@@ -157,6 +157,7 @@ export interface StudioTarget extends StudioTargetKey {
 }
 
 export interface StudioFeatures {
+  systemOne: boolean
   reply: boolean
   task: boolean
   attachProjects: boolean

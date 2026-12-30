@@ -7,6 +7,7 @@ import { AccessSettings } from './settings/SettingsAccess'
 import { ModelsSettings, ProfilesSettings, ProvidersSettings } from './settings/SettingsCatalog'
 import { KeysSettings, LayoutSettings, LookSettings } from './settings/SettingsLook'
 import { SessionPermissionSettings } from './settings/SettingsPermissions'
+import { SystemOneSettings } from './settings/SystemOneSettings'
 import { OrcaImportSettings } from './settings/OrcaImportSettings'
 import {
   ALL_SETTINGS_ITEMS,
@@ -167,6 +168,8 @@ export default function SettingsPage() {
         return <SessionPermissionSettings />
       case 'models':
         return <ModelsSettings />
+      case 'system-one':
+        return <SystemOneSettings />
       case 'providers':
         return <ProvidersSettings />
       case 'orca-import':

@@ -192,6 +192,8 @@ function payloadSkillBindings(
 
 interface StudioInternalState extends StudioState {
   modelCatalog: ModelCatalog
+  /** The narrow layout temporarily hides an open workbench without changing desktop preferences. */
+  benchAutoCollapsed: boolean
   /** Remembered explicit pick: use direct OpenCode Go for truly new empty drafts only. */
   openCodeGoPreferred: boolean
 }
@@ -536,13 +538,13 @@ function readStoredDrafts(): Record<string, DraftState> {
   }
 }
 
-function writePrefs(state: StudioState & { openCodeGoPreferred?: boolean }): void {
+function writePrefs(state: StudioInternalState): void {
   try {
     const prefs: StoredPrefs = {
       theme: state.theme,
       fontScale: state.fontScale,
       navOpen: state.navOpen,
-      benchOpen: state.benchOpen,
+      benchOpen: state.benchOpen || state.benchAutoCollapsed,
       benchTab: state.benchTab,
       navWidth: state.navWidth,
       benchWidth: state.benchWidth,
@@ -588,12 +590,10 @@ const initialState: StudioInternalState = {
   views: {},
   lens: 'star',
   page: 'conversation',
-  // Clean profiles start with the right workbench collapsed to its 48px rail
-  // (matching the prototype's fresh-session layout). Users can still expand it
-  // manually; 0 width means "auto" so the shell can use the prototype's
-  // viewport-relative preferred widths instead of a fixed px default.
+  // The workbench restores the prior layout until the System One binding loads.
   navOpen: initialPrefs.navOpen ?? true,
   benchOpen: initialPrefs.benchOpen ?? false,
+  benchAutoCollapsed: false,
   benchTab: initialPrefs.benchTab ?? 'diff',
   navWidth: initialPrefs.navWidth ?? 0,
   benchWidth: initialPrefs.benchWidth ?? 0,
@@ -644,6 +644,8 @@ export class StudioStore {
   private regenerating = new Set<string>()
   private branching = new Set<string>()
   private legacyDraftsChecked = false
+  private systemOneEnabled: boolean | null = null
+  private compactBench = false
 
   constructor() {
     this.state = { ...this.state, theme: initTheme() }
@@ -1690,7 +1692,7 @@ export class StudioStore {
       tabs,
       activeTab: conversationId,
       page: 'conversation',
-      ...(profileTarget ? { benchOpen: true, benchTab: 'details' as const } : {}),
+      ...(profileTarget && previous !== conversationId ? this.defaultBench(true) : {}),
       ...(previous !== conversationId ? { replayAt: null } : {}),
     })
     this.setHash(`#/conversations/${encodeURIComponent(conversationId)}`, replaceHash)
@@ -1751,9 +1753,7 @@ export class StudioStore {
       page: 'conversation',
       replayAt: null,
       newConversationView: 'chat',
-      // Boot restores the saved layout even when there are no prior sessions.
-      benchOpen: profileDraftTarget || (!this.state.booted && this.state.benchOpen),
-      ...(profileDraftTarget ? { benchTab: 'details' as const } : {}),
+      ...this.defaultBench(profileDraftTarget),
     })
     writePrefs(this.state)
     this.setHash('#/conversations', replaceHash)
@@ -2818,13 +2818,47 @@ export class StudioStore {
     }
   }
 
+  private defaultBench(profile: boolean): Pick<StudioInternalState, 'benchOpen' | 'benchTab' | 'benchAutoCollapsed'> {
+    const { benchOpen, benchTab, benchAutoCollapsed, booted } = this.state
+    if (this.systemOneEnabled) {
+      const show = profile || benchTab !== 'flow' || benchOpen || benchAutoCollapsed
+      return { benchOpen: show && !this.compactBench, benchTab: 'flow', benchAutoCollapsed: show && this.compactBench }
+    }
+    if (profile) return { benchOpen: true, benchTab: 'details', benchAutoCollapsed: false }
+    return { benchOpen: !booted && benchOpen, benchTab, benchAutoCollapsed: false }
+  }
+
+  setBenchCompact = (compact: boolean): void => {
+    this.compactBench = compact
+    if (compact && this.state.benchOpen) {
+      this.set({ benchOpen: false, benchAutoCollapsed: true })
+    } else if (!compact && this.state.benchAutoCollapsed) {
+      this.set({ benchOpen: true, benchAutoCollapsed: false })
+    }
+  }
+
+  syncSystemOneBench = (enabled: boolean): void => {
+    const previous = this.systemOneEnabled
+    if (previous === enabled) return
+    this.systemOneEnabled = enabled
+    // Repeated projection updates must never reopen a dismissed panel or replace a tool.
+    if (enabled && (previous === false || (!this.state.benchOpen && this.state.benchTab === 'diff'))) {
+      this.set(this.defaultBench(false))
+    } else if (!enabled && this.state.benchTab === 'flow') {
+      this.set({ benchOpen: false, benchTab: 'diff', benchAutoCollapsed: false })
+    } else {
+      return
+    }
+    writePrefs(this.state)
+  }
+
   setBenchTab = (tab: BenchTab): void => {
-    this.set({ benchTab: tab, benchOpen: true })
+    this.set({ benchTab: tab, benchOpen: true, benchAutoCollapsed: false })
     writePrefs(this.state)
   }
 
   toggleBench = (force?: boolean): void => {
-    this.set({ benchOpen: force ?? !this.state.benchOpen })
+    this.set({ benchOpen: force ?? !this.state.benchOpen, benchAutoCollapsed: false })
     writePrefs(this.state)
   }
 
@@ -2936,6 +2970,8 @@ export class StudioStore {
     setSessionPermission: this.setSessionPermission,
     decideToolCall: this.decideToolCall,
     attachProjects: this.attachProjects,
+    setBenchCompact: this.setBenchCompact,
+    syncSystemOneBench: this.syncSystemOneBench,
     setBenchTab: this.setBenchTab,
     toggleBench: this.toggleBench,
     toggleNav: this.toggleNav,

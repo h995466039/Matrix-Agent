@@ -69,6 +69,7 @@ export interface InputRow {
   effective_timing: EffectiveTiming
   context_refs_json: string
   expected_revision_json: string
+  project_scope_json: string | null
   state: UserInputState
   reason: string
   revision: number

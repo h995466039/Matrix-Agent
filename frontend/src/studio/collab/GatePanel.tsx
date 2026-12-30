@@ -15,6 +15,8 @@ import { CfError, CfField, CfPill, ModalDialog } from '../components/ui'
 import { listAgentSessions } from '../agents/agentApi'
 import { agentStateLabel, type AgentSession } from '../agents/agentModel'
 import { collabStore } from './collabStore'
+import { useSuggestions } from './AssistanceProvider'
+import { AgentTraits } from './TaskAssistance'
 import {
   gateOptionLabel,
   gateOptionValue,
@@ -470,6 +472,7 @@ export function ParticipantsPanel({
   participants: CollabParticipant[]
 }) {
   const actions = useStudioActions()
+  const assistance = useSuggestions()
   const [sessions, setSessions] = useState<AgentSession[]>([])
   const [sessionsLoading, setSessionsLoading] = useState(false)
   const [sessionsError, setSessionsError] = useState<string | null>(null)
@@ -653,6 +656,8 @@ export function ParticipantsPanel({
       ) : (
         <div className="cf-participant-list">
           {sorted.map((participant) => {
+            const agent = assistance?.agents.find((item) => item.sessionId === participant.sessionId)
+            const state = agent?.state ?? participant.state
             const name =
               participant.title || participant.agentName || participant.agentId || participant.sessionId
             return (
@@ -679,10 +684,8 @@ export function ParticipantsPanel({
                   {participant.leftAt ? (
                     <CfPill tone="muted">已离开</CfPill>
                   ) : (
-                    <CfPill tone={sessionStateTone(participant.state)}>
-                      {participant.state === 'unknown'
-                        ? agentStateLabel(participant.state)
-                        : sessionStateLabel(participant.state)}
+                    <CfPill tone={sessionStateTone(state)}>
+                      {state === 'unknown' ? agentStateLabel(state) : sessionStateLabel(state)}
                     </CfPill>
                   )}
                 </header>
@@ -693,6 +696,7 @@ export function ParticipantsPanel({
                   {participant.model ? ` · ${participant.model}` : ''} · 加入于{' '}
                   {formatRelativeTime(participant.joinedAt)}
                 </small>
+                {agent && <AgentTraits agent={agent} />}
                 {participant.worktreePath ? (
                   <small className="cf-mono cf-muted cf-break" title={participant.worktreePath}>
                     {participant.worktreePath}

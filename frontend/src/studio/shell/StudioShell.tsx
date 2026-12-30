@@ -167,21 +167,17 @@ export default function StudioShell() {
   const barRef = useRef<HTMLElement | null>(null)
   const dragRef = useRef<DragState | null>(null)
 
-  // On small viewports the side panes start collapsed into rails/drawers.
-  const initialViewport = useRef({ narrow, compact })
-  useEffect(() => {
-    if (initialViewport.current.narrow) actions.toggleNav(false)
-    if (initialViewport.current.compact) actions.toggleBench(false)
-  }, [actions])
+  // A responsive drawer is temporary. Returning to desktop restores the pane
+  // unless the user explicitly dismissed it.
+  useLayoutEffect(() => {
+    actions.setBenchCompact(compact)
+  }, [compact, actions])
 
-  // Shrinking the window closes a pane that turns into an overlay drawer.
-  const previousMedia = useRef({ narrow, compact })
+  const previousNarrow = useRef(false)
   useEffect(() => {
-    const previous = previousMedia.current
-    if (narrow && !previous.narrow && navOpen) actions.toggleNav(false)
-    if (compact && !previous.compact && benchOpen) actions.toggleBench(false)
-    previousMedia.current = { narrow, compact }
-  }, [narrow, compact, navOpen, benchOpen, actions])
+    if (narrow && !previousNarrow.current && navOpen) actions.toggleNav(false)
+    previousNarrow.current = narrow
+  }, [narrow, navOpen, actions])
 
   useLayoutEffect(() => () => {
     const drag = dragRef.current
@@ -559,8 +555,7 @@ export default function StudioShell() {
         ) : null}
         <WorkbenchPanel expanded={benchExpanded} onToggleExpanded={() => setExpanded((value) => !value)} />
       </div>
-      <StatusBar />
-      {pageNode}
+      {pageNode ?? <StatusBar />}
       {quickSwitchOpen ? <QuickSwitch /> : null}
       {pendingOpen ? <PendingPanel /> : null}
       {addProjectOpen ? <AddProjectDialog onClose={() => setAddProjectOpen(false)} /> : null}

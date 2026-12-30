@@ -25,6 +25,8 @@ import {
   type CfTone,
 } from '../components/ui'
 import { collabStore } from './collabStore'
+import { useSuggestions } from './AssistanceProvider'
+import { ReviewResult } from './TaskAssistance'
 import {
   countUnreadMessages,
   filterMessages,
@@ -93,6 +95,7 @@ interface ReplySnapshot {
 }
 
 export default function MessageFeed({ run, participants, messages, tasks }: Props) {
+  const assistance = useSuggestions()
   const [search, setSearch] = useState('')
   const [kindFilter, setKindFilter] = useState('')
   const [unreadOnly, setUnreadOnly] = useState(false)
@@ -346,6 +349,7 @@ export default function MessageFeed({ run, participants, messages, tasks }: Prop
             const recipient = messageRecipientLabel(message, participants, run.coordinatorSessionId)
             const parent = replyParentOf(message, sorted)
             const task = findTask(tasks, message.taskId)
+            const review = assistance?.reviews.find((item) => item.messageId === message.id)
             return (
               <article
                 key={message.id}
@@ -414,6 +418,7 @@ export default function MessageFeed({ run, participants, messages, tasks }: Prop
                     </blockquote>
                   ) : null}
                   <div className="cf-message-body">{message.body}</div>
+                  {review && <ReviewResult review={review} canRepeat={!closed && run.state !== 'paused'} />}
                 </div>
               </article>
             )

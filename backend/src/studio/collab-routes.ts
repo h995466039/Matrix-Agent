@@ -157,6 +157,7 @@ const DispatchSpawnSchema = z
 
 const DispatchCreateSchema = z
   .object({
+    recommendationId: z.string().trim().min(1).max(128).optional(),
     taskId: z.string().trim().min(1).max(200).optional().nullable(),
     mode: z.enum(['session', 'spawn']).optional(),
     recipientSessionId: z.string().trim().min(1).max(200).optional(),
@@ -260,6 +261,26 @@ export function registerStudioCollabRoutes(
     reply.header('Cache-Control', 'no-store')
     return ok(collab.getRun(params.runId))
   })
+
+  const assistancePath = `${base}/runs/:runId/system-one`
+  app.get(assistancePath, async (request, reply) => {
+    requireOperatorRole(request)
+    const { runId } = request.params as { runId: string }
+    reply.header('Cache-Control', 'no-store')
+    return ok(services.systemOne.collab.preview(runId))
+  })
+  const taskRequest = z.object({ taskId: z.string().trim().min(1).max(200) }).strict()
+  for (const stage of ['match', 'review'] as const) {
+    app.post(assistancePath + '/' + stage, async (request, reply) => {
+      requireOperatorRole(request)
+      reply.header('Cache-Control', 'no-store')
+      const { runId } = request.params as { runId: string }
+      return withStudioIdempotency(request, reply, services.db, 200, () => {
+        const { taskId } = parseWith(taskRequest, request.body)
+        return services.systemOne.collab.request(runId, taskId, stage)
+      })
+    })
+  }
 
   app.patch(`${base}/runs/:runId`, async (request, reply) => {
     requireOperatorRole(request)

@@ -135,6 +135,7 @@ export async function startRelay({ root, token = '', logFile, coordinator = fals
     detached: !isWindows,
     env: {
       ...(fakeHarnesses ? isolatedEnv(root) : process.env),
+      ...(fakeHarnesses ? { MATRIX_STUDIO_LAYA_AUTOINSTALL: '0' } : {}),
       RELAY_HOST: '127.0.0.1',
       RELAY_PORT: String(port),
       RELAY_DATA_DIR: dataDir,

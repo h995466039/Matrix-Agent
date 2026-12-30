@@ -25,6 +25,7 @@ import type { AgentSessionRuntime } from '../studio/agent-session.js'
 import type { WorkspaceFleetService } from '../studio/workspace-fleet.js'
 import type { CollabService } from '../studio/collab.js'
 import type { StudioBrowserService } from '../studio/browser-service.js'
+import type { SystemOneService } from '../system-one/service.js'
 
 export interface RelayServices {
   db: RelayDatabase
@@ -44,6 +45,7 @@ export interface RelayServices {
   coordinator: CoordinatorService
   conversations: WorkConversationService
   studio: StudioService
+  systemOne: SystemOneService
   studioEvents: StudioEventStore
   studioAgentRuntime: AgentRuntimeService
   studioAgentSessions: AgentSessionRuntime
